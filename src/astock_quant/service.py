@@ -1,0 +1,2639 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from bisect import bisect_right
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from astock_quant.config import AppConfig, FeeConfig, load_config, save_user_config
+from astock_quant.data.corporate_actions import (
+    infer_corporate_actions_from_bars,
+    merge_corporate_actions,
+)
+from astock_quant.data.market_data import MarketDataService
+from astock_quant.data.quality import audit_database_quality, check_latest_adj_factor_integrity
+from astock_quant.data.symbol import (
+    build_instrument_meta,
+    compute_style_weights,
+    default_limit_pct,
+    default_style_benchmark,
+    default_use_market_regime,
+    detect_asset_type,
+    infer_price_tick,
+    normalize_code,
+)
+from astock_quant.data.universe import (
+    backfill_universe_snapshots_to_db as _backfill_universe_snapshots,
+)
+from astock_quant.data.universe import decouple_etf_pool as _decouple_etf_pool
+from astock_quant.data.universe import enrich_watchlist_metadata as _enrich_universe_meta
+from astock_quant.data.universe import fetch_float_mv_map as _fetch_float_mv_map
+from astock_quant.data.universe import refresh_fundamental_risk_to_db as _refresh_fundamental_risk
+from astock_quant.data.universe import sync_universe_to_db as _sync_universe_to_db
+from astock_quant.models import (
+    AccountSummary,
+    AssetType,
+    BacktestResult,
+    CashFlowRecord,
+    CorporateAction,
+    DailyPnlBreakdown,
+    DailyWorkflowResult,
+    DataQualityReport,
+    DecisionReport,
+    ExecutionGapComparison,
+    ExperimentRecord,
+    FactorBreakdown,
+    FactorLabResult,
+    HistoryFreshnessResult,
+    InstrumentMeta,
+    OrderPlan,
+    OrderSide,
+    Position,
+    RealtimeQuote,
+    ReviewDeltaSummary,
+    SignalDeltaItem,
+    SignalResult,
+    StopLossCooldown,
+    TradeRecord,
+    TriggerReviewItem,
+    UniverseSyncResult,
+    WalkForwardResult,
+    WatchlistItem,
+)
+from astock_quant.notify.webhook import format_decision_markdown, send_webhook
+from astock_quant.portfolio.allocator import allocate_orders
+from astock_quant.portfolio.conditional_orders import build_conditional_orders
+from astock_quant.portfolio.ledger import LedgerManager
+from astock_quant.portfolio.risk_model import (
+    build_portfolio_risk_snapshot,
+    compute_return_correlation_matrix,
+    compute_shrunk_covariance_matrix,
+    evaluate_drawdown_guard,
+)
+from astock_quant.research.experiments import build_experiment_record
+from astock_quant.research.factor_lab import run_factor_research
+from astock_quant.storage.db import QuantDB
+from astock_quant.strategy.alpha_engine import AlphaEngine
+from astock_quant.strategy.indicators import compute_indicators
+from astock_quant.strategy.pretrade_gate import evaluate_pretrade_gate
+from astock_quant.strategy.rebalance import resolve_rebalance_day_live
+from astock_quant.strategy.regime import (
+    compute_market_breadth_series,
+    evaluate_market_regime,
+    evaluate_style_regimes,
+)
+from astock_quant.strategy.scorer import build_signal_result
+
+logger = logging.getLogger(__name__)
+
+
+class QuantService:
+    """High-level application facade shared by CLI and Streamlit Web dashboard."""
+
+    def __init__(
+        self,
+        config: AppConfig | None = None,
+        db_path: Path | str | None = None,
+        market_data: MarketDataService | None = None,
+    ) -> None:
+        self.config = config or load_config()
+        resolved_db = Path(db_path) if db_path else self.config.resolve_db_path()
+        self.db = QuantDB(
+            resolved_db,
+            busy_timeout_ms=self.config.database.busy_timeout_ms,
+            synchronous=self.config.database.synchronous,
+        )
+        self.market_data = market_data or MarketDataService(self.db, self.config)
+        self.ledger = LedgerManager(self.db, self.config)
+        self.ledger.init_default_accounts()
+
+    def reload_config(self) -> AppConfig:
+        self.config = load_config()
+        self.market_data.config = self.config
+        self.ledger.config = self.config
+        return self.config
+
+    def update_user_settings(self, overrides: dict[str, Any]) -> AppConfig:
+        save_user_config(overrides)
+        return self.reload_config()
+
+    def init_workspace(self, seed_watchlist: bool = True) -> dict[str, Any]:
+        self.ledger.init_default_accounts()
+        seeded = 0
+        existing = self.db.list_watchlist(enabled_only=False)
+        if seed_watchlist and not existing:
+            for item in self.config.default_watchlist:
+                norm = normalize_code(item.code)
+                atype = detect_asset_type(norm)
+                wl = WatchlistItem(
+                    code=norm,
+                    name=item.name or norm,
+                    asset_type=atype,
+                    limit_pct=default_limit_pct(norm, atype, item.name),
+                    use_market_regime=item.use_market_regime,
+                    enabled=True,
+                )
+                self.db.upsert_watchlist(wl)
+                self.db.upsert_instrument(
+                    build_instrument_meta(
+                        code=norm,
+                        name=wl.name,
+                        asset_type=atype,
+                        limit_pct=wl.limit_pct,
+                        benchmark_code=wl.benchmark_code,
+                    ),
+                    overwrite_manual_fields=False,
+                )
+                seeded += 1
+        return {
+            "db_path": str(self.db.db_path),
+            "accounts": [a["account"] for a in self.db.list_accounts()],
+            "watchlist_count": len(self.db.list_watchlist(enabled_only=False)),
+            "seeded": seeded,
+        }
+
+    # ---------- Watchlist ----------
+
+    def list_watchlist(self, enabled_only: bool = True) -> list[WatchlistItem]:
+        return self.db.list_watchlist(enabled_only=enabled_only)
+
+    def add_watchlist_symbol(
+        self,
+        code: str,
+        name: str = "",
+        use_market_regime: bool | None = None,
+        limit_pct: float | None = None,
+        notes: str = "",
+        lookup_name: bool = True,
+        benchmark_code: str = "",
+    ) -> WatchlistItem:
+        norm = normalize_code(code)
+        atype = detect_asset_type(norm)
+        resolved_name = name.strip()
+        if not resolved_name and lookup_name:
+            try:
+                fetched = self.market_data.provider.lookup_symbol_name(norm)
+                if fetched:
+                    resolved_name = fetched
+            except Exception:
+                pass
+        if not resolved_name:
+            resolved_name = norm
+        norm_bm = (
+            normalize_code(benchmark_code.strip(), is_index=True)
+            if benchmark_code and benchmark_code.strip()
+            else ""
+        )
+        item = WatchlistItem(
+            code=norm,
+            name=resolved_name,
+            asset_type=atype,
+            limit_pct=limit_pct if limit_pct is not None else default_limit_pct(norm, atype, resolved_name),
+            use_market_regime=(
+                use_market_regime
+                if use_market_regime is not None
+                else default_use_market_regime(norm, atype)
+            ),
+            enabled=True,
+            notes=notes,
+            benchmark_code=norm_bm,
+        )
+        self.db.upsert_watchlist(item)
+        self.db.upsert_instrument(
+            build_instrument_meta(
+                code=norm,
+                name=resolved_name,
+                asset_type=atype,
+                limit_pct=item.limit_pct,
+                benchmark_code=norm_bm,
+            ),
+            overwrite_manual_fields=False,
+        )
+        return item
+
+    def remove_watchlist_symbol(self, code: str) -> bool:
+        return self.db.remove_watchlist(normalize_code(code))
+
+    def update_watchlist_industry(self, code: str, industry: str) -> InstrumentMeta:
+        norm = normalize_code(code)
+        clean_industry = str(industry or "").strip()
+        existing = self.db.get_instrument(norm)
+        if existing is not None:
+            updated = existing.model_copy(update={"industry": clean_industry})
+        else:
+            wl = self.db.get_watchlist_item(norm)
+            atype = wl.asset_type if wl else detect_asset_type(norm)
+            name = wl.name if wl else norm
+            limit_pct = wl.limit_pct if wl else default_limit_pct(norm, atype, name)
+            bm = wl.benchmark_code if wl else ""
+            updated = build_instrument_meta(
+                code=norm,
+                name=name,
+                asset_type=atype,
+                limit_pct=limit_pct,
+                benchmark_code=bm,
+                industry=clean_industry,
+            )
+        self.db.upsert_instrument(updated, overwrite_manual_fields=True)
+        return self.db.get_instrument(norm) or updated
+
+    def sync_universe(
+        self,
+        presets: list[str] | None = None,
+        include_etfs: bool = True,
+        defensive_etfs_only: bool | None = None,
+        exclude_beijing_exchange: bool | None = None,
+        save_snapshot: bool = True,
+        deactivate_removed: bool = True,
+        enrich_metadata: bool = True,
+        fetch_float_mv: bool = False,
+        *,
+        constituent_fetcher: Any = None,
+        metadata_fetcher: Any = None,
+        float_mv_fetcher: Any = None,
+    ) -> UniverseSyncResult:
+        """Batch-import index constituents and curated/defensive ETFs into watchlist + instruments + snapshots."""
+        eff_def_only = (
+            bool(self.config.universe.defensive_etfs_only)
+            if defensive_etfs_only is None
+            else bool(defensive_etfs_only)
+        )
+        eff_excl_bj = (
+            bool(self.config.universe.exclude_beijing_exchange)
+            if exclude_beijing_exchange is None
+            else bool(exclude_beijing_exchange)
+        )
+        eff_mv_fetcher = float_mv_fetcher or (_fetch_float_mv_map if fetch_float_mv else None)
+        return _sync_universe_to_db(
+            self.db,
+            presets=presets,
+            include_etfs=include_etfs,
+            defensive_etfs_only=eff_def_only,
+            exclude_beijing_exchange=eff_excl_bj,
+            save_snapshot=save_snapshot,
+            deactivate_removed=deactivate_removed,
+            enrich_metadata=enrich_metadata,
+            style_benchmarks=self.config.market.style_benchmarks,
+            constituent_fetcher=constituent_fetcher,
+            metadata_fetcher=metadata_fetcher,
+            float_mv_fetcher=eff_mv_fetcher,
+        )
+
+    def decouple_etf_pool(self, keep_defensive_only: bool = True) -> dict[str, int]:
+        """Decouple A-share equity ETFs from cross-sectional stock pool and keep 4 core defensive ETFs."""
+        return _decouple_etf_pool(self.db, keep_defensive_only=keep_defensive_only)
+
+    def enrich_watchlist_metadata(
+        self,
+        codes: list[str] | None = None,
+        *,
+        prefer_sw_industry: bool = True,
+        metadata_fetcher: Any = None,
+        sw_industry_fetcher: Any = None,
+    ) -> dict[str, int]:
+        """Refresh SW Level-1 industry, listing dates, ST flags, and board limits on watchlist items."""
+        return _enrich_universe_meta(
+            self.db,
+            codes=codes,
+            prefer_sw_industry=prefer_sw_industry,
+            style_benchmarks=self.config.market.style_benchmarks,
+            metadata_fetcher=metadata_fetcher,
+            sw_industry_fetcher=sw_industry_fetcher,
+        )
+
+    def refresh_fundamental_risk(
+        self,
+        codes: list[str] | None = None,
+        *,
+        as_of_date: str | None = None,
+        risk_fetcher: Any = None,
+        update_latest_snapshot: bool = True,
+    ) -> dict[str, Any]:
+        """Run quarterly fundamental risk screening and persist flags to instruments & latest snapshot."""
+        return _refresh_fundamental_risk(
+            self.db,
+            codes=codes,
+            as_of_date=as_of_date,
+            risk_fetcher=risk_fetcher,
+            update_latest_snapshot=update_latest_snapshot,
+        )
+
+    def backfill_universe_snapshots(
+        self,
+        start_date: str = "2020-01-01",
+        end_date: str | None = None,
+        presets: list[str] | None = None,
+        universe_name: str | None = None,
+        include_fundamental_risk: bool = False,
+        *,
+        historical_constituent_fetcher: Any = None,
+        risk_fetcher: Any = None,
+    ) -> dict[str, Any]:
+        """Backfill historical quarterly PIT universe snapshots for survivorship-free backtesting."""
+        return _backfill_universe_snapshots(
+            self.db,
+            start_date=start_date,
+            end_date=end_date,
+            presets=presets,
+            universe_name=universe_name,
+            exclude_beijing_exchange=bool(self.config.universe.exclude_beijing_exchange),
+            include_fundamental_risk=include_fundamental_risk,
+            historical_constituent_fetcher=historical_constituent_fetcher,
+            risk_fetcher=risk_fetcher,
+        )
+
+    # ---------- Market Data ----------
+
+    def _collect_tracked_items(self, account: str | None = None) -> list[WatchlistItem]:
+        items = list(self.db.list_watchlist(enabled_only=True))
+        seen = {i.code for i in items}
+        accounts = [account] if account else [a["account"] for a in self.db.list_accounts()]
+        for acct in accounts:
+            for pos in self.db.list_positions(acct):
+                if pos.code not in seen:
+                    items.append(
+                        WatchlistItem(
+                            code=pos.code,
+                            name=pos.name,
+                            asset_type=pos.asset_type,
+                            limit_pct=default_limit_pct(pos.code, pos.asset_type, pos.name),
+                            use_market_regime=default_use_market_regime(pos.code, pos.asset_type),
+                            enabled=True,
+                            notes="当前持仓自动纳入风控监控",
+                        )
+                    )
+                    seen.add(pos.code)
+        return items
+
+    def sync_market_data(
+        self,
+        force_full: bool = False,
+        preferred_source: str | None = None,
+        sync_calendar_online: bool = True,
+    ) -> tuple[dict[str, int], dict[str, str]]:
+        items = self._collect_tracked_items()
+        counts = self.market_data.sync_all(
+            items,
+            include_benchmark=True,
+            force_full=force_full,
+            preferred_source=preferred_source,
+            sync_calendar_online=sync_calendar_online,
+        )
+        return counts, dict(self.market_data.last_sync_errors)
+
+    def resolve_expected_close_date(
+        self,
+        reference_dt: datetime | None = None,
+        reference_date: str | None = None,
+    ) -> str | None:
+        """Resolve the latest expected finalized daily close date (D0-3: independent weekday fallback)."""
+        now_dt = reference_dt or datetime.now()
+        ref_dt_str = (reference_date or now_dt.strftime("%Y-%m-%d"))[:10]
+        latest_cal = self.db.get_latest_trading_date()
+        if latest_cal is not None and latest_cal >= ref_dt_str:
+            is_open = self.db.is_trading_day(ref_dt_str)
+            if is_open:
+                if reference_date is not None or (now_dt.hour, now_dt.minute) >= (15, 5):
+                    return ref_dt_str
+            return self.db.get_prev_trading_date(ref_dt_str)
+        # D0-3: When trading_calendar is stale (< ref_dt_str), compute expected close independently
+        try:
+            ref_d = date.fromisoformat(ref_dt_str)
+        except ValueError:
+            return None
+        if ref_d.weekday() < 5 and (reference_date is not None or (now_dt.hour, now_dt.minute) >= (15, 5)):
+            return ref_d.isoformat()
+        cur = ref_d - timedelta(days=1)
+        while cur.weekday() >= 5:
+            cur -= timedelta(days=1)
+        return cur.isoformat()
+
+    def validate_decision_data_readiness(
+        self,
+        *,
+        items: list[WatchlistItem],
+        bars_by_code: dict[str, pd.DataFrame],
+        bench_dfs: dict[str, pd.DataFrame],
+        primary_bench: str,
+        as_of_date: str,
+        max_dirty_adj_ratio: float = 0.01,
+        min_pool_coverage: float = 0.98,
+    ) -> list[str]:
+        """D0-1 & D0-3 hard pre-decision gate: check adj_factor integrity and cross-section coverage."""
+        errors: list[str] = []
+        adj_ok, dirty_ratio, dirty_codes = check_latest_adj_factor_integrity(
+            bars_by_code,
+            as_of_date,
+            max_dirty_ratio=max_dirty_adj_ratio,
+        )
+        if not adj_ok:
+            sample = ", ".join(dirty_codes[:5])
+            errors.append(
+                f"复权源未就绪：{as_of_date} 有 {len(dirty_codes)} 只 ({dirty_ratio:.1%}) "
+                f"标的复权因子异常归 1（如 {sample}）"
+            )
+
+        bdf = bench_dfs.get(primary_bench)
+        bench_latest = str(bdf.iloc[-1]["trade_date"])[:10] if (bdf is not None and not bdf.empty) else ""
+        if bench_latest != as_of_date:
+            errors.append(f"基准 {primary_bench} 缺少 {as_of_date} 日线（当前最新 {bench_latest or '无'}）")
+
+        tradable_total = 0
+        tradable_fresh = 0
+        for it in items:
+            df = bars_by_code.get(it.code)
+            if df is None or df.empty:
+                tradable_total += 1
+                continue
+            last_row = df.iloc[-1]
+            if bool(last_row.get("is_suspended", False)):
+                continue
+            tradable_total += 1
+            if str(last_row["trade_date"])[:10] == as_of_date:
+                tradable_fresh += 1
+        if tradable_total >= 20:
+            cov = tradable_fresh / float(tradable_total)
+            if cov < min_pool_coverage:
+                errors.append(
+                    f"非停牌可交易池 {as_of_date} 覆盖率不足：{tradable_fresh}/{tradable_total} "
+                    f"({cov:.1%} < {min_pool_coverage:.0%})"
+                )
+        return errors
+
+    def check_and_repair_history_freshness(
+        self,
+        target_date: str,
+        items: list[WatchlistItem],
+        bench_codes: list[str],
+        auto_sync: bool = True,
+    ) -> HistoryFreshnessResult:
+        """Verify local daily bars cover `prev_trade_date` before preclose stitching; auto-sync gaps."""
+        eff_target = str(target_date or date.today().isoformat())[:10]
+        cal_warnings: list[str] = []
+
+        latest_cal = self.db.get_latest_trading_date()
+        prev_trade_date = self.db.get_prev_trading_date(eff_target)
+        try:
+            target_year = int(eff_target[:4])
+        except ValueError:
+            target_year = date.today().year
+
+        if (
+            prev_trade_date is None
+            or latest_cal is None
+            or latest_cal < f"{target_year}-12-20"
+            or latest_cal < eff_target
+        ):
+            _, cal_warns = self.market_data.ensure_trading_calendar(
+                target_year=target_year,
+                reference_date=eff_target,
+            )
+            cal_warnings.extend(cal_warns)
+            prev_trade_date = self.db.get_prev_trading_date(eff_target)
+
+        if prev_trade_date is None:
+            if not cal_warnings:
+                cal_warnings.append(f"交易日历缺少 {eff_target} 之前交易日记录，无法校验历史日线新鲜度")
+            return HistoryFreshnessResult(
+                target_date=eff_target,
+                prev_trade_date=None,
+                calendar_warnings=cal_warnings,
+            )
+
+        all_codes = list(dict.fromkeys([*bench_codes, *(it.code for it in items)]))
+        latest_map = self.db.get_latest_bar_dates(all_codes)
+        stale_before: dict[str, str] = {}
+        for code in all_codes:
+            cur_dt = latest_map.get(code, "")
+            if not cur_dt or cur_dt < prev_trade_date:
+                stale_before[code] = cur_dt or "无本地数据"
+
+        if not stale_before:
+            return HistoryFreshnessResult(
+                target_date=eff_target,
+                prev_trade_date=prev_trade_date,
+                calendar_warnings=cal_warnings,
+            )
+
+        sync_errors: dict[str, str] = {}
+        if auto_sync:
+            bench_set = set(bench_codes)
+            stale_items = [it for it in items if it.code in stale_before]
+            stale_bms = [bc for bc in bench_codes if bc in stale_before]
+            if stale_items:
+                self.market_data.sync_all(
+                    stale_items,
+                    include_benchmark=bool(stale_bms),
+                    sync_calendar_online=False,
+                )
+                sync_errors.update(self.market_data.last_sync_errors)
+            for bc in stale_bms:
+                if not stale_items or bc not in sync_errors:
+                    try:
+                        # sync_all above only syncs configured benchmark_code + style_benchmarks;
+                        # ensure custom per-item benchmark gaps are also synced.
+                        if not stale_items or bc not in {
+                            normalize_code(self.config.market.benchmark_code, is_index=True),
+                            *(
+                                normalize_code(v, is_index=True)
+                                for v in (self.config.market.style_benchmarks or {}).values()
+                                if v
+                            ),
+                        }:
+                            self.market_data.sync_symbol(
+                                code=bc,
+                                asset_type=AssetType.INDEX,
+                                end_date=prev_trade_date,
+                            )
+                    except Exception as exc:
+                        sync_errors[bc] = str(exc)
+
+        after_map = self.db.get_latest_bar_dates(list(stale_before.keys()))
+        repaired_codes: list[str] = []
+        remaining_stale: dict[str, str] = {}
+        for code in stale_before:
+            after_dt = after_map.get(code, "")
+            if after_dt and after_dt >= prev_trade_date:
+                repaired_codes.append(code)
+            else:
+                remaining_stale[code] = after_dt or "无本地数据"
+
+        return HistoryFreshnessResult(
+            target_date=eff_target,
+            prev_trade_date=prev_trade_date,
+            stale_before=stale_before,
+            repaired_codes=repaired_codes,
+            remaining_stale=remaining_stale,
+            calendar_warnings=cal_warnings,
+            sync_errors=sync_errors,
+        )
+
+    def get_symbol_bars(
+        self,
+        code: str,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        include_indicators: bool = True,
+    ) -> pd.DataFrame:
+        df = self.market_data.get_bars(code, start_date=start_date, end_date=end_date)
+        if include_indicators and not df.empty:
+            return compute_indicators(df)
+        return df
+
+    # ---------- Decision Generation (Review / Preclose) ----------
+
+    def resolve_profile_name(self, profile_name: str | None = None) -> str:
+        """Resolve an effective risk profile key, falling back to config active_profile."""
+        if profile_name and profile_name in self.config.profiles:
+            return profile_name
+        return self.config.strategy.active_profile
+
+    def compute_decision_fingerprint(
+        self,
+        account: str,
+        profile_name: str | None = None,
+    ) -> str:
+        """Compute a short deterministic fingerprint over profile, account state, watchlist, and bars."""
+        resolved_profile = self.resolve_profile_name(profile_name)
+        base_profile = self.config.profiles.get(resolved_profile)
+        acct = self.db.get_account(account)
+        if acct is None:
+            acct_state: dict[str, Any] = {
+                "cash": 0.0,
+                "initial_capital": 0.0,
+                "total_shares": 0.0,
+                "fees": {},
+            }
+        else:
+            fees = acct["fees"]
+            acct_state = {
+                "cash": round(float(acct["cash"]), 4),
+                "initial_capital": round(float(acct["initial_capital"]), 4),
+                "total_shares": round(float(acct.get("total_shares", 0.0)), 6),
+                "fees": fees.model_dump() if hasattr(fees, "model_dump") else dict(fees),
+            }
+
+        positions = sorted(
+            [
+                [
+                    p.code,
+                    int(p.total_shares),
+                    int(p.available_shares),
+                    round(float(p.avg_cost), 6),
+                    p.entry_date,
+                    round(float(p.peak_price), 6),
+                    bool(getattr(p, "trailing_activated", False)),
+                ]
+                for p in self.db.list_positions(account)
+            ],
+            key=lambda row: row[0],
+        )
+        tracked_items = self._collect_tracked_items(account=account)
+        tracked = sorted(
+            [
+                [
+                    i.code,
+                    i.name,
+                    i.asset_type.value,
+                    round(float(i.limit_pct), 4),
+                    bool(i.use_market_regime),
+                    i.benchmark_code,
+                ]
+                for i in tracked_items
+            ],
+            key=lambda row: row[0],
+        )
+        inst_map = self.db.get_instruments_batch([item.code for item in tracked_items])
+        instruments = sorted(
+            [
+                [
+                    meta.code,
+                    meta.industry,
+                    bool(meta.is_st),
+                    meta.list_date,
+                    meta.delist_date,
+                ]
+                for meta in inst_map.values()
+            ],
+            key=lambda row: row[0],
+        )
+        bars_cnt, bars_max_dt = self.db.get_bars_version()
+        bars_rev = self.db.get_bars_revision()
+        applied_ca = sorted(list(self.db.list_applied_corporate_actions(account)))
+        dd_level = self.db.get_meta(f"dd_guard_level:{account}", "NORMAL") or "NORMAL"
+        try:
+            dd_halted_days = int(self.db.get_meta(f"dd_guard_halted_days:{account}", "0") or 0)
+        except (TypeError, ValueError):
+            dd_halted_days = 0
+        dd_probation_anchor = self.db.get_meta(f"dd_guard_probation_anchor:{account}", "") or ""
+        cooldowns = [
+            [cd.code, cd.trigger_date, cd.cooldown_until, cd.reason]
+            for cd in self.db.list_stop_loss_cooldowns(account)
+        ]
+        sum_cash_flows = round(float(self.db.sum_cash_flows(account)), 4)
+
+        eff_config = self.config.resolve_effective_config()
+        payload = {
+            "profile": resolved_profile,
+            "profile_config": base_profile.model_dump() if base_profile is not None else {},
+            "strategy": eff_config.strategy.model_dump(),
+            "dd_level": dd_level,
+            "dd_halted_days": dd_halted_days,
+            "dd_probation_anchor": dd_probation_anchor,
+            "cooldowns": cooldowns,
+            "sum_cash_flows": sum_cash_flows,
+            "account": acct_state,
+            "positions": positions,
+            "tracked": tracked,
+            "instruments": instruments,
+            "bars": [bars_cnt, bars_max_dt, bars_rev],
+            "applied_ca": applied_ca,
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()[:16]
+
+    def get_cached_decision(
+        self,
+        account: str,
+        mode: str = "review",
+        profile_name: str | None = None,
+    ) -> DecisionReport | None:
+        """Load cached decision report only when both profile_name and state_fingerprint match."""
+        resolved_profile = self.resolve_profile_name(profile_name)
+        expected_fp = self.compute_decision_fingerprint(account, resolved_profile)
+        cached = self.db.get_latest_signal_report(
+            account,
+            mode=mode,
+            profile_name=resolved_profile,
+        )
+        if not cached:
+            return None
+        try:
+            rep = DecisionReport.model_validate(cached)
+        except Exception:
+            return None
+        if rep.profile_name != resolved_profile or rep.state_fingerprint != expected_fp:
+            return None
+        return rep
+
+    def _resolve_item_benchmark(self, item: WatchlistItem) -> str:
+        if item.benchmark_code and item.benchmark_code.strip():
+            try:
+                return normalize_code(item.benchmark_code.strip(), is_index=True)
+            except ValueError:
+                pass
+        return default_style_benchmark(
+            item.code,
+            item.asset_type,
+            item.name,
+            style_benchmarks=self.config.market.style_benchmarks,
+        )
+
+    def _collect_benchmark_codes(self, items: list[WatchlistItem]) -> tuple[str, list[str]]:
+        primary = normalize_code(self.config.market.benchmark_code, is_index=True)
+        codes: list[str] = [primary]
+        seen: set[str] = {primary}
+        for raw_bm in self.config.market.style_benchmarks.values():
+            try:
+                norm_bm = normalize_code(raw_bm, is_index=True)
+                if norm_bm not in seen:
+                    codes.append(norm_bm)
+                    seen.add(norm_bm)
+            except ValueError:
+                pass
+        for item in items:
+            bm = self._resolve_item_benchmark(item)
+            if bm not in seen:
+                codes.append(bm)
+                seen.add(bm)
+        return primary, codes
+
+    def _load_bars_for_decision(
+        self,
+        codes: list[str],
+        tail_limit: int,
+    ) -> dict[str, pd.DataFrame]:
+        unique_codes = list(dict.fromkeys(c for c in codes if c))
+        if not unique_codes:
+            return {}
+        has_custom_get_bars = (
+            "get_bars" in getattr(self.market_data, "__dict__", {})
+            or type(self.market_data).get_bars is not MarketDataService.get_bars
+        )
+        if has_custom_get_bars:
+            return {c: self.market_data.get_bars(c) for c in unique_codes}
+        return self.db.get_tail_bars_batch_df(unique_codes, limit=tail_limit)
+
+    def _get_merged_corporate_actions(
+        self,
+        code: str,
+        bars_df: pd.DataFrame | None = None,
+    ) -> dict[str, CorporateAction]:
+        stored = self.db.list_corporate_actions(code=code)
+        if stored:
+            return {act.ex_date: act for act in stored}
+        sync_st = self.db.get_sync_state(code)
+        if sync_st is not None and sync_st.status == "ok":
+            return {}
+        df = bars_df if bars_df is not None else self.market_data.get_bars(code)
+        inferred = infer_corporate_actions_from_bars(code, df) if not df.empty else []
+        return merge_corporate_actions(inferred, stored)
+
+    def apply_pending_corporate_action(
+        self,
+        account: str,
+        code: str,
+        ex_date: str,
+    ) -> Position | None:
+        """Apply a pending corporate action to a live/paper position and mark it applied."""
+        norm_code = normalize_code(code)
+        merged = self._get_merged_corporate_actions(norm_code)
+        action = merged.get(ex_date)
+        if action is None:
+            raise ValueError(f"未找到 {norm_code} 在 {ex_date} 的除权除息记录")
+        with self.db.transaction():
+            updated = self.ledger.apply_corporate_action(
+                account=account,
+                code=norm_code,
+                cash_dividend_per_share=action.cash_dividend_per_share,
+                bonus_shares_ratio=action.bonus_shares_ratio,
+                trade_date=action.ex_date,
+            )
+            self.db.mark_corporate_action_applied(account, norm_code, ex_date)
+        return updated
+
+    def apply_manual_corporate_action(
+        self,
+        account: str,
+        code: str,
+        cash_dividend_per_share: float = 0.0,
+        bonus_shares_ratio: float = 0.0,
+        trade_date: str = "",
+        note: str = "",
+    ) -> Position | None:
+        """Persist a manual corporate action, adjust the account ledger, and mark applied atomically."""
+        norm_code = normalize_code(code)
+        eff_date = trade_date.strip()
+        with self.db.transaction():
+            if eff_date:
+                act = CorporateAction(
+                    code=norm_code,
+                    ex_date=eff_date,
+                    cash_dividend_per_share=float(cash_dividend_per_share),
+                    bonus_shares_ratio=float(bonus_shares_ratio),
+                    source="manual",
+                    note=note or f"手工除权校准: 分红 {cash_dividend_per_share:.4f}/股, 送转 {bonus_shares_ratio:.4f}",
+                )
+                self.db.upsert_corporate_actions([act], overwrite_manual=True)
+            updated = self.ledger.apply_corporate_action(
+                account=account,
+                code=norm_code,
+                cash_dividend_per_share=cash_dividend_per_share,
+                bonus_shares_ratio=bonus_shares_ratio,
+                trade_date=eff_date,
+            )
+            if eff_date and updated is not None:
+                self.db.mark_corporate_action_applied(account, norm_code, eff_date)
+        return updated
+
+    def generate_decision(
+        self,
+        account: str = "paper",
+        mode: str = "review",
+        profile_name: str | None = None,
+        save_report: bool = True,
+        update_nav: bool = True,
+        notify: bool = False,
+        *,
+        auto_sync: bool = False,
+        auto_sync_stale: bool = True,
+        prefetched_quotes: dict[str, RealtimeQuote] | None = None,
+        freshness_result: HistoryFreshnessResult | None = None,
+        record_snapshots: bool = True,
+        reference_date: str | None = None,
+    ) -> DecisionReport:
+        if mode not in ("review", "preclose"):
+            raise ValueError(f"Unsupported decision mode: {mode!r}")
+
+        eff_config = self.config.resolve_effective_config()
+        resolved_profile = self.resolve_profile_name(profile_name)
+        base_profile = eff_config.profiles[resolved_profile]
+        items = self._collect_tracked_items(account=account)
+        primary_bench, bench_codes = self._collect_benchmark_codes(items)
+
+        bench_items = [
+            WatchlistItem(
+                code=bc,
+                name=bc,
+                asset_type=AssetType.INDEX,
+                limit_pct=0.10,
+                use_market_regime=False,
+            )
+            for bc in bench_codes
+        ]
+
+        notes: list[str] = []
+        quotes: dict[str, Any] = {}
+        is_any_preview = False
+        expected_review_close: str | None = None
+        freshness: HistoryFreshnessResult | None = freshness_result
+
+        if mode == "review":
+            if auto_sync:
+                _, cal_warns = self.market_data.ensure_trading_calendar(reference_date=reference_date)
+                notes.extend(cal_warns)
+                expected_review_close = self.resolve_expected_close_date(reference_date=reference_date)
+                if expected_review_close:
+                    all_codes = list(dict.fromkeys([*bench_codes, *(it.code for it in items)]))
+                    latest_map = self.db.get_latest_bar_dates(all_codes)
+                    stale_codes = [c for c in all_codes if latest_map.get(c, "") < expected_review_close]
+                    if stale_codes:
+                        _, sync_errs = self.sync_market_data(sync_calendar_online=False)
+                        if sync_errs:
+                            notes.append(
+                                "盘后自动同步部分标的失败："
+                                + "；".join(f"{k}({v})" for k, v in list(sync_errs.items())[:5])
+                            )
+                        else:
+                            notes.append(
+                                f"盘后自动同步：已对齐收盘日线至 {expected_review_close}（补齐 {len(stale_codes)} 只）。"
+                            )
+            else:
+                expected_review_close = self.resolve_expected_close_date(reference_date=reference_date)
+
+        if mode == "preclose":
+            if prefetched_quotes is not None:
+                quotes = dict(prefetched_quotes)
+            else:
+                try:
+                    quotes = self.market_data.fetch_realtime_quotes([*bench_items, *items])
+                except Exception as exc:
+                    notes.append(f"实时行情拉取异常，已降级使用本地最新缓存日线：{exc}")
+                    quotes = {}
+
+            if freshness is None and (quotes or reference_date):
+                target_dt = reference_date or max(q.trade_date for q in quotes.values())
+                freshness = self.check_and_repair_history_freshness(
+                    target_date=target_dt,
+                    items=items,
+                    bench_codes=bench_codes,
+                    auto_sync=auto_sync_stale,
+                )
+
+            if freshness is not None:
+                for w in freshness.calendar_warnings:
+                    if w not in notes:
+                        notes.append(w)
+                if freshness.repaired_codes:
+                    notes.append(
+                        f"历史日线缺口自动补拉成功（已对齐至上一交易日 {freshness.prev_trade_date}）："
+                        + ", ".join(freshness.repaired_codes[:8])
+                        + (f" 等共 {len(freshness.repaired_codes)} 只" if len(freshness.repaired_codes) > 8 else "")
+                    )
+                if freshness.remaining_stale:
+                    stale_desc = "；".join(
+                        f"{c}(本地:{dt})" for c, dt in list(freshness.remaining_stale.items())[:6]
+                    )
+                    extra = (
+                        f" 等共 {len(freshness.remaining_stale)} 只"
+                        if len(freshness.remaining_stale) > 6
+                        else ""
+                    )
+                    notes.insert(
+                        0,
+                        f"⚠ 历史日线缺口拦截（上一交易日 {freshness.prev_trade_date}）："
+                        f"{stale_desc}{extra} 补拉失败或仍落后，已拦截尾盘拼K与买入开仓防止指标失真！",
+                    )
+
+        stale_blocked_codes: set[str] = (
+            set(freshness.remaining_stale.keys()) if freshness is not None else set()
+        )
+        primary_bench_stale = primary_bench in stale_blocked_codes
+
+        item_codes = [item.code for item in items]
+        all_load_codes = list(dict.fromkeys([*bench_codes, *item_codes]))
+        configured_tail = int(getattr(self.config.strategy, "preclose_tail_bars", 160))
+        min_bars_floor = int(self.config.strategy.min_history_bars) + 60
+        tail_limit = (
+            max(min_bars_floor, configured_tail)
+            if mode == "preclose"
+            else max(200, min_bars_floor, configured_tail)
+        )
+        raw_bars_map = self._load_bars_for_decision(all_load_codes, tail_limit=tail_limit)
+
+        bench_dfs: dict[str, pd.DataFrame] = {}
+        latest_dates: list[str] = []
+        for bc in bench_codes:
+            bdf = raw_bars_map.get(bc, pd.DataFrame())
+            if mode == "preclose" and bc in quotes and not bdf.empty and bc not in stale_blocked_codes:
+                bdf, _, bench_preview = self.market_data.stitch_realtime_bar(bdf, quotes[bc])
+                is_any_preview = is_any_preview or bench_preview
+            bench_dfs[bc] = bdf
+            if not bdf.empty:
+                latest_dates.append(str(bdf.iloc[-1]["trade_date"]))
+
+        # Gather per-symbol bars and latest prices first so T+1, peaks, and drawdown guard are up to date
+        symbol_frames: dict[str, tuple[pd.DataFrame, float, bool]] = {}
+        latest_prices: dict[str, float] = {}
+        snapshot_scales: dict[str, float] = {}
+        for item in items:
+            df = raw_bars_map.get(item.code, pd.DataFrame())
+            vol_scale = 1.0
+            preview = False
+            if (
+                mode == "preclose"
+                and item.code in quotes
+                and item.code not in stale_blocked_codes
+            ):
+                df, vol_scale, preview = self.market_data.stitch_realtime_bar(df, quotes[item.code])
+                snapshot_scales[item.code] = vol_scale
+                is_any_preview = is_any_preview or preview
+            symbol_frames[item.code] = (df, vol_scale, preview)
+            if not df.empty:
+                latest_prices[item.code] = float(df.iloc[-1]["raw_close"])
+                latest_dates.append(str(df.iloc[-1]["trade_date"]))
+
+        if (
+            mode == "preclose"
+            and quotes
+            and save_report
+            and record_snapshots
+            and getattr(self.config.market, "record_intraday_snapshots", True)
+        ):
+            try:
+                self.market_data.record_intraday_snapshots(quotes, snapshot_scales)
+            except Exception as exc:
+                logger.warning("Failed to record intraday snapshots: %s", exc)
+
+        as_of_date = max(latest_dates) if latest_dates else datetime.now().strftime("%Y-%m-%d")
+        if mode == "review" and len(items) >= 20:
+            gate_errors = self.validate_decision_data_readiness(
+                items=items,
+                bars_by_code={c: tup[0] for c, tup in symbol_frames.items()},
+                bench_dfs=bench_dfs,
+                primary_bench=primary_bench,
+                as_of_date=as_of_date,
+            )
+            if gate_errors:
+                raise RuntimeError("数据质量门禁拦截复盘：" + "；".join(gate_errors))
+        self.ledger.refresh_t_plus_1(account, as_of_date)
+        summary = self.ledger.get_account_summary(account, latest_prices)
+
+        # Account-level share-based unit_nav drawdown guard with probation second-halt
+        peak_unit_nav = max(
+            self.db.get_nav_peak_unit_nav(account),
+            float(summary.unit_nav),
+            1.0,
+        )
+        prev_guard_level = self.db.get_meta(f"dd_guard_level:{account}", "NORMAL") or "NORMAL"
+        try:
+            halted_days = int(self.db.get_meta(f"dd_guard_halted_days:{account}", "0") or 0)
+        except (TypeError, ValueError):
+            halted_days = 0
+        last_dd_date = self.db.get_meta(f"dd_guard_last_date:{account}", "") or ""
+        raw_anchor = self.db.get_meta(f"dd_guard_probation_anchor:{account}")
+        try:
+            probation_anchor = float(raw_anchor) if raw_anchor not in (None, "") else None
+        except (TypeError, ValueError):
+            probation_anchor = None
+
+        raw_guard = evaluate_drawdown_guard(
+            current_equity=float(summary.unit_nav),
+            peak_equity=peak_unit_nav,
+            base_profile_name=resolved_profile,
+            prev_level=prev_guard_level,
+            config=self.config,
+            halted_days=halted_days,
+            probation_anchor_drawdown=probation_anchor,
+        )
+        display_peak_equity = max(
+            round(peak_unit_nav * max(float(summary.total_shares), float(summary.initial_capital)), 2),
+            float(summary.total_equity),
+        )
+        drawdown_guard = raw_guard.model_copy(
+            update={
+                "peak_equity": display_peak_equity,
+                "current_equity": float(summary.total_equity),
+                "peak_unit_nav": float(peak_unit_nav),
+                "current_unit_nav": float(summary.unit_nav),
+            }
+        )
+
+        if drawdown_guard.active_level == "HALTED":
+            if prev_guard_level != "HALTED":
+                next_halted = 1
+            elif as_of_date != last_dd_date:
+                next_halted = halted_days + 1
+            else:
+                next_halted = halted_days
+        else:
+            next_halted = 0
+
+        if mode == "review" and save_report:
+            self.db.set_meta(f"dd_guard_level:{account}", drawdown_guard.active_level)
+            self.db.set_meta(f"dd_guard_halted_days:{account}", str(next_halted))
+            self.db.set_meta(f"dd_guard_last_date:{account}", as_of_date)
+            self.db.set_meta(
+                f"dd_guard_probation_anchor:{account}",
+                (
+                    ""
+                    if drawdown_guard.probation_anchor_drawdown is None
+                    else str(drawdown_guard.probation_anchor_drawdown)
+                ),
+            )
+
+        effective_profile_name = drawdown_guard.effective_profile or resolved_profile
+        effective_profile = self.config.profiles.get(effective_profile_name, base_profile)
+        if drawdown_guard.active_level != "NORMAL" and drawdown_guard.message:
+            notes.append(drawdown_guard.message)
+
+        if latest_prices:
+            self.ledger.update_position_peaks(
+                account,
+                latest_prices,
+                trailing_activate_pct=effective_profile.trailing_activate_pct,
+            )
+            summary = self.ledger.get_account_summary(account, latest_prices)
+        pos_map: dict[str, Position] = {p.code: p for p in summary.positions}
+
+        # Multi-style regime evaluation + causal market breadth
+        bars_by_code = {c: tup[0] for c, tup in symbol_frames.items()}
+        regime_codes = [it.code for it in items if it.use_market_regime]
+        breadth_span = max(1, int(getattr(self.config.strategy, "regime_breadth_ema_span", 3)))
+        breadth_df = compute_market_breadth_series(bars_by_code, regime_codes, ema_span=breadth_span)
+        day_b20: float | None = None
+        day_b60: float | None = None
+        if not breadth_df.empty:
+            b_row = breadth_df.loc[as_of_date] if as_of_date in breadth_df.index else breadth_df.iloc[-1]
+            if pd.notna(b_row.get("breadth_ma20")):
+                day_b20 = float(b_row["breadth_ma20"])
+            if pd.notna(b_row.get("breadth_ma60")):
+                day_b60 = float(b_row["breadth_ma60"])
+
+        rebal_freq = str(getattr(eff_config.strategy, "rebalance_frequency", "weekly") or "weekly").lower()
+        future_tds = self.db.list_trading_dates(start_date=as_of_date) if (rebal_freq != "daily" and pos_map) else []
+        is_rebal_day = resolve_rebalance_day_live(
+            as_of_date=as_of_date,
+            future_trading_dates=future_tds,
+            frequency=rebal_freq,
+            has_positions=bool(pos_map),
+        )
+
+        style_weights = compute_style_weights(items, self.config.market.style_benchmarks)
+        regime, style_regimes = evaluate_style_regimes(
+            benchmark_dfs=bench_dfs,
+            profile=effective_profile,
+            primary_benchmark=primary_bench,
+            style_weights=style_weights or None,
+            breadth_ma20=day_b20,
+            breadth_ma60=day_b60,
+            enable_continuous=bool(getattr(self.config.strategy, "enable_continuous_regime", True)),
+        )
+        regime = regime.model_copy(update={"is_rebalance_day": is_rebal_day})
+
+        # Batch-load metadata & corporate actions across the full universe
+        instruments_map = self.db.get_instruments_batch(item_codes)
+        ca_batch = self.db.list_corporate_actions_batch(item_codes)
+        sync_states_map = self.db.get_sync_states_batch(item_codes)
+        cal_date_set_all: list[str] = []
+        if pos_map:
+            entry_dates = [p.entry_date for p in pos_map.values() if p.entry_date]
+            if entry_dates:
+                cal_date_set_all = self.db.list_trading_dates(
+                    start_date=min(entry_dates),
+                    end_date=as_of_date,
+                )
+        cal_date_lookup = set(cal_date_set_all)
+
+        # Detect pending corporate actions on open holdings
+        applied_ca = self.db.list_applied_corporate_actions(account)
+        pending_actions: list[CorporateAction] = []
+        pending_actions_by_code: dict[str, list[CorporateAction]] = {}
+        merged_actions_by_code: dict[str, dict[str, CorporateAction]] = {}
+        for item in items:
+            df_sym = symbol_frames[item.code][0]
+            stored_ca = ca_batch.get(item.code, [])
+            if stored_ca:
+                ca_map = {act.ex_date: act for act in stored_ca}
+            else:
+                sync_st = sync_states_map.get(item.code)
+                if sync_st is not None and sync_st.status == "ok":
+                    ca_map = {}
+                else:
+                    inferred = infer_corporate_actions_from_bars(item.code, df_sym) if not df_sym.empty else []
+                    ca_map = merge_corporate_actions(inferred, stored_ca)
+            merged_actions_by_code[item.code] = ca_map
+            pos = pos_map.get(item.code)
+            if pos is not None and pos.total_shares > 0:
+                sym_pending: list[CorporateAction] = []
+                for ex_dt, act in sorted(ca_map.items()):
+                    if pos.entry_date < ex_dt <= as_of_date and (item.code, ex_dt) not in applied_ca:
+                        pending_actions.append(act)
+                        sym_pending.append(act)
+                if sym_pending:
+                    pending_actions_by_code[item.code] = sym_pending
+
+        if pending_actions:
+            ca_desc = "；".join(
+                f"{a.code}({a.ex_date}: 分红¥{a.cash_dividend_per_share:.3f}/股, 送转{a.bonus_shares_ratio:.2f})"
+                for a in pending_actions[:5]
+            )
+            notes.append(f"检测到持仓待确认除权事件（建议在看板或 CLI 同步账本避免误止损）：{ca_desc}")
+
+        active_cooldowns = self.db.list_stop_loss_cooldowns(account, active_on=as_of_date)
+        cooldown_map: dict[str, StopLossCooldown] = {cd.code: cd for cd in active_cooldowns}
+        industries: dict[str, str] = {}
+        max_order_notionals: dict[str, float] = {}
+
+        # Batch cross-sectional multi-factor scoring via AlphaEngine (100% parity with BacktestEngine)
+        alpha_engine = AlphaEngine(eff_config)
+        cross_breakdowns = alpha_engine.score_cross_section(
+            items=items,
+            bars_by_code=bars_by_code,
+            as_of_date=as_of_date,
+            benchmark_df=bench_dfs.get(primary_bench),
+            instruments_by_code=instruments_map,
+            scoring_mode=eff_config.strategy.scoring_mode,
+        )
+
+        signals: list[SignalResult] = []
+        position_held_days: dict[str, int] = {}
+        for item in items:
+            df, vol_scale, preview = symbol_frames[item.code]
+            bm_code = self._resolve_item_benchmark(item)
+            bm_df = bench_dfs.get(bm_code)
+            if bm_df is None or bm_df.empty:
+                item_regime = regime
+            else:
+                item_regime = style_regimes.get(bm_code, regime)
+
+            sym_date = str(df.iloc[-1]["trade_date"]) if not df.empty else as_of_date
+            ex_action = merged_actions_by_code.get(item.code, {}).get(sym_date)
+            quote = quotes.get(item.code) if (mode == "preclose" and item.code in quotes) else None
+            etf_prem = quote.premium_rate if quote is not None else None
+            q_limit_up = float(quote.limit_up) if (quote is not None and quote.limit_up > 0) else None
+            q_limit_down = float(quote.limit_down) if (quote is not None and quote.limit_down > 0) else None
+
+            instrument = instruments_map.get(item.code)
+            if instrument is not None and instrument.industry:
+                industries[item.code] = instrument.industry
+            p_tick = (
+                float(instrument.price_tick)
+                if (instrument is not None and instrument.price_tick > 0)
+                else infer_price_tick(item.asset_type)
+            )
+
+            item_for_score = item if item.benchmark_code else item.model_copy(update={"benchmark_code": bm_code})
+            pretrade_result = evaluate_pretrade_gate(
+                item=item_for_score,
+                bars_df=df,
+                trade_date=as_of_date,
+                config=eff_config,
+                instrument=instrument,
+                ex_action=ex_action,
+                active_cooldown=cooldown_map.get(item.code),
+            )
+            if mode == "preclose" and (
+                item.code in stale_blocked_codes or bm_code in stale_blocked_codes or primary_bench_stale
+            ):
+                stale_targets = [
+                    c for c in (item.code, bm_code, primary_bench) if c in stale_blocked_codes
+                ]
+                prev_td_label = freshness.prev_trade_date if freshness else "上一交易日"
+                stale_msg = (
+                    f"历史日线缺口（{', '.join(dict.fromkeys(stale_targets))} 未更新至 {prev_td_label}），"
+                    "已拦截拼K与买入开仓"
+                )
+                pretrade_result = pretrade_result.model_copy(
+                    update={
+                        "passed": False,
+                        "can_buy": False,
+                        "block_reasons": [*pretrade_result.block_reasons, stale_msg],
+                        "triggered_rules": [*pretrade_result.triggered_rules, "STALE_HISTORY_BLOCK"],
+                    }
+                )
+            if pretrade_result.max_order_notional is not None:
+                max_order_notionals[item.code] = pretrade_result.max_order_notional
+
+            pos = pos_map.get(item.code)
+            holding_trading_days: int | None = None
+            if pos is not None and pos.entry_date and cal_date_set_all and sym_date in cal_date_lookup:
+                holding_trading_days = max(
+                    0,
+                    bisect_right(cal_date_set_all, sym_date) - bisect_right(cal_date_set_all, pos.entry_date),
+                )
+                position_held_days[item.code] = holding_trading_days
+
+            bd = cross_breakdowns.get(
+                item.code,
+                FactorBreakdown(
+                    trend_quality_score=50.0,
+                    tail_stability_score=50.0,
+                    volume_price_score=50.0,
+                    pullback_score=50.0,
+                    total_score=0.0,
+                ),
+            )
+            sig = build_signal_result(
+                item=item_for_score,
+                bars_df=df,
+                breakdown=bd,
+                regime=item_regime,
+                position=pos,
+                config=eff_config,
+                profile=effective_profile,
+                mode=mode,
+                compute_triggers=(mode == "review"),
+                is_intraday_preview=preview,
+                volume_scale_factor=vol_scale,
+                scoring_mode=eff_config.strategy.scoring_mode,
+                ex_action=ex_action,
+                etf_premium_rate=etf_prem,
+                pending_ex_actions=pending_actions_by_code.get(item.code),
+                pretrade_result=pretrade_result,
+                limit_up=q_limit_up,
+                limit_down=q_limit_down,
+                price_tick=p_tick,
+                holding_trading_days=holding_trading_days,
+                quote=quote,
+            )
+            signals.append(sig)
+
+        # Localized computation: only held positions + top-K scored candidates enter corr & cov matrices
+        local_top_k = max(25, int(getattr(self.config.strategy, "exit_rank_top_k", 55)))
+        ranked_sig_codes = [s.code for s in sorted(signals, key=lambda s: (-s.score, s.code))]
+        focus_codes = {p.code for p in summary.positions if p.total_shares > 0} | set(ranked_sig_codes[:local_top_k])
+        focus_bars = {c: bars_by_code[c] for c in focus_codes if c in bars_by_code}
+
+        corr_matrix = None
+        if self.config.strategy.enable_correlation_penalty and len(focus_bars) >= 2:
+            corr_matrix = compute_return_correlation_matrix(
+                focus_bars,
+                as_of_date=as_of_date,
+                lookback=self.config.strategy.correlation_lookback_days,
+            )
+
+        cov_matrix = None
+        if focus_bars and (self.config.strategy.enable_vol_targeting or summary.positions):
+            cov_matrix, _ = compute_shrunk_covariance_matrix(
+                focus_bars,
+                as_of_date=as_of_date,
+                lookback=self.config.strategy.vol_lookback_days,
+            )
+
+        fee_config = self.ledger.get_account_fees(account)
+        orders = allocate_orders(
+            signals=signals,
+            summary=summary,
+            regime=regime,
+            config=eff_config,
+            fee_config=fee_config,
+            profile=effective_profile,
+            style_regimes=style_regimes,
+            corr_matrix=corr_matrix,
+            drawdown_guard=drawdown_guard,
+            cov_matrix=cov_matrix,
+            industries=industries or None,
+            max_order_notionals=max_order_notionals or None,
+            quotes=quotes if (mode == "preclose" and quotes) else None,
+            is_rebalance_day=is_rebal_day,
+            position_held_days=position_held_days,
+        )
+
+        items_by_code = {item.code: item for item in items}
+        held_bars_for_risk = {
+            p.code: bars_by_code[p.code]
+            for p in summary.positions
+            if p.total_shares > 0 and p.code in bars_by_code
+        }
+        portfolio_risk = build_portfolio_risk_snapshot(
+            positions=summary.positions,
+            total_equity=float(summary.total_equity),
+            as_of_date=as_of_date,
+            target_annual_vol=float(effective_profile.target_annual_vol),
+            cov_matrix=cov_matrix,
+            bars_by_code=held_bars_for_risk,
+            benchmark_df=bench_dfs.get(primary_bench),
+            industries=industries or None,
+            style_benchmarks=self.config.market.style_benchmarks,
+            items_by_code=items_by_code,
+            lookback=self.config.strategy.vol_lookback_days,
+        )
+        trading_dates = self.db.list_trading_dates(start_date=as_of_date)
+        conditional_orders = build_conditional_orders(
+            signals=signals,
+            summary=summary,
+            orders=orders,
+            as_of_date=as_of_date,
+            config=eff_config,
+            profile=effective_profile,
+            trading_dates=trading_dates,
+            regime=regime,
+            style_regimes=style_regimes,
+        )
+
+        if is_rebal_day:
+            notes.append(f"【{rebal_freq} 调仓日】今日可执行截面 Alpha 排名轮动、新开仓与避险 ETF 仓位再平衡。")
+        else:
+            notes.append("【非调仓日 · 风控守护】今日仅监控硬止损、移动止盈与极端降仓，常规轮动顺延至本周调仓日。")
+        if is_any_preview:
+            notes.append("当前处于 14:30 前盘中预览时段，量能已按 A 股 U 型曲线折算，请于 14:35~14:50 再次刷新确认最终指令。")
+        if mode == "review":
+            notes.append("盘后复盘模式：已附带明日「买入观察价 / 止损卖出警戒价」，供次日尾盘对照。")
+            if expected_review_close and as_of_date < expected_review_close:
+                notes.append(
+                    f"数据滞后提示：当前本地最新日线为 {as_of_date}，落后于最新应收盘交易日 {expected_review_close}，建议运行 `astock review --auto-sync` 补齐。"
+                )
+            _, unconfirmed = self.get_unconfirmed_preclose_orders(account=account, trade_date=as_of_date)
+            if unconfirmed:
+                notes.append(
+                    f"成交确认提醒：今日 14:30 有 {len(unconfirmed)} 笔建议单尚未确认入账，可执行 `astock trade confirm -a {account}` 或在看板一键同步。"
+                )
+
+        review_delta: ReviewDeltaSummary | None = None
+        daily_pnl: DailyPnlBreakdown | None = None
+        if mode == "review":
+            prev_raw = self.db.get_previous_signal_report(
+                account=account,
+                before_date=as_of_date,
+                mode="review",
+                profile_name=resolved_profile,
+            )
+            prev_rep: DecisionReport | None = None
+            if prev_raw:
+                try:
+                    prev_rep = DecisionReport.model_validate(prev_raw)
+                except Exception:
+                    prev_rep = None
+
+            review_delta = self._build_review_delta(
+                as_of_date=as_of_date,
+                signals=signals,
+                orders=orders,
+                bars_by_code=bars_by_code,
+                pos_map=pos_map,
+                prev_report=prev_rep,
+            )
+            daily_pnl = self._build_daily_pnl(
+                account=account,
+                as_of_date=as_of_date,
+                latest_prices=latest_prices,
+                bars_by_code=bars_by_code,
+                bench_dfs=bench_dfs,
+                primary_bench=primary_bench,
+                style_weights=style_weights,
+                prev_report=prev_rep,
+            )
+
+        state_fingerprint = self.compute_decision_fingerprint(account, resolved_profile)
+
+        report = DecisionReport(
+            account=account,
+            mode=mode,
+            profile_name=resolved_profile,
+            state_fingerprint=state_fingerprint,
+            as_of_date=as_of_date,
+            generated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            is_intraday_preview=is_any_preview,
+            regime=regime,
+            style_regimes=style_regimes,
+            drawdown_guard=drawdown_guard,
+            pending_corporate_actions=pending_actions,
+            summary=summary,
+            signals=signals,
+            orders=orders,
+            portfolio_risk=portfolio_risk,
+            conditional_orders=conditional_orders,
+            active_cooldowns=active_cooldowns,
+            review_delta=review_delta,
+            daily_pnl=daily_pnl,
+            is_rebalance_day=is_rebal_day,
+            notes=notes,
+        )
+
+        if save_report:
+            self.db.save_signal_report(
+                account,
+                as_of_date,
+                mode,
+                report.model_dump(),
+                profile_name=resolved_profile,
+            )
+        if update_nav and mode == "review" and latest_prices:
+            self.ledger.record_nav_snapshot(account, as_of_date, latest_prices)
+        if notify:
+            md = format_decision_markdown(report)
+            title = f"AStock Quant {'尾盘确认' if mode == 'preclose' else '盘后复盘'} ({account} | {as_of_date})"
+            ok, msg = send_webhook(self.config.notify, title, md)
+            report.notes.append(f"推送状态：{'成功' if ok else '失败'} ({msg})")
+
+        return report
+
+    def generate_dual_decisions(
+        self,
+        accounts: list[str] | None = None,
+        mode: str = "preclose",
+        profile_name: str | None = None,
+        save_report: bool = True,
+        update_nav: bool = True,
+        notify: bool = False,
+        *,
+        auto_sync: bool = True,
+        reference_date: str | None = None,
+    ) -> dict[str, DecisionReport]:
+        """Generate decisions for multiple accounts (default paper + live) sharing one quote snapshot."""
+        if mode not in ("review", "preclose"):
+            raise ValueError(f"Unsupported decision mode: {mode!r}")
+
+        target_accounts = list(dict.fromkeys(accounts or ["paper", "live"]))
+        if not target_accounts:
+            return {}
+
+        union_items: list[WatchlistItem] = []
+        seen_codes: set[str] = set()
+        for acct in target_accounts:
+            for item in self._collect_tracked_items(account=acct):
+                if item.code not in seen_codes:
+                    union_items.append(item)
+                    seen_codes.add(item.code)
+
+        _, union_benches = self._collect_benchmark_codes(union_items)
+        bench_items = [
+            WatchlistItem(
+                code=bc,
+                name=bc,
+                asset_type=AssetType.INDEX,
+                limit_pct=0.10,
+                use_market_regime=False,
+            )
+            for bc in union_benches
+        ]
+
+        shared_quotes: dict[str, RealtimeQuote] = {}
+        shared_freshness: HistoryFreshnessResult | None = None
+        review_auto_sync = auto_sync and mode == "review"
+
+        if mode == "preclose":
+            try:
+                shared_quotes = self.market_data.fetch_realtime_quotes([*bench_items, *union_items])
+            except Exception as exc:
+                logger.warning("Dual preclose quote fetch failed, falling back to cached bars: %s", exc)
+                shared_quotes = {}
+
+            if shared_quotes or reference_date:
+                target_dt = reference_date or max(q.trade_date for q in shared_quotes.values())
+                shared_freshness = self.check_and_repair_history_freshness(
+                    target_date=target_dt,
+                    items=union_items,
+                    bench_codes=union_benches,
+                    auto_sync=auto_sync,
+                )
+
+            if (
+                shared_quotes
+                and save_report
+                and getattr(self.config.market, "record_intraday_snapshots", True)
+            ):
+                try:
+                    self.market_data.record_intraday_snapshots(shared_quotes)
+                except Exception as exc:
+                    logger.warning("Failed to record shared intraday snapshots: %s", exc)
+        elif review_auto_sync:
+            self.market_data.ensure_trading_calendar(reference_date=reference_date)
+            expected_close = self.resolve_expected_close_date(reference_date=reference_date)
+            if expected_close:
+                all_codes = list(dict.fromkeys([*union_benches, *(it.code for it in union_items)]))
+                latest_map = self.db.get_latest_bar_dates(all_codes)
+                if any(latest_map.get(c, "") < expected_close for c in all_codes):
+                    self.sync_market_data(sync_calendar_online=False)
+            review_auto_sync = False
+
+        reports: dict[str, DecisionReport] = {}
+        for acct in target_accounts:
+            reports[acct] = self.generate_decision(
+                account=acct,
+                mode=mode,
+                profile_name=profile_name,
+                save_report=save_report,
+                update_nav=update_nav,
+                notify=notify,
+                auto_sync=review_auto_sync,
+                auto_sync_stale=auto_sync,
+                prefetched_quotes=shared_quotes if mode == "preclose" else None,
+                freshness_result=shared_freshness,
+                record_snapshots=False,
+                reference_date=reference_date,
+            )
+        return reports
+
+    @staticmethod
+    def _daily_return_on_date(df: pd.DataFrame | None, target_date: str) -> float:
+        if df is None or df.empty or len(df) < 2:
+            return 0.0
+        work = df[df["trade_date"].astype(str) <= str(target_date)]
+        if len(work) < 2:
+            return 0.0
+        c0 = float(work.iloc[-2]["adj_close"])
+        c1 = float(work.iloc[-1]["adj_close"])
+        if c0 > 0.0 and c1 > 0.0:
+            return (c1 / c0) - 1.0
+        return 0.0
+
+    def _build_review_delta(
+        self,
+        *,
+        as_of_date: str,
+        signals: list[SignalResult],
+        orders: list[OrderPlan],
+        bars_by_code: dict[str, pd.DataFrame],
+        pos_map: dict[str, Position],
+        prev_report: DecisionReport | None,
+    ) -> ReviewDeltaSummary:
+        curr_ranked = sorted(signals, key=lambda s: (-s.score, s.code))
+        curr_rank_map = {s.code: idx for idx, s in enumerate(curr_ranked, start=1)}
+        curr_order_action = {o.code: o.action.value for o in orders}
+        top_k = max(8, int(getattr(self.config.strategy, "enter_rank_top_k", 8)))
+
+        prev_sig_map: dict[str, SignalResult] = {}
+        prev_rank_map: dict[str, int] = {}
+        prev_order_action: dict[str, str] = {}
+        if prev_report is not None:
+            prev_ranked = sorted(prev_report.signals, key=lambda s: (-s.score, s.code))
+            prev_rank_map = {s.code: idx for idx, s in enumerate(prev_ranked, start=1)}
+            prev_sig_map = {s.code: s for s in prev_report.signals}
+            prev_order_action = {o.code: o.action.value for o in prev_report.orders}
+
+        delta_items: list[SignalDeltaItem] = []
+        for sig in curr_ranked:
+            curr_rank = curr_rank_map[sig.code]
+            curr_act = curr_order_action.get(sig.code, sig.action.value)
+            prev_sig = prev_sig_map.get(sig.code)
+            prev_rank = prev_rank_map.get(sig.code)
+            prev_score = prev_sig.score if prev_sig is not None else None
+            prev_act = prev_order_action.get(sig.code, prev_sig.action.value) if prev_sig is not None else ""
+            is_held = sig.code in pos_map and pos_map[sig.code].total_shares > 0
+
+            hard_cushion: float | None = None
+            trail_cushion: float | None = None
+            prev_hard_cushion: float | None = None
+            if sig.price > 0.0:
+                if sig.risk.hard_stop_price is not None and sig.risk.hard_stop_price > 0.0:
+                    hard_cushion = round((sig.price - sig.risk.hard_stop_price) / sig.price, 6)
+                if sig.risk.trailing_stop_price is not None and sig.risk.trailing_stop_price > 0.0:
+                    trail_cushion = round((sig.price - sig.risk.trailing_stop_price) / sig.price, 6)
+            if (
+                prev_sig is not None
+                and prev_sig.price > 0.0
+                and prev_sig.risk.hard_stop_price is not None
+                and prev_sig.risk.hard_stop_price > 0.0
+            ):
+                prev_hard_cushion = round(
+                    (prev_sig.price - prev_sig.risk.hard_stop_price) / prev_sig.price,
+                    6,
+                )
+
+            d_score = round(sig.score - prev_score, 2) if prev_score is not None else 0.0
+            d_rank = (prev_rank - curr_rank) if prev_rank is not None else 0
+            act_changed = bool(prev_act and curr_act != prev_act)
+            is_new_top = (not is_held) and curr_rank <= top_k and (prev_rank is None or prev_rank > top_k)
+
+            delta_items.append(
+                SignalDeltaItem(
+                    code=sig.code,
+                    name=sig.name,
+                    prev_score=round(prev_score, 2) if prev_score is not None else None,
+                    curr_score=round(sig.score, 2),
+                    delta_score=d_score,
+                    prev_rank=prev_rank,
+                    curr_rank=curr_rank,
+                    delta_rank=d_rank,
+                    prev_action=prev_act,
+                    curr_action=curr_act,
+                    action_changed=act_changed,
+                    is_held=is_held,
+                    is_new_top_candidate=is_new_top,
+                    hard_stop_cushion_pct=hard_cushion,
+                    trailing_stop_cushion_pct=trail_cushion,
+                    prev_hard_stop_cushion_pct=prev_hard_cushion,
+                )
+            )
+
+        new_top = [d for d in delta_items if d.is_new_top_candidate][:10]
+        transitions = [d for d in delta_items if d.action_changed][:15]
+        holdings = [d for d in delta_items if d.is_held]
+        top_gainers = sorted(
+            [d for d in delta_items if d.prev_rank is not None and d.delta_rank > 0],
+            key=lambda d: (-d.delta_rank, -d.delta_score, d.code),
+        )[:10]
+
+        trigger_reviews: list[TriggerReviewItem] = []
+        if prev_report is not None:
+            sig_curr_map = {s.code: s for s in signals}
+            for ps in prev_sig_map.values():
+                if ps.next_buy_trigger_price is None and ps.next_sell_trigger_price is None:
+                    continue
+                df = bars_by_code.get(ps.code)
+                if df is None or df.empty:
+                    continue
+                day_rows = df[df["trade_date"].astype(str) == str(as_of_date)]
+                row = day_rows.iloc[-1] if not day_rows.empty else df.iloc[-1]
+                today_high = float(row.get("raw_high", row.get("raw_close", 0.0)))
+                today_low = float(row.get("raw_low", row.get("raw_close", 0.0)))
+                today_close = float(row.get("raw_close", 0.0))
+                buy_hit = bool(
+                    ps.next_buy_trigger_price is not None
+                    and ps.next_buy_trigger_price > 0.0
+                    and today_high >= ps.next_buy_trigger_price - 1e-6
+                )
+                sell_hit = bool(
+                    ps.next_sell_trigger_price is not None
+                    and ps.next_sell_trigger_price > 0.0
+                    and today_low <= ps.next_sell_trigger_price + 1e-6
+                )
+                is_focus = (
+                    buy_hit
+                    or sell_hit
+                    or ps.code in pos_map
+                    or curr_rank_map.get(ps.code, 9999) <= top_k
+                )
+                if not is_focus:
+                    continue
+                if buy_hit and sell_hit:
+                    note = "盘中先后触及买/卖观察价"
+                elif buy_hit:
+                    note = f"触及买点 ({today_high:.2f} >= {ps.next_buy_trigger_price:.2f})"
+                elif sell_hit:
+                    note = f"击穿卖点 ({today_low:.2f} <= {ps.next_sell_trigger_price:.2f})"
+                else:
+                    note = "未触及昨日观察位"
+                cs = sig_curr_map.get(ps.code)
+                trigger_reviews.append(
+                    TriggerReviewItem(
+                        code=ps.code,
+                        name=cs.name if cs is not None else ps.name,
+                        prev_buy_trigger_price=ps.next_buy_trigger_price,
+                        prev_sell_trigger_price=ps.next_sell_trigger_price,
+                        today_high=round(today_high, 4),
+                        today_low=round(today_low, 4),
+                        today_close=round(today_close, 4),
+                        buy_triggered=buy_hit,
+                        sell_triggered=sell_hit,
+                        status_note=note,
+                    )
+                )
+            trigger_reviews.sort(
+                key=lambda r: (
+                    0 if (r.sell_triggered or r.buy_triggered) else 1,
+                    curr_rank_map.get(r.code, 9999),
+                    r.code,
+                )
+            )
+            trigger_reviews = trigger_reviews[:15]
+
+        return ReviewDeltaSummary(
+            prev_report_date=prev_report.as_of_date if prev_report is not None else "",
+            curr_report_date=as_of_date,
+            new_top_candidates=new_top,
+            action_transitions=transitions,
+            holding_deltas=holdings,
+            top_rank_gainers=top_gainers,
+            trigger_reviews=trigger_reviews,
+        )
+
+    def _build_daily_pnl(
+        self,
+        *,
+        account: str,
+        as_of_date: str,
+        latest_prices: dict[str, float],
+        bars_by_code: dict[str, pd.DataFrame],
+        bench_dfs: dict[str, pd.DataFrame],
+        primary_bench: str,
+        style_weights: dict[str, float],
+        prev_report: DecisionReport | None,
+    ) -> DailyPnlBreakdown:
+        prev_prices: dict[str, float] = {}
+        for code, df in bars_by_code.items():
+            if df is None or df.empty:
+                continue
+            prior = df[df["trade_date"].astype(str) < str(as_of_date)]
+            if not prior.empty:
+                px = float(prior.iloc[-1]["raw_close"])
+                if px > 0.0:
+                    prev_prices[code] = px
+
+        prev_rep_pos: dict[str, tuple[int, float]] = {}
+        if prev_report is not None:
+            for p in prev_report.summary.positions:
+                px = p.last_price if p.last_price > 0 else p.avg_cost
+                prev_rep_pos[p.code] = (p.total_shares, px)
+                if p.code not in prev_prices and px > 0:
+                    prev_prices[p.code] = px
+
+        bench_ret = self._daily_return_on_date(bench_dfs.get(primary_bench), as_of_date)
+        style_ret: float | None = None
+        if style_weights:
+            total_w = 0.0
+            weighted_ret = 0.0
+            for bm_code, w in style_weights.items():
+                if bm_code in bench_dfs and w > 0.0:
+                    weighted_ret += w * self._daily_return_on_date(bench_dfs[bm_code], as_of_date)
+                    total_w += w
+            if total_w > 0.0:
+                style_ret = weighted_ret / total_w
+
+        pnl = self.ledger.compute_daily_pnl_breakdown(
+            account=account,
+            trade_date=as_of_date,
+            latest_prices=latest_prices,
+            prev_prices=prev_prices,
+            benchmark_return=bench_ret,
+            benchmark_code=primary_bench,
+            style_excess_return=None,
+            prev_report_positions=prev_rep_pos or None,
+        )
+        if style_ret is not None:
+            pnl = pnl.model_copy(
+                update={"style_excess_return": round(pnl.total_daily_return - style_ret, 6)}
+            )
+        return pnl
+
+    def get_daily_pnl_breakdown(
+        self,
+        account: str = "paper",
+        trade_date: str | None = None,
+    ) -> DailyPnlBreakdown:
+        """Compute daily position-level PnL decomposition for `account` on `trade_date`."""
+        positions = self.db.list_positions(account)
+        target_date = trade_date or self.db.get_latest_bar_date(
+            normalize_code(self.config.market.benchmark_code, is_index=True)
+        ) or date.today().isoformat()
+        trades_today = self.db.list_trades_on_date(account, target_date)
+        codes = list(dict.fromkeys([*(p.code for p in positions), *(t.code for t in trades_today)]))
+        primary_bench = normalize_code(self.config.market.benchmark_code, is_index=True)
+        bars_map = self.db.get_tail_bars_batch_df([*codes, primary_bench], limit=10)
+        latest_prices: dict[str, float] = {}
+        for c in codes:
+            df = bars_map.get(c)
+            if df is not None and not df.empty:
+                sub = df[df["trade_date"].astype(str) <= target_date]
+                if not sub.empty:
+                    latest_prices[c] = float(sub.iloc[-1]["raw_close"])
+        prev_raw = self.db.get_previous_signal_report(account=account, before_date=target_date, mode="review")
+        prev_rep = DecisionReport.model_validate(prev_raw) if prev_raw else None
+        return self._build_daily_pnl(
+            account=account,
+            as_of_date=target_date,
+            latest_prices=latest_prices,
+            bars_by_code=bars_map,
+            bench_dfs={primary_bench: bars_map.get(primary_bench, pd.DataFrame())},
+            primary_bench=primary_bench,
+            style_weights={},
+            prev_report=prev_rep,
+        )
+
+    # ---------- One-Click Preclose Order Confirmation ----------
+
+    def _get_skipped_order_keys(self, account: str, trade_date: str) -> set[str]:
+        raw = self.db.get_meta(f"skipped_orders:{account}:{trade_date}")
+        if not raw:
+            return set()
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return set()
+        return {str(x) for x in data} if isinstance(data, list) else set()
+
+    def mark_preclose_order_skipped(
+        self,
+        account: str,
+        trade_date: str,
+        code: str,
+        side: OrderSide,
+    ) -> None:
+        norm = normalize_code(code)
+        key = f"{norm}:{side.value}"
+        existing = self._get_skipped_order_keys(account, trade_date)
+        if key not in existing:
+            existing.add(key)
+            self.db.set_meta(
+                f"skipped_orders:{account}:{trade_date}",
+                json.dumps(sorted(existing), ensure_ascii=False),
+            )
+
+    def get_unconfirmed_preclose_orders(
+        self,
+        account: str = "live",
+        trade_date: str | None = None,
+    ) -> tuple[str, list[OrderPlan]]:
+        """Return (report_date, unconfirmed executable preclose OrderPlans sorted sells-first)."""
+        raw_report = (
+            self.db.get_signal_report_for_date(account, trade_date, mode="preclose")
+            if trade_date
+            else self.db.get_latest_signal_report(account, mode="preclose")
+        )
+        if not raw_report:
+            return "", []
+        try:
+            rep = DecisionReport.model_validate(raw_report)
+        except Exception:
+            return "", []
+
+        rep_date = rep.as_of_date
+        recorded_keys = {
+            f"{t.code}:{t.side.value}"
+            for t in self.db.list_trades_on_date(account, rep_date)
+        }
+        skipped_keys = self._get_skipped_order_keys(account, rep_date)
+
+        pending: list[OrderPlan] = []
+        for order in rep.orders:
+            if not order.executable or order.delta_shares == 0 or order.side is None:
+                continue
+            okey = f"{order.code}:{order.side.value}"
+            if okey in recorded_keys or okey in skipped_keys:
+                continue
+            pending.append(order)
+
+        sells = [o for o in pending if o.side == OrderSide.SELL or o.delta_shares < 0]
+        buys = [o for o in pending if o not in sells]
+        return rep_date, sells + buys
+
+    def confirm_preclose_orders(
+        self,
+        account: str,
+        entries: list[dict[str, Any]],
+        trade_date: str | None = None,
+    ) -> dict[str, Any]:
+        """Confirm or skip suggested preclose orders in one batch (executes SELLs before BUYs)."""
+        rep_date, pending_orders = self.get_unconfirmed_preclose_orders(
+            account=account,
+            trade_date=trade_date,
+        )
+        eff_date = trade_date or rep_date or date.today().isoformat()
+        order_map = {(o.code, o.side.value): o for o in pending_orders if o.side is not None}
+
+        # Normalize entries and sort sells before buys so cash proceeds unlock buys.
+        normalized: list[dict[str, Any]] = []
+        for entry in entries:
+            code = normalize_code(str(entry["code"]))
+            raw_side = entry.get("side")
+            side_enum = raw_side if isinstance(raw_side, OrderSide) else OrderSide(str(raw_side).upper())
+            normalized.append(
+                {
+                    "code": code,
+                    "side": side_enum,
+                    "skip": bool(entry.get("skip", False)),
+                    "shares": entry.get("shares"),
+                    "price": entry.get("price"),
+                    "custom_fee": entry.get("custom_fee"),
+                    "note": str(entry.get("note") or ""),
+                    "override_t1": bool(entry.get("override_t1", False)),
+                }
+            )
+        normalized.sort(key=lambda e: 0 if e["side"] == OrderSide.SELL else 1)
+
+        recorded: list[TradeRecord] = []
+        skipped: list[str] = []
+        errors: list[str] = []
+
+        for item in normalized:
+            code = item["code"]
+            side_enum = item["side"]
+            if item["skip"]:
+                self.mark_preclose_order_skipped(account, eff_date, code, side_enum)
+                skipped.append(f"{code}:{side_enum.value}")
+                continue
+            orig = order_map.get((code, side_enum.value))
+            shares = int(item["shares"]) if item["shares"] is not None else (abs(orig.delta_shares) if orig else 0)
+            default_px = (
+                float(orig.suggested_limit_price)
+                if (orig and orig.suggested_limit_price and orig.suggested_limit_price > 0)
+                else (float(orig.ref_price) if orig else 0.0)
+            )
+            price = float(item["price"]) if item["price"] is not None else default_px
+            if shares <= 0 or price <= 0.0:
+                errors.append(f"{code}: 无效股数或成交价")
+                continue
+            note = item["note"] or "14:30建议单一键确认"
+            try:
+                rec = self.record_trade(
+                    account=account,
+                    trade_date=eff_date,
+                    code=code,
+                    side=side_enum,
+                    shares=shares,
+                    price=price,
+                    custom_fee=item["custom_fee"],
+                    note=note,
+                    override_t1=item["override_t1"],
+                )
+                recorded.append(rec)
+            except Exception as exc:
+                errors.append(f"{code}: {exc}")
+
+        return {
+            "trade_date": eff_date,
+            "recorded": recorded,
+            "skipped": skipped,
+            "errors": errors,
+        }
+
+    def run_daily_workflow(
+        self,
+        slot: str,
+        *,
+        run_date: str | None = None,
+        accounts: list[str] | None = None,
+        profile_name: str | None = None,
+        notify: bool = True,
+        force: bool = False,
+    ) -> DailyWorkflowResult:
+        """Delegate daily automated preclose/review execution with trading-day gate."""
+        from astock_quant.scheduler.daily_runner import run_daily_workflow as _run_daily
+
+        return _run_daily(
+            self,
+            slot=slot,
+            run_date=run_date,
+            accounts=accounts,
+            profile_name=profile_name,
+            notify=notify,
+            force=force,
+        )
+
+    # ---------- Ledger Convenience ----------
+
+    def _resolve_effective_backup_dir(self) -> Path:
+        if self.db.db_path.resolve() == self.config.resolve_db_path().resolve():
+            return self.config.resolve_backup_dir()
+        return self.db.db_path.parent / "backups"
+
+    def _maybe_auto_backup_before_write(self) -> None:
+        if not getattr(self.config.database, "auto_backup_enabled", True):
+            return
+        today = datetime.now().strftime("%Y-%m-%d")
+        if self.db.get_meta("last_auto_backup_date") == today:
+            return
+        try:
+            self.db.create_rolling_backup(
+                self._resolve_effective_backup_dir(),
+                keep_count=self.config.database.backup_keep_count,
+            )
+            self.db.set_meta("last_auto_backup_date", today)
+        except Exception as exc:
+            logger.warning("Auto-backup before trade failed: %s", exc)
+
+    def get_account_summary(self, account: str = "paper") -> AccountSummary:
+        positions = self.db.list_positions(account)
+        prices = self.db.get_latest_prices([p.code for p in positions]) if positions else {}
+        return self.ledger.get_account_summary(account, prices)
+
+    def record_cash_flow(
+        self,
+        account: str,
+        flow_date: str,
+        amount: float,
+        note: str = "",
+    ) -> CashFlowRecord:
+        self._maybe_auto_backup_before_write()
+        positions = self.db.list_positions(account)
+        latest_prices = self.db.get_latest_prices([p.code for p in positions]) if positions else {}
+        return self.ledger.record_cash_flow(
+            account=account,
+            flow_date=flow_date,
+            amount=amount,
+            latest_prices=latest_prices,
+            note=note,
+        )
+
+    def _compute_cooldown_until(self, trade_date: str, cooldown_days: int) -> str:
+        days = max(1, int(cooldown_days))
+        future_dates = self.db.list_trading_dates(start_date=trade_date)
+        later = [d for d in future_dates if d > trade_date]
+        if len(later) >= days:
+            return later[days - 1]
+
+        base_str = later[-1] if later else trade_date
+        remaining = days - len(later)
+        try:
+            dt = date.fromisoformat(str(base_str)[:10])
+        except ValueError:
+            return str(trade_date)
+        steps = 0
+        while steps < remaining:
+            dt += timedelta(days=1)
+            if dt.weekday() < 5:
+                steps += 1
+        return dt.isoformat()
+
+    def _is_hard_stop_sell(
+        self,
+        norm_code: str,
+        trade_date: str,
+        sell_price: float,
+        pos: Position | None,
+        note: str,
+    ) -> bool:
+        upper_note = str(note or "").upper()
+        if "硬止损" in str(note or "") or "HARD_STOP" in upper_note:
+            return True
+        if pos is None or pos.avg_cost <= 0.0:
+            return False
+
+        profile = self.config.active_risk_profile
+        eff_entry_atr = float(pos.entry_atr) if pos.entry_atr > 0.0 else 0.0
+        if eff_entry_atr <= 0.0:
+            df = self.get_symbol_bars(norm_code, end_date=trade_date, include_indicators=True)
+            if not df.empty and pd.notna(df.iloc[-1].get("atr_raw")):
+                eff_entry_atr = max(0.0, float(df.iloc[-1]["atr_raw"]))
+        entry_atr_pct = (eff_entry_atr / pos.avg_cost) if eff_entry_atr > 0.0 else 0.0
+        if entry_atr_pct > 0.0:
+            hard_min = float(getattr(profile, "hard_stop_min_pct", 0.04))
+            hard_dist = min(
+                float(profile.hard_stop_pct),
+                max(hard_min, float(profile.hard_stop_atr_mult) * entry_atr_pct),
+            )
+        else:
+            hard_dist = float(profile.hard_stop_pct)
+        hard_stop_price = round(max(0.001, pos.avg_cost * (1.0 - hard_dist)), 4)
+        return float(sell_price) <= hard_stop_price + 1e-9
+
+    def record_trade(
+        self,
+        account: str,
+        trade_date: str,
+        code: str,
+        side: OrderSide,
+        shares: int,
+        price: float,
+        name: str = "",
+        entry_atr: float = 0.0,
+        custom_fee: float | None = None,
+        note: str = "",
+        override_t1: bool = False,
+    ) -> TradeRecord:
+        self._maybe_auto_backup_before_write()
+        norm = normalize_code(code)
+        wl = self.db.get_watchlist_item(norm)
+        pos = self.db.get_position(account, norm)
+        resolved_name = name or (wl.name if wl else (pos.name if pos else norm))
+        atype = wl.asset_type if wl else (pos.asset_type if pos else detect_asset_type(norm))
+        if entry_atr <= 0 and side == OrderSide.BUY:
+            df = self.get_symbol_bars(norm, include_indicators=True)
+            if not df.empty and pd.notna(df.iloc[-1].get("atr_raw")):
+                entry_atr = float(df.iloc[-1]["atr_raw"])
+        trade_rec = self.ledger.record_trade(
+            account=account,
+            trade_date=trade_date,
+            code=norm,
+            name=resolved_name,
+            asset_type=atype,
+            side=side,
+            shares=shares,
+            price=price,
+            entry_atr=entry_atr,
+            custom_fee=custom_fee,
+            note=note,
+            override_t1=override_t1,
+        )
+        cooldown_days = int(getattr(self.config.strategy, "stop_loss_cooldown_days", 0))
+        if (
+            side == OrderSide.SELL
+            and cooldown_days > 0
+            and self._is_hard_stop_sell(norm, trade_date, price, pos, note)
+        ):
+            cooldown_until = self._compute_cooldown_until(trade_date, cooldown_days)
+            self.db.upsert_stop_loss_cooldown(
+                StopLossCooldown(
+                    account=account,
+                    code=norm,
+                    trigger_date=trade_date,
+                    cooldown_until=cooldown_until,
+                    reason=note or f"硬止损卖出触发 {cooldown_days} 交易日冷却",
+                )
+            )
+        return trade_rec
+
+    # ---------- Backtest & Factor Lab ----------
+
+    def _load_backtest_inputs(
+        self,
+        *,
+        codes: list[str] | None,
+        account_for_fees: str,
+        initial_capital: float | None,
+        empty_error_msg: str = "自选池为空，无法运行回测。",
+    ) -> tuple[
+        list[WatchlistItem],
+        dict[str, pd.DataFrame],
+        pd.DataFrame,
+        dict[str, pd.DataFrame],
+        dict[str, dict[str, CorporateAction]],
+        dict[str, InstrumentMeta],
+        FeeConfig,
+        float,
+    ]:
+        items = self.list_watchlist(enabled_only=True)
+        if codes:
+            wanted = {normalize_code(c) for c in codes}
+            items = [i for i in items if i.code in wanted]
+        if not items:
+            raise ValueError(empty_error_msg)
+
+        primary_bench, bench_codes = self._collect_benchmark_codes(items)
+        item_codes = [it.code for it in items]
+        all_bars = self.db.get_bars_batch_df([*bench_codes, *item_codes])
+        style_benchmark_dfs = {bc: all_bars.get(bc, pd.DataFrame()) for bc in bench_codes}
+        bench_df = style_benchmark_dfs.get(primary_bench, pd.DataFrame())
+        bars_by_code = {it.code: all_bars.get(it.code, pd.DataFrame()) for it in items}
+        ca_batch = self.db.list_corporate_actions_batch(item_codes)
+        corporate_actions_by_code = {
+            item.code: (
+                {a.ex_date: a for a in ca_batch[item.code]}
+                if ca_batch.get(item.code)
+                else self._get_merged_corporate_actions(item.code, bars_by_code[item.code])
+            )
+            for item in items
+        }
+        instruments_by_code = self.db.get_instruments_batch(item_codes)
+        fee_cfg: FeeConfig = self.ledger.get_account_fees(account_for_fees)
+        capital = (
+            float(initial_capital)
+            if initial_capital is not None
+            else self.config.get_account_config(account_for_fees).initial_capital
+        )
+        return (
+            items,
+            bars_by_code,
+            bench_df,
+            style_benchmark_dfs,
+            corporate_actions_by_code,
+            instruments_by_code,
+            fee_cfg,
+            capital,
+        )
+
+    def _load_pit_snapshots(
+        self,
+        *,
+        use_pit_snapshots: bool = True,
+        end_date: str | None = None,
+    ) -> dict[str, dict[str, Any]] | None:
+        if not use_pit_snapshots:
+            return None
+        snaps = self.db.list_universe_snapshots_range(end_date=end_date)
+        return snaps or None
+
+    def run_backtest(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "close",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        codes: list[str] | None = None,
+        scoring_mode: str | None = None,
+        enable_intraday_stop: bool | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> BacktestResult:
+        from astock_quant.backtest.engine import BacktestEngine
+
+        (
+            items,
+            bars_by_code,
+            bench_df,
+            style_benchmark_dfs,
+            corporate_actions_by_code,
+            instruments_by_code,
+            fee_cfg,
+            capital,
+        ) = self._load_backtest_inputs(
+            codes=codes,
+            account_for_fees=account_for_fees,
+            initial_capital=initial_capital,
+        )
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
+        engine = BacktestEngine(self.config)
+        return engine.run(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=bench_df,
+            start_date=start_date or self.config.backtest.default_start_date,
+            end_date=end_date,
+            initial_capital=capital,
+            fill_mode=fill_mode,
+            profile_name=profile_name or self.config.strategy.active_profile,
+            fee_config=fee_cfg,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+            scoring_mode=scoring_mode,
+            instruments_by_code=instruments_by_code,
+            enable_intraday_stop=enable_intraday_stop,
+            pit_snapshots=pit_snaps,
+        )
+
+    def compare_scoring_modes(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "close",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        codes: list[str] | None = None,
+        enable_intraday_stop: bool | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> tuple[BacktestResult, BacktestResult]:
+        from astock_quant.backtest.engine import BacktestEngine
+
+        (
+            items,
+            bars_by_code,
+            bench_df,
+            style_benchmark_dfs,
+            corporate_actions_by_code,
+            instruments_by_code,
+            fee_cfg,
+            capital,
+        ) = self._load_backtest_inputs(
+            codes=codes,
+            account_for_fees=account_for_fees,
+            initial_capital=initial_capital,
+        )
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
+        engine = BacktestEngine(self.config)
+        return engine.compare_scoring_modes(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=bench_df,
+            start_date=start_date or self.config.backtest.default_start_date,
+            end_date=end_date,
+            initial_capital=capital,
+            fill_mode=fill_mode,
+            profile_name=profile_name or self.config.strategy.active_profile,
+            fee_config=fee_cfg,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+            instruments_by_code=instruments_by_code,
+            enable_intraday_stop=enable_intraday_stop,
+            pit_snapshots=pit_snaps,
+        )
+
+    def compare_fill_modes(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        codes: list[str] | None = None,
+        scoring_mode: str | None = None,
+        enable_intraday_stop: bool | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> tuple[BacktestResult, BacktestResult]:
+        from astock_quant.backtest.engine import BacktestEngine
+
+        (
+            items,
+            bars_by_code,
+            bench_df,
+            style_benchmark_dfs,
+            corporate_actions_by_code,
+            instruments_by_code,
+            fee_cfg,
+            capital,
+        ) = self._load_backtest_inputs(
+            codes=codes,
+            account_for_fees=account_for_fees,
+            initial_capital=initial_capital,
+        )
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
+        engine = BacktestEngine(self.config)
+        return engine.compare_fill_modes(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=bench_df,
+            start_date=start_date or self.config.backtest.default_start_date,
+            end_date=end_date,
+            initial_capital=capital,
+            profile_name=profile_name or self.config.strategy.active_profile,
+            fee_config=fee_cfg,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+            scoring_mode=scoring_mode,
+            instruments_by_code=instruments_by_code,
+            enable_intraday_stop=enable_intraday_stop,
+            pit_snapshots=pit_snaps,
+        )
+
+    def compare_execution_modes(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        codes: list[str] | None = None,
+        scoring_mode: str | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> ExecutionGapComparison:
+        from astock_quant.backtest.engine import BacktestEngine
+
+        (
+            items,
+            bars_by_code,
+            bench_df,
+            style_benchmark_dfs,
+            corporate_actions_by_code,
+            instruments_by_code,
+            fee_cfg,
+            capital,
+        ) = self._load_backtest_inputs(
+            codes=codes,
+            account_for_fees=account_for_fees,
+            initial_capital=initial_capital,
+            empty_error_msg="自选池为空，无法运行执行差距对照。",
+        )
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
+        engine = BacktestEngine(self.config)
+        return engine.compare_execution_modes(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=bench_df,
+            start_date=start_date or self.config.backtest.default_start_date,
+            end_date=end_date,
+            initial_capital=capital,
+            profile_name=profile_name or self.config.strategy.active_profile,
+            fee_config=fee_cfg,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+            scoring_mode=scoring_mode,
+            instruments_by_code=instruments_by_code,
+            pit_snapshots=pit_snaps,
+        )
+
+    def run_walk_forward(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        train_days: int = 252,
+        test_days: int = 126,
+        step_days: int = 126,
+        window_mode: str = "expanding",
+        initial_capital: float | None = None,
+        fill_mode: str = "close",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        codes: list[str] | None = None,
+        scoring_mode: str | None = None,
+        enable_intraday_stop: bool | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> WalkForwardResult:
+        from astock_quant.research.validation import run_walk_forward_validation
+
+        (
+            items,
+            bars_by_code,
+            bench_df,
+            style_benchmark_dfs,
+            corporate_actions_by_code,
+            instruments_by_code,
+            fee_cfg,
+            capital,
+        ) = self._load_backtest_inputs(
+            codes=codes,
+            account_for_fees=account_for_fees,
+            initial_capital=initial_capital,
+            empty_error_msg="自选池为空，无法运行 Walk-Forward 滚动验证。",
+        )
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
+        return run_walk_forward_validation(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=bench_df,
+            config=self.config,
+            start_date=start_date or self.config.backtest.default_start_date,
+            end_date=end_date,
+            train_days=train_days,
+            test_days=test_days,
+            step_days=step_days,
+            window_mode=window_mode,
+            initial_capital=capital,
+            fill_mode=fill_mode,
+            profile_name=profile_name or self.config.strategy.active_profile,
+            fee_config=fee_cfg,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+            scoring_mode=scoring_mode,
+            instruments_by_code=instruments_by_code,
+            enable_intraday_stop=enable_intraday_stop,
+            pit_snapshots=pit_snaps,
+        )
+
+    def run_sensitivity_check(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float = 200000.0,
+        fill_mode: str = "close",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        scoring_mode: str | None = None,
+        codes: list[str] | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> list[dict[str, Any]]:
+        from astock_quant.backtest.engine import BacktestEngine
+
+        (
+            items,
+            bars_by_code,
+            bench_df,
+            style_benchmark_dfs,
+            corporate_actions_by_code,
+            instruments_by_code,
+            fee_cfg,
+            capital,
+        ) = self._load_backtest_inputs(
+            codes=codes,
+            account_for_fees=account_for_fees,
+            initial_capital=initial_capital,
+            empty_error_msg="自选池为空，无法运行参数敏感性检查。",
+        )
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
+        engine = BacktestEngine(self.config)
+        return engine.run_parameter_sensitivity(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=bench_df,
+            start_date=start_date or self.config.backtest.default_start_date,
+            end_date=end_date,
+            initial_capital=capital,
+            fill_mode=fill_mode,
+            profile_name=profile_name or self.config.strategy.active_profile,
+            fee_config=fee_cfg,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+            scoring_mode=scoring_mode,
+            instruments_by_code=instruments_by_code,
+            pit_snapshots=pit_snaps,
+        )
+
+    def run_factor_lab(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        scoring_mode: str | None = None,
+        codes: list[str] | None = None,
+        account_for_fees: str = "paper",
+        top_k: int | None = None,
+        include_zoo: bool = False,
+    ) -> FactorLabResult:
+        items = self.list_watchlist(enabled_only=True)
+        if codes:
+            wanted = {normalize_code(c) for c in codes}
+            items = [i for i in items if i.code in wanted]
+        if not items:
+            raise ValueError("自选池为空，无法运行因子检验。")
+
+        _, bench_codes = self._collect_benchmark_codes(items)
+        item_codes = [it.code for it in items]
+        all_bars = self.db.get_bars_batch_df([*bench_codes, *item_codes])
+        benchmark_dfs = {bc: all_bars.get(bc, pd.DataFrame()) for bc in bench_codes}
+        bars_by_code = {it.code: all_bars.get(it.code, pd.DataFrame()) for it in items}
+        instruments_by_code = self.db.get_instruments_batch(item_codes)
+        fee_cfg = self.ledger.get_account_fees(account_for_fees)
+        return run_factor_research(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_dfs=benchmark_dfs,
+            config=self.config,
+            start_date=start_date or self.config.backtest.default_start_date,
+            end_date=end_date,
+            scoring_mode=scoring_mode or self.config.strategy.scoring_mode,
+            instruments_by_code=instruments_by_code,
+            fee_config=fee_cfg,
+            top_k=top_k,
+            include_zoo=include_zoo,
+        )
+
+    def save_experiment(
+        self,
+        res: BacktestResult,
+        *,
+        tag: str = "",
+        split_type: str = "full",
+        notes: str = "",
+    ) -> ExperimentRecord:
+        trial_count = self.db.count_experiments() + 1
+        rec = build_experiment_record(
+            res=res,
+            config=self.config,
+            tag=tag,
+            split_type=split_type,
+            trial_count=trial_count,
+            notes=notes,
+        )
+        return self.db.save_experiment(rec)
+
+    def save_walk_forward_experiment(
+        self,
+        wf: WalkForwardResult,
+        *,
+        tag: str = "",
+        notes: str = "",
+    ) -> ExperimentRecord:
+        """Persist stitched OOS walk-forward metrics + DSR as a `walk_forward` experiment."""
+        from astock_quant.research.experiments import build_walk_forward_experiment_record
+
+        trial_count = self.db.count_experiments() + 1
+        rec = build_walk_forward_experiment_record(
+            wf=wf,
+            config=self.config,
+            tag=tag,
+            trial_count=trial_count,
+            notes=notes,
+        )
+        return self.db.save_experiment(rec)
+
+    def list_experiments(self, limit: int = 50, split_type: str | None = None) -> list[ExperimentRecord]:
+        return self.db.list_experiments(limit=limit, split_type=split_type)
+
+    def delete_experiment(self, exp_id: int) -> bool:
+        return self.db.delete_experiment(exp_id)
+
+    # ---------- Storage Maintenance & Data Quality ----------
+
+    def audit_data_quality(self, codes: list[str] | None = None) -> DataQualityReport:
+        bench = normalize_code(self.config.market.benchmark_code, is_index=True)
+        return audit_database_quality(self.db, codes=codes, benchmark_code=bench)
+
+    def backfill_storage(self, fetch_provider_ca: bool = False) -> dict[str, Any]:
+        return self.market_data.backfill_corporate_actions(fetch_provider=fetch_provider_ca)
+
+    def backup_database(self, dest_path: Path | str | None = None) -> Path:
+        if dest_path is not None:
+            return self.db.backup_to(dest_path)
+        return self.db.create_rolling_backup(
+            self._resolve_effective_backup_dir(),
+            keep_count=self.config.database.backup_keep_count,
+        )
+
+    def export_bars_parquet(
+        self,
+        dest_dir: Path | str,
+        codes: list[str] | None = None,
+        per_symbol: bool = False,
+    ) -> dict[str, str]:
+        norm_codes = [normalize_code(c) for c in codes] if codes else None
+        return self.db.export_bars_to_parquet(
+            dest_dir=dest_dir,
+            codes=norm_codes,
+            per_symbol=per_symbol,
+        )

@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Tests and local tooling
+.pytest_cache/
+.pytest_tmp/
+.DS_Store
+
+# Local databases and backups
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+data/backups/
+
+# Local configuration and secrets
+config/user.yaml
+.env
+.env.*
+!.env.example

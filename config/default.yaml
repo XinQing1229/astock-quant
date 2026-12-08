@@ -1,0 +1,259 @@
+# AStock Quant 默认配置文件
+# 如需个人覆盖：自选池、账户费率与 Webhook 可在看板「自选池与系统设置」修改；策略与风控参数可编辑 config/user.yaml
+
+database:
+  path: "data/quant.db"
+  busy_timeout_ms: 5000            # SQLite 写锁等待超时（毫秒）
+  synchronous: "NORMAL"            # WAL 模式下推荐 NORMAL 兼顾性能与安全
+  auto_backup_enabled: true        # 每日首次记账前自动在线热备
+  backup_dir: "data/backups"       # 在线热备目录
+  backup_keep_count: 7             # 滚动保留最近 N 份备份
+
+market:
+  benchmark_code: "SH000300"       # 主基准：沪深300
+  style_benchmarks:                # 风格基准映射（主板/成长/小盘）
+    main: "SH000300"
+    growth: "SZ399006"
+    small: "SH000852"
+  history_start_date: "2020-01-01" # 默认同步历史起点
+  request_timeout_sec: 10.0
+  request_delay_sec: 0.25          # 请求节流防止免费源限流
+  history_provider_order:          # 历史行情数据源优先级 (tencent / akshare / baostock)
+    - "tencent"
+    - "akshare"
+    - "baostock"
+  source_stickiness: true          # 增量同步优先沿用该标的上次成功源，降低复权漂移
+  cooldown_ttl_sec: 600            # 数据源限流冷却时间（秒），到期自动恢复
+  sync_max_workers: 4              # 多标的并发同步线程数
+  validate_on_ingest: true         # 日线入库前自动执行数据质量清洗与校验
+  fetch_provider_corporate_actions: false # 是否额外从外部源拉取官方分红送转（兼容开关；true 等价于 always）
+  provider_corporate_actions_mode: "on_demand" # 官方分红送转同步模式: off / on_demand / always
+  record_intraday_snapshots: true  # 尾盘模式自动归档实时快照与 ETF IOPV/折溢价
+
+universe:
+  preset: "csi800_liq1000"         # 池子预设：csi300 / csi800 / csi800_liq1000
+  exclude_beijing_exchange: true   # 默认剔除北交所
+  liquidity_bottom_pct: 0.20       # 宽池每日剔除横截面 ADV20 后 20%
+  min_avg_daily_amount: 50000000.0 # 宽池打分前硬流动性下限（5000 万 RMB）
+  enable_fundamental_filter: true  # 启用季度基本面排雷过滤
+  use_float_mv_neutralize: false   # D0-5：短期实盘与回测统一 log(ADV20) 保证因子一致（float_mv 保留展示）
+  defensive_etfs_only: true        # 避险池仅保留4只低相关跨类ETF，不混入A股行业/宽基ETF
+
+strategy:
+  active_profile: "aggressive"     # 默认：积极进取档 (aggressive / balanced / defensive)
+  scoring_mode: "alpha_static"     # 已注册 Alpha 模型名称 (alpha_static / alpha_icir / alpha_ml / 自定义插件)
+  score_calibration: "logistic"    # 分值标定模式：logistic / rank_percentile
+  model_overrides: {}              # 可选：按策略模型独立覆写调仓/防抖/平滑等参数，如 {alpha_ml: {rebalance_frequency: biweekly}}
+  weights:
+    trend_quality: 0.20            # 风险调整趋势效率家族 (sharpe_60d + trend_er60)
+    tail_stability: 0.30           # 低偏度尾部稳健家族 (neg_skew_60d + qlib_neg_wvma60)
+    volume_price_alpha: 0.35       # 量价背离反拥挤家族 (wq012_s20 + qlib_neg_cord20 + gtja_neg_hl_vol20)
+    pullback_control: 0.15         # 短线防追高回踩家族 (gtja_neg_tp_ma20 + rev_10d + wq_tp_bias20)
+  active_factors:
+    trend_quality:
+      - "sharpe_60d"
+      - "trend_er60"
+    tail_stability:
+      - "neg_skew_60d"
+      - "qlib_neg_wvma60"
+    volume_price_alpha:
+      - "wq012_s20"
+      - "qlib_neg_cord20"
+      - "gtja_neg_hl_vol20"
+    pullback_control:
+      - "gtja_neg_tp_ma20"
+      - "rev_10d"
+      - "wq_tp_bias20"
+  alpha_ema_span: 8                # 截面 Alpha Z-Score 因果 EMA 平滑天数
+  neutralize_strength: 0.70        # 行业 + log(ADV20) 混合中性化强度 (0=原始, 1=全中性化)
+  icir_lookback_days: 120          # 滚动 IC-IR 回看窗口（交易日）
+  icir_horizon_days: 10            # 滚动 IC 评估前瞻期（含 H+1 日严格标签隔离）
+  icir_shrinkage: 0.50             # 向先验权重收缩系数
+  ml_horizon_days: 10              # alpha_ml 预测超额收益前瞻期（交易日）
+  ml_retrain_interval_days: 60     # alpha_ml 滚动重训间隔（约每季度）
+  ml_train_window_days: 500        # alpha_ml 训练回看窗口（约2年，0=expanding）
+  ml_lgbm_weight: 0.65             # alpha_ml 中 LightGBM 与 Ridge 集成权重
+  rebalance_frequency: "weekly"    # 常规轮动节奏：weekly / biweekly / daily
+  rebalance_interval_days: 5       # 最小调仓间隔基准天数
+  min_holding_days: 5              # 非风控止损最短持有交易日
+  enable_continuous_regime: true   # 启用「指数趋势 + 328池市场宽度 + 波动阻尼」连续择时
+  regime_breadth_ema_span: 3       # 市场宽度指标 EMA 平滑天数
+  defensive_etf_max_total_weight: 0.65 # 弱势期避险/跨类 ETF 最高承接总仓位
+  defensive_etf_max_single_weight: 0.28 # 单只避险/跨类 ETF 上限
+  defensive_etf_buy_threshold: 50.0 # 避险/跨类 ETF 时序趋势买入分阈值
+  min_history_bars: 65             # 至少 65 根日K 保证指标稳定
+  sell_score_threshold: 35.0       # 跌破此 Alpha 分且跌破 MA20 时触发卖出
+  no_average_down_pnl: -0.03       # 浮亏超 3% 禁止加仓补仓
+  rebalance_deadband: 0.06         # 调仓幅度 < 6% 总资产时不产生碎单（控换手降损耗）
+  etf_rebalance_deadband: null     # ETF 差异化调仓死区（null 时回退 rebalance_deadband）
+  deleverage_deadband: 0.10        # 连续择时主动减仓防抖死区 10%
+  trim_deadband: 0.03              # 存量单标超限修剪死区 3%
+  enable_single_weight_trim: true  # 启用存量单标超限主动修剪
+  enable_style_bucket_caps: true   # 启用风格桶仓位上限约束
+  max_correlated_cluster_mult: 1.25 # 高相关簇合计权重上限倍率（相对 max_single_weight）
+  max_industry_weight: 0.30        # 单行业暴露上限（仅对已标注 industry 的标的生效）
+  max_positions: 8                 # 最大持仓只数上限（0 表示不限，推荐 5-10 只）
+  max_positions_per_industry: 2    # 同行业最多持仓只数上限（0 表示不限）
+  enable_rank_hysteresis: true     # 启用全池排名防抖缓冲区（Rank Hysteresis）
+  enter_rank_top_k: 12             # 新开仓全池排名门槛（未配置 enter_rank_pct 时生效）
+  exit_rank_top_k: 85              # 已持仓排名缓冲阈值（未配置 exit_rank_pct 时生效）
+  enter_rank_pct: null             # 可选：按有效池分位数新开仓门槛（如 0.02 表示前 2%）
+  exit_rank_pct: null              # 可选：按有效池分位数保留门槛（如 0.20 表示前 20%）
+  preclose_tail_bars: 260          # 尾盘计算截断窗口（覆盖 120d 因子 + 120d IC-IR 预热）
+  max_daily_turnover: 0.60         # 单日最大双边换手率上限
+  cash_buffer_ratio: 0.005         # 预留 0.5% 价格波动缓冲防下单资金不足
+  etf_max_premium_rate: 0.03       # 尾盘 ETF 溢价率 > 3% 暂停买入
+  enable_pretrade_gate: true       # 启用事前风控网关
+  block_st_buy: true               # 禁止新买入 ST / 退市警示股
+  min_listing_days: 60             # 次新股最小上市天数要求
+  min_avg_daily_amount: 30000000.0 # 近 20 日日均成交额下限（3000 万 RMB）
+  max_order_adv_ratio: 0.02        # 单笔买入金额不超过近 20 日日均成交额的 2%
+  enable_price_anomaly_guard: true # 启用无除权单日涨跌幅异常断层保护
+  stop_loss_cooldown_days: 5       # 单标硬止损后禁买冷却期（交易日）
+  enable_time_stop: false          # 可选：启用持仓时间止损（默认关闭保持兼容）
+  time_stop_days: 25               # 时间止损持仓天数阈值
+  time_stop_min_pnl: 0.02          # 时间止损最低浮盈豁免线
+  time_stop_max_score: 60.0        # 时间止损评分豁免线
+  enable_correlation_penalty: true # 启用高相关标的软折扣
+  correlation_lookback_days: 60
+  correlation_threshold: 0.75
+  correlation_discount_min: 0.35
+  enable_drawdown_guard: true      # 启用账户级回撤滞回熔断
+  drawdown_warn_pct: 0.15          # 回撤 >= 15% 自动降一档
+  drawdown_halt_pct: 0.22          # 回撤 >= 22% 降为防守并暂停A股新开仓（保留避险ETF）
+  drawdown_recover_pct: 0.10       # 回撤修复至 < 10% 恢复原档位
+  drawdown_halt_cooldown_days: 10  # 熔断暂停新开仓冷却期（交易日），期满转入防守试探恢复
+  drawdown_second_halt_extra_pct: 0.05 # 试探恢复期较试探锚点再深跌 >= 5% 二次熔断
+  enable_vol_targeting: true       # 启用目标波动率预算缩放
+  vol_lookback_days: 60            # 收缩协方差与组合波动率回看天数
+  limit_price_ticks: 1             # 盘口建议限价偏移 tick 数（买单 ask1+N, 卖单 bid1-N）
+  max_spread_bps: 30.0             # L1 盘口宽点差预警阈值（bps）
+
+profiles:
+  aggressive:
+    label: "积极进取档"
+    max_single_weight: 0.25        # 单标的上限 25%（适配 Top 5-10 只集中持仓）
+    min_exposure: 0.20             # 连续择时下限 20%
+    max_exposure: 1.00             # 连续择时上限 100%
+    target_annual_vol: 0.24        # 组合目标年化波动率 24%
+    hard_stop_pct: 0.14            # 硬止损上限 14%
+    hard_stop_min_pct: 0.05        # 硬止损下限 5%（对称钳位保护低波ETF）
+    hard_stop_atr_mult: 3.8        # 或 3.8 × 入场 ATR
+    trailing_activate_pct: 0.12    # 浮盈 >= 12% 激活移动止盈
+    trailing_drawdown_pct: 0.08    # 从最高点回撤上限 8%
+    trailing_min_pct: 0.04         # 移动止盈下限 4%
+    trailing_atr_mult: 2.5         # 或 2.5 × 当前 ATR
+    regime_exposure:
+      BULL: 1.00
+      NEUTRAL: 0.80
+      BEAR: 0.45
+      CRASH: 0.15
+    regime_buy_threshold:
+      BULL: 60.0
+      NEUTRAL: 64.0
+      BEAR: 70.0
+      CRASH: 999.0                 # 极端下跌暂停新开仓
+
+  balanced:
+    label: "均衡稳健档"
+    max_single_weight: 0.20
+    min_exposure: 0.15
+    max_exposure: 0.90
+    target_annual_vol: 0.16
+    hard_stop_pct: 0.08
+    hard_stop_min_pct: 0.04
+    hard_stop_atr_mult: 2.2
+    trailing_activate_pct: 0.10
+    trailing_drawdown_pct: 0.06
+    trailing_min_pct: 0.035
+    trailing_atr_mult: 2.0
+    regime_exposure:
+      BULL: 0.90
+      NEUTRAL: 0.65
+      BEAR: 0.35
+      CRASH: 0.00
+    regime_buy_threshold:
+      BULL: 62.0
+      NEUTRAL: 66.0
+      BEAR: 72.0
+      CRASH: 999.0
+
+  defensive:
+    label: "严格防守档"
+    max_single_weight: 0.15
+    min_exposure: 0.10
+    max_exposure: 0.75
+    target_annual_vol: 0.11
+    hard_stop_pct: 0.06
+    hard_stop_min_pct: 0.035
+    hard_stop_atr_mult: 1.8
+    trailing_activate_pct: 0.08
+    trailing_drawdown_pct: 0.05
+    trailing_min_pct: 0.03
+    trailing_atr_mult: 1.6
+    regime_exposure:
+      BULL: 0.75
+      NEUTRAL: 0.50
+      BEAR: 0.20
+      CRASH: 0.00
+    regime_buy_threshold:
+      BULL: 65.0
+      NEUTRAL: 70.0
+      BEAR: 76.0
+      CRASH: 999.0
+
+accounts:
+  paper:
+    label: "模拟盘 (对齐同花顺)"
+    initial_capital: 200000.0      # 20万模拟盘本金
+    fees:
+      stock_commission_rate: 0.00025
+      stock_min_commission: 5.0
+      stock_stamp_duty_rate: 0.0005
+      stock_transfer_fee_rate: 0.00001
+      etf_commission_rate: 0.0001
+      etf_min_commission: 5.0
+      etf_exempt_min5: false
+  live:
+    label: "实盘账户"
+    initial_capital: 100000.0      # 10万实盘本金
+    fees:
+      stock_commission_rate: 0.00025
+      stock_min_commission: 5.0
+      stock_stamp_duty_rate: 0.0005
+      stock_transfer_fee_rate: 0.00001
+      etf_commission_rate: 0.0001
+      etf_min_commission: 5.0
+      etf_exempt_min5: false
+
+backtest:
+  slippage_rate: 0.001             # 默认单边 0.10% 滑点
+  use_differentiated_slippage: true
+  etf_slippage_rate: 0.0004        # ETF 单边 0.04%
+  main_board_slippage_rate: 0.001  # 主板个股单边 0.10%
+  growth_board_slippage_rate: 0.0018 # 创业/科创/北交所单边 0.18%
+  default_start_date: "2023-01-01"
+  enable_intraday_stop_sim: false    # 是否在日频回测中开启盘中止损路径近似
+  intraday_stop_extra_slippage: 0.003 # 盘中击穿止损时的额外悲观滑点 (0.3%)
+
+notify:
+  enabled: false
+  provider: "generic"              # feishu / wecom / generic
+  webhook_url: ""
+
+default_watchlist:
+  - code: "510300"
+    name: "沪深300ETF"
+    use_market_regime: true
+  - code: "159915"
+    name: "创业板ETF"
+    use_market_regime: true
+  - code: "518880"
+    name: "黄金ETF"
+    use_market_regime: false       # 避险跨类ETF关闭A股大盘过滤
+  - code: "002594"
+    name: "比亚迪"
+    use_market_regime: true
+  - code: "600519"
+    name: "贵州茅台"
+    use_market_regime: true

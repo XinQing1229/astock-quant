@@ -1,0 +1,815 @@
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class AssetType(str, Enum):
+    STOCK = "STOCK"
+    ETF = "ETF"
+    INDEX = "INDEX"
+
+
+class MarketRegime(str, Enum):
+    BULL = "BULL"
+    NEUTRAL = "NEUTRAL"
+    BEAR = "BEAR"
+    CRASH = "CRASH"
+
+
+class SignalAction(str, Enum):
+    BUY = "BUY"
+    HOLD = "HOLD"
+    SELL = "SELL"
+    WAIT = "WAIT"
+
+
+class OrderSide(str, Enum):
+    BUY = "BUY"
+    SELL = "SELL"
+
+
+class WatchlistItem(BaseModel):
+    code: str
+    name: str
+    asset_type: AssetType
+    limit_pct: float = 0.10
+    use_market_regime: bool = True
+    enabled: bool = True
+    notes: str = ""
+    benchmark_code: str = ""
+
+
+class CorporateAction(BaseModel):
+    code: str
+    ex_date: str
+    cash_dividend_per_share: float = 0.0
+    bonus_shares_ratio: float = 0.0
+    source: str = "inferred"  # "inferred" | "provider" | "manual"
+    note: str = ""
+
+
+class DailyBar(BaseModel):
+    """Unified daily bar.
+
+    Unit conventions:
+    - raw_*: unadjusted real market prices (RMB) for execution, 100-share sizing, limit-up/down checks.
+    - adj_*: back-adjusted (hfq) continuous prices (RMB) for indicators, scoring, ATR, returns.
+    - adj_factor: adj_close / raw_close (always positive).
+    - volume: trading volume in lots (手, 1 lot = 100 shares) consistently across all providers.
+    - amount: trading turnover in RMB (元).
+    """
+
+    code: str
+    trade_date: str
+    raw_open: float
+    raw_high: float
+    raw_low: float
+    raw_close: float
+    adj_open: float
+    adj_high: float
+    adj_low: float
+    adj_close: float
+    adj_factor: float = 1.0
+    volume: float = 0.0
+    amount: float = 0.0
+    turnover_rate: float | None = None
+    is_suspended: bool = False
+    source: str = ""
+
+
+class InstrumentMeta(BaseModel):
+    """Static and semi-static instrument metadata persisted in `instruments`."""
+
+    code: str
+    name: str = ""
+    asset_type: AssetType
+    exchange: str = ""
+    board: str = "MAIN"
+    limit_pct: float = 0.10
+    price_tick: float = 0.01
+    is_st: bool = False
+    list_date: str = ""
+    delist_date: str = ""
+    industry: str = ""
+    benchmark_code: str = ""
+    float_mv: float = 0.0
+    fundamental_risk: bool = False
+    fundamental_risk_reason: str = ""
+    updated_at: str = ""
+
+
+class UniverseSnapshotRow(BaseModel):
+    """Point-in-Time universe membership & risk metadata snapshot row."""
+
+    as_of_date: str
+    universe_name: str
+    code: str
+    float_mv: float = 0.0
+    is_st: bool = False
+    fundamental_risk: bool = False
+    industry: str = ""
+    updated_at: str = ""
+
+
+class SyncState(BaseModel):
+    """Per-symbol incremental sync state persisted in `sync_state`."""
+
+    code: str
+    asset_type: AssetType
+    last_source: str = ""
+    earliest_trade_date: str = ""
+    last_trade_date: str = ""
+    bar_count: int = 0
+    status: str = "ok"
+    last_error: str = ""
+    last_synced_at: str = ""
+
+
+class IntradaySnapshot(BaseModel):
+    """Pre-close / intraday realtime snapshot persisted in `intraday_snapshots`."""
+
+    code: str
+    trade_date: str
+    quote_time: str
+    price: float
+    open: float
+    high: float
+    low: float
+    prev_close: float
+    volume: float
+    amount: float
+    volume_scale: float = 1.0
+    iopv: float | None = None
+    premium_rate: float | None = None
+    source: str = ""
+    created_at: str = ""
+
+
+class DataQualityIssue(BaseModel):
+    """Single data quality finding from ingestion validation or database audit."""
+
+    severity: str  # "ERROR" | "WARN" | "INFO"
+    code: str = ""
+    category: str
+    message: str
+    count: int = 0
+
+
+class DataQualityReport(BaseModel):
+    """Aggregated storage & market data quality audit report."""
+
+    checked_at: str
+    schema_version: int
+    total_symbols: int
+    total_bars: int
+    latest_trade_date: str = ""
+    null_turnover_count: int = 0
+    zero_amount_count: int = 0
+    bad_ohlc_count: int = 0
+    suspended_count: int = 0
+    corporate_actions_count: int = 0
+    calendar_days_count: int = 0
+    issues: list[DataQualityIssue] = Field(default_factory=list)
+
+
+class RealtimeQuote(BaseModel):
+    """Live snapshot quote returned by intraday providers."""
+
+    code: str
+    name: str
+    trade_date: str
+    quote_time: str
+    price: float
+    open: float
+    high: float
+    low: float
+    prev_close: float
+    volume: float  # lots (手)
+    amount: float  # RMB (元)
+    limit_up: float
+    limit_down: float
+    is_suspended: bool = False
+    source: str = ""
+    iopv: float | None = None
+    premium_rate: float | None = None
+    bid1_price: float | None = None
+    bid1_vol: float | None = None  # lots (手)
+    ask1_price: float | None = None
+    ask1_vol: float | None = None  # lots (手)
+    bids: list[tuple[float, float]] = Field(default_factory=list)
+    asks: list[tuple[float, float]] = Field(default_factory=list)
+    spread_bps: float | None = None
+    is_limit_up_sealed: bool = False
+    is_limit_down_sealed: bool = False
+
+
+class RegimeStatus(BaseModel):
+    trade_date: str
+    benchmark_code: str
+    regime: MarketRegime
+    close: float
+    ma20: float
+    ma60: float
+    ret_10d: float
+    ret_20d: float
+    max_total_exposure: float
+    buy_threshold: float
+    summary: str
+    breadth_ma20: float | None = None
+    breadth_ma60: float | None = None
+    continuous_score: float | None = None
+    is_rebalance_day: bool = True
+
+
+class FactorBreakdown(BaseModel):
+    trend_quality_score: float = 50.0
+    tail_stability_score: float = 50.0
+    volume_price_score: float = 50.0
+    pullback_score: float = 50.0
+    total_score: float
+    component_scores: dict[str, float] = Field(default_factory=dict)
+    component_labels: dict[str, str] = Field(default_factory=dict)
+    raw_signal: float = 0.0
+    reasons: list[str] = Field(default_factory=list)
+    metrics: dict[str, float] = Field(default_factory=dict)
+    family_weights: dict[str, float] = Field(default_factory=dict)
+
+
+class RiskEvaluation(BaseModel):
+    hard_stop_triggered: bool = False
+    trailing_stop_triggered: bool = False
+    time_stop_triggered: bool = False
+    trailing_activated: bool = False
+    pending_ex_adjusted: bool = False
+    pretrade_blocked: bool = False
+    hard_stop_price: float | None = None
+    trailing_stop_price: float | None = None
+    can_buy_today: bool = True
+    can_sell_today: bool = True
+    block_reasons: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SignalResult(BaseModel):
+    code: str
+    name: str
+    asset_type: AssetType
+    trade_date: str
+    mode: str  # "review" | "preclose"
+    price: float
+    prev_close: float
+    change_pct: float
+    action: SignalAction
+    score: float
+    breakdown: FactorBreakdown
+    risk: RiskEvaluation
+    atr_raw: float
+    use_market_regime: bool = True
+    benchmark_code: str = ""
+    scoring_mode: str = "alpha_static"
+    etf_premium_rate: float | None = None
+    next_buy_trigger_price: float | None = None
+    next_sell_trigger_price: float | None = None
+    is_intraday_preview: bool = False
+    volume_scale_factor: float = 1.0
+
+
+class Position(BaseModel):
+    account: str
+    code: str
+    name: str
+    asset_type: AssetType
+    total_shares: int
+    available_shares: int
+    avg_cost: float
+    entry_date: str
+    entry_atr: float = 0.0
+    peak_price: float = 0.0
+    trailing_activated: bool = False
+    last_trade_date: str = ""
+    last_price: float = 0.0
+    market_value: float = 0.0
+    unrealized_pnl: float = 0.0
+    unrealized_pnl_pct: float = 0.0
+
+
+class FeeBreakdown(BaseModel):
+    commission: float
+    stamp_duty: float
+    transfer_fee: float
+    total_fee: float
+
+
+class TradeRecord(BaseModel):
+    id: int | None = None
+    account: str
+    trade_date: str
+    code: str
+    name: str
+    asset_type: AssetType
+    side: OrderSide
+    shares: int
+    price: float
+    gross_amount: float
+    commission: float
+    stamp_duty: float
+    transfer_fee: float
+    total_fee: float
+    net_cash_flow: float
+    note: str = ""
+    created_at: str = ""
+
+
+class AccountSummary(BaseModel):
+    account: str
+    label: str
+    initial_capital: float
+    cash: float
+    market_value: float
+    total_equity: float
+    total_pnl: float
+    total_pnl_pct: float
+    position_ratio: float
+    total_shares: float = 0.0
+    unit_nav: float = 1.0
+    net_cash_flow: float = 0.0
+    positions: list[Position] = Field(default_factory=list)
+
+
+class OrderPlan(BaseModel):
+    code: str
+    name: str
+    asset_type: AssetType
+    action: SignalAction
+    side: OrderSide | None = None
+    score: float
+    current_shares: int
+    available_shares: int
+    target_shares: int
+    delta_shares: int
+    ref_price: float
+    est_gross_amount: float
+    est_fee: float
+    est_net_cash: float
+    current_weight: float
+    target_weight: float
+    executable: bool
+    reasons: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    hard_stop_price: float | None = None
+    trailing_stop_price: float | None = None
+    next_buy_trigger_price: float | None = None
+    next_sell_trigger_price: float | None = None
+    suggested_limit_price: float | None = None
+    bid1_price: float | None = None
+    ask1_price: float | None = None
+    spread_bps: float | None = None
+    limit_price_note: str = ""
+
+
+class DrawdownGuardState(BaseModel):
+    active_level: str = "NORMAL"  # "NORMAL" | "DOWNGRADED" | "HALTED"
+    peak_equity: float = 0.0
+    current_equity: float = 0.0
+    current_drawdown: float = 0.0
+    peak_unit_nav: float = 1.0
+    current_unit_nav: float = 1.0
+    probation_anchor_drawdown: float | None = None
+    base_profile: str = ""
+    effective_profile: str = ""
+    halt_new_buys: bool = False
+    cooldown_remaining: int = 0
+    message: str = ""
+
+
+class CashFlowRecord(BaseModel):
+    id: int | None = None
+    account: str
+    flow_date: str
+    amount: float
+    shares_delta: float = 0.0
+    unit_nav: float = 1.0
+    note: str = ""
+    created_at: str = ""
+
+
+class StopLossCooldown(BaseModel):
+    account: str
+    code: str
+    trigger_date: str
+    cooldown_until: str
+    reason: str = ""
+    created_at: str = ""
+
+
+class PortfolioRiskSnapshot(BaseModel):
+    as_of_date: str = ""
+    position_count: int = 0
+    hhi: float = 0.0
+    effective_n: float = 0.0
+    top1_weight: float = 0.0
+    top3_weight: float = 0.0
+    style_exposure: dict[str, float] = Field(default_factory=dict)
+    industry_exposure: dict[str, float] = Field(default_factory=dict)
+    expected_annual_vol: float = 0.0
+    target_annual_vol: float = 0.0
+    vol_scale_factor: float = 1.0
+    var_95_1d_pct: float = 0.0
+    var_95_1d_amount: float = 0.0
+    cvar_95_1d_pct: float = 0.0
+    cvar_95_1d_amount: float = 0.0
+    stress_bench_drop_5pct_pnl_pct: float = 0.0
+    stress_bench_drop_5pct_amount: float = 0.0
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ConditionalOrderSpec(BaseModel):
+    code: str
+    name: str
+    asset_type: AssetType
+    order_kind: str  # "HARD_STOP" | "TRAILING_STOP" | "WATCH_BUY"
+    side: OrderSide
+    trigger_price: float
+    limit_price: float
+    shares: int
+    current_price: float = 0.0
+    distance_pct: float = 0.0
+    valid_until: str = ""
+    reason: str = ""
+
+
+class RiskEventRecord(BaseModel):
+    trade_date: str
+    code: str
+    rule_name: str
+    action_taken: str  # "BLOCK_BUY" | "FORCE_SELL" | "TRIM" | "DELEVERAGE" | "HALT" | "VOL_SCALE"
+    ref_price: float = 0.0
+    notional_amount: float = 0.0
+    detail: str = ""
+
+
+class RiskRuleAttribution(BaseModel):
+    rule_name: str
+    trigger_count: int = 0
+    total_notional: float = 0.0
+    evaluated_count: int = 0
+    avoided_loss_amount: float = 0.0
+    missed_gain_amount: float = 0.0
+    net_value_added: float = 0.0
+    win_rate: float = 0.0
+
+
+class RiskAttributionSummary(BaseModel):
+    horizon_days: int = 10
+    total_events: int = 0
+    total_avoided_loss: float = 0.0
+    total_missed_gain: float = 0.0
+    net_value_added: float = 0.0
+    rules: list[RiskRuleAttribution] = Field(default_factory=list)
+
+
+class DecisionReport(BaseModel):
+    account: str
+    mode: str
+    profile_name: str = ""
+    state_fingerprint: str = ""
+    as_of_date: str
+    generated_at: str
+    is_intraday_preview: bool
+    regime: RegimeStatus
+    style_regimes: dict[str, RegimeStatus] = Field(default_factory=dict)
+    drawdown_guard: DrawdownGuardState | None = None
+    pending_corporate_actions: list[CorporateAction] = Field(default_factory=list)
+    summary: AccountSummary
+    signals: list[SignalResult]
+    orders: list[OrderPlan]
+    portfolio_risk: PortfolioRiskSnapshot | None = None
+    conditional_orders: list[ConditionalOrderSpec] = Field(default_factory=list)
+    active_cooldowns: list[StopLossCooldown] = Field(default_factory=list)
+    review_delta: ReviewDeltaSummary | None = None
+    daily_pnl: DailyPnlBreakdown | None = None
+    is_rebalance_day: bool = True
+    notes: list[str] = Field(default_factory=list)
+
+
+class RegimePerformance(BaseModel):
+    regime: str
+    days: int
+    total_return: float
+    annual_return: float
+    max_drawdown: float
+    avg_position_ratio: float
+
+
+class BacktestMetrics(BaseModel):
+    total_return: float
+    annual_return: float
+    max_drawdown: float
+    sharpe_ratio: float
+    calmar_ratio: float
+    win_rate: float
+    profit_loss_ratio: float | None = 0.0
+    avg_holding_days: float
+    trade_count: int
+    total_fees: float
+    fee_drag_pct: float
+    benchmark_return: float
+    excess_return: float
+    buy_and_hold_return: float
+    ma20_baseline_return: float
+    final_equity: float
+    sortino_ratio: float = 0.0
+    annual_volatility: float = 0.0
+    information_ratio: float = 0.0
+    alpha: float = 0.0
+    beta: float = 0.0
+    annual_turnover: float = 0.0
+    profit_factor: float | None = None
+    max_consecutive_losses: int = 0
+    max_drawdown_recovery_days: int = 0
+
+
+class BacktestResult(BaseModel):
+    start_date: str
+    end_date: str
+    initial_capital: float
+    fill_mode: str  # "close" | "next_open"
+    profile_name: str
+    scoring_mode: str = "alpha_static"
+    metrics: BacktestMetrics
+    equity_curve: list[dict[str, Any]] = Field(default_factory=list)
+    trades: list[TradeRecord] = Field(default_factory=list)
+    in_sample_metrics: BacktestMetrics | None = None
+    out_of_sample_metrics: BacktestMetrics | None = None
+    regime_breakdown: dict[str, RegimePerformance] = Field(default_factory=dict)
+    risk_attribution: RiskAttributionSummary | None = None
+
+
+class FactorMetricRow(BaseModel):
+    factor: str
+    horizon: int
+    mean_rank_ic: float
+    ic_std: float
+    icir: float
+    ic_positive_rate: float
+    sample_days: int
+    t_stat_nw: float = 0.0
+    icir_nw: float = 0.0
+    nw_lags: int = 0
+    valid_cross_section_days: int = 0
+    insufficient_cross_section: bool = False
+    neutralized_mean_rank_ic: float | None = None
+    neutralized_t_stat_nw: float | None = None
+    neutralized_icir_nw: float | None = None
+
+
+class FactorZooRow(BaseModel):
+    factor: str
+    source: str
+    family: str
+    status: str  # "active" | "reserve" | "risk_style"
+    horizon: int = 10
+    mean_rank_ic: float = 0.0
+    t_stat_nw: float = 0.0
+    neutralized_mean_rank_ic: float = 0.0
+    neutralized_t_stat_nw: float = 0.0
+    q5_minus_q1_ann: float = 0.0
+    top_k_excess_ann: float = 0.0
+    weekly_retention: float = 0.0
+    fdr_q_value: float = 1.0
+    description: str = ""
+
+
+class FactorLabResult(BaseModel):
+    start_date: str
+    end_date: str
+    scoring_mode: str
+    symbol_count: int
+    sample_days: int
+    factor_metrics: list[FactorMetricRow] = Field(default_factory=list)
+    factor_correlation: dict[str, dict[str, float]] = Field(default_factory=dict)
+    quantile_returns: dict[int, dict[str, float]] = Field(default_factory=dict)
+    tradable_quantile_returns: dict[int, dict[str, float]] = Field(default_factory=dict)
+    factor_quantile_summary: dict[str, dict[int, dict[str, float]]] = Field(default_factory=dict)
+    ic_decay: dict[str, dict[int, float]] = Field(default_factory=dict)
+    factor_turnover: dict[str, dict[str, float]] = Field(default_factory=dict)
+    zoo_metrics: list[FactorZooRow] = Field(default_factory=list)
+    barra_exposures: dict[str, float] = Field(default_factory=dict)
+    verdict: str = ""
+    notes: list[str] = Field(default_factory=list)
+
+
+class ExperimentRecord(BaseModel):
+    id: int | None = None
+    run_at: str = ""
+    tag: str = ""
+    scoring_mode: str = "alpha_static"
+    profile_name: str = "aggressive"
+    fill_mode: str = "close"
+    start_date: str = ""
+    end_date: str = ""
+    split_type: str = "full"  # "in_sample" | "out_of_sample" | "walk_forward" | "full"
+    params: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    dsr: float | None = None
+    trial_count: int = 1
+    notes: str = ""
+
+
+class HistoryFreshnessResult(BaseModel):
+    target_date: str
+    prev_trade_date: str | None = None
+    stale_before: dict[str, str] = Field(default_factory=dict)
+    repaired_codes: list[str] = Field(default_factory=list)
+    remaining_stale: dict[str, str] = Field(default_factory=dict)
+    calendar_warnings: list[str] = Field(default_factory=list)
+    sync_errors: dict[str, str] = Field(default_factory=dict)
+
+
+class DailyWorkflowResult(BaseModel):
+    slot: str
+    run_date: str
+    status: str  # "completed" | "skipped_non_trading_day" | "skipped_already_run" | "failed"
+    is_trading_day: bool
+    calendar_refreshed: bool = False
+    sync_counts: dict[str, int] = Field(default_factory=dict)
+    sync_errors: dict[str, str] = Field(default_factory=dict)
+    accounts: list[str] = Field(default_factory=list)
+    reports: dict[str, DecisionReport] = Field(default_factory=dict)
+    notified: bool = False
+    notify_message: str = ""
+    has_actionable_orders: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    started_at: str = ""
+    finished_at: str = ""
+
+
+class UniverseSyncResult(BaseModel):
+    presets: list[str] = Field(default_factory=list)
+    total_imported: int = 0
+    added_count: int = 0
+    updated_count: int = 0
+    deactivated_count: int = 0
+    protected_held_codes: list[str] = Field(default_factory=list)
+    industry_filled_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SignalDeltaItem(BaseModel):
+    code: str
+    name: str
+    prev_score: float | None = None
+    curr_score: float
+    delta_score: float = 0.0
+    prev_rank: int | None = None
+    curr_rank: int = 0
+    delta_rank: int = 0
+    prev_action: str = ""
+    curr_action: str = ""
+    action_changed: bool = False
+    is_held: bool = False
+    is_new_top_candidate: bool = False
+    hard_stop_cushion_pct: float | None = None
+    trailing_stop_cushion_pct: float | None = None
+    prev_hard_stop_cushion_pct: float | None = None
+
+
+class TriggerReviewItem(BaseModel):
+    code: str
+    name: str
+    prev_buy_trigger_price: float | None = None
+    prev_sell_trigger_price: float | None = None
+    today_high: float = 0.0
+    today_low: float = 0.0
+    today_close: float = 0.0
+    buy_triggered: bool = False
+    sell_triggered: bool = False
+    status_note: str = ""
+
+
+class ReviewDeltaSummary(BaseModel):
+    prev_report_date: str = ""
+    curr_report_date: str = ""
+    new_top_candidates: list[SignalDeltaItem] = Field(default_factory=list)
+    action_transitions: list[SignalDeltaItem] = Field(default_factory=list)
+    holding_deltas: list[SignalDeltaItem] = Field(default_factory=list)
+    top_rank_gainers: list[SignalDeltaItem] = Field(default_factory=list)
+    trigger_reviews: list[TriggerReviewItem] = Field(default_factory=list)
+
+
+class PositionDailyPnl(BaseModel):
+    code: str
+    name: str
+    asset_type: AssetType
+    prev_shares: int = 0
+    curr_shares: int = 0
+    prev_close: float = 0.0
+    curr_close: float = 0.0
+    holding_pnl: float = 0.0
+    intraday_trade_pnl: float = 0.0
+    fees: float = 0.0
+    net_pnl: float = 0.0
+    contribution_bps: float = 0.0
+    daily_return: float = 0.0
+
+
+class DailyPnlBreakdown(BaseModel):
+    trade_date: str
+    prev_date: str = ""
+    prev_equity: float = 0.0
+    curr_equity: float = 0.0
+    cash_flow_today: float = 0.0
+    dividend_cash_today: float = 0.0
+    total_daily_pnl: float = 0.0
+    total_daily_return: float = 0.0
+    benchmark_code: str = ""
+    benchmark_return: float = 0.0
+    excess_vs_benchmark: float = 0.0
+    style_excess_return: float | None = None
+    total_fees_today: float = 0.0
+    residual_pnl: float = 0.0
+    positions: list[PositionDailyPnl] = Field(default_factory=list)
+
+
+class ExecutionGapRow(BaseModel):
+    variant: str
+    fill_mode: str
+    intraday_stop: bool
+    total_return: float
+    annual_return: float
+    sharpe_ratio: float
+    max_drawdown: float
+    excess_return: float
+    trade_count: int
+    total_fees: float
+
+
+class ExecutionGapComparison(BaseModel):
+    start_date: str
+    end_date: str
+    profile_name: str
+    scoring_mode: str
+    rows: list[ExecutionGapRow] = Field(default_factory=list)
+    close_vs_next_open_return_decay: float = 0.0
+    intraday_stop_return_drag: float = 0.0
+    excess_survives: bool = False
+    summary: str = ""
+    close_result: BacktestResult | None = Field(default=None, exclude=True)
+    next_open_result: BacktestResult | None = Field(default=None, exclude=True)
+
+
+class WalkForwardWindowResult(BaseModel):
+    window_index: int
+    train_start: str
+    train_end: str
+    test_start: str
+    test_end: str
+    trading_days: int
+    total_return: float
+    annual_return: float
+    sharpe_ratio: float
+    calmar_ratio: float
+    max_drawdown: float
+    win_rate: float
+    benchmark_return: float
+    excess_return: float
+    trade_count: int
+    dominant_regime: str = ""
+
+
+class YearlyPerformance(BaseModel):
+    year: str
+    trading_days: int
+    total_return: float
+    annual_return: float
+    max_drawdown: float
+    sharpe_ratio: float
+    calmar_ratio: float
+    win_rate: float
+    benchmark_return: float
+    excess_return: float
+
+
+class WalkForwardResult(BaseModel):
+    start_date: str
+    end_date: str
+    window_mode: str
+    train_days: int
+    test_days: int
+    step_days: int
+    fill_mode: str
+    intraday_stop: bool = False
+    profile_name: str
+    scoring_mode: str
+    initial_capital: float
+    windows: list[WalkForwardWindowResult] = Field(default_factory=list)
+    yearly_breakdown: list[YearlyPerformance] = Field(default_factory=list)
+    regime_breakdown: dict[str, RegimePerformance] = Field(default_factory=dict)
+    stitched_metrics: BacktestMetrics
+    stitched_equity_curve: list[dict[str, Any]] = Field(default_factory=list)
+    oos_positive_window_rate: float = 0.0
+    oos_median_sharpe: float = 0.0
+    oos_median_calmar: float = 0.0

@@ -1,0 +1,1389 @@
+from __future__ import annotations
+
+import json
+import logging
+import math
+import statistics
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date
+
+import pandas as pd
+
+from astock_quant.config import AppConfig
+from astock_quant.data.corporate_actions import (
+    apply_multiplicative_adjustment,
+    compute_multiplicative_adj_bars,
+    infer_corporate_actions_from_bars,
+)
+from astock_quant.data.providers import CompositeMarketProvider
+from astock_quant.data.quality import validate_bars_on_ingest
+from astock_quant.data.symbol import build_instrument_meta, default_limit_pct, detect_asset_type, normalize_code
+from astock_quant.models import (
+    AssetType,
+    DailyBar,
+    IntradaySnapshot,
+    RealtimeQuote,
+    SyncState,
+    WatchlistItem,
+)
+from astock_quant.storage.db import QuantDB
+
+logger = logging.getLogger(__name__)
+
+# A-share empirical U-shaped cumulative intraday volume fraction curves (09:30-11:30 & 13:00-15:00).
+# Lunch break 11:30-13:00 remains flat.
+_STOCK_VOLUME_CURVE_POINTS: list[tuple[int, float]] = [
+    (9 * 3600 + 30 * 60, 0.00),   # 09:30
+    (10 * 3600 + 0 * 60, 0.22),   # 10:00
+    (10 * 3600 + 30 * 60, 0.36),  # 10:30
+    (11 * 3600 + 0 * 60, 0.46),   # 11:00
+    (11 * 3600 + 30 * 60, 0.55),  # 11:30
+    (13 * 3600 + 0 * 60, 0.55),   # 13:00 (lunch break flat)
+    (13 * 3600 + 30 * 60, 0.64),  # 13:30
+    (14 * 3600 + 0 * 60, 0.73),   # 14:00
+    (14 * 3600 + 30 * 60, 0.83),  # 14:30
+    (14 * 3600 + 45 * 60, 0.90),  # 14:45
+    (15 * 3600 + 0 * 60, 1.00),   # 15:00
+]
+
+# ETFs trade heavier into the close and lighter at the morning open than individual stocks.
+_ETF_VOLUME_CURVE_POINTS: list[tuple[int, float]] = [
+    (9 * 3600 + 30 * 60, 0.00),   # 09:30
+    (10 * 3600 + 0 * 60, 0.19),   # 10:00
+    (10 * 3600 + 30 * 60, 0.32),  # 10:30
+    (11 * 3600 + 0 * 60, 0.42),   # 11:00
+    (11 * 3600 + 30 * 60, 0.50),  # 11:30
+    (13 * 3600 + 0 * 60, 0.50),   # 13:00 (lunch break flat)
+    (13 * 3600 + 30 * 60, 0.60),  # 13:30
+    (14 * 3600 + 0 * 60, 0.69),   # 14:00
+    (14 * 3600 + 30 * 60, 0.79),  # 14:30
+    (14 * 3600 + 45 * 60, 0.87),  # 14:45
+    (15 * 3600 + 0 * 60, 1.00),   # 15:00
+]
+
+_VOLUME_CURVE_POINTS = _STOCK_VOLUME_CURVE_POINTS
+
+_OPEN_SEC = 9 * 3600 + 30 * 60
+_PRECLOSE_SEC = 14 * 3600 + 30 * 60
+_CLOSE_SEC = 15 * 3600 + 0 * 60
+_MAX_VOLUME_SCALE = 5.0
+
+_BAR_COLUMNS = [
+    "code",
+    "trade_date",
+    "raw_open",
+    "raw_high",
+    "raw_low",
+    "raw_close",
+    "adj_open",
+    "adj_high",
+    "adj_low",
+    "adj_close",
+    "adj_factor",
+    "volume",
+    "amount",
+    "turnover_rate",
+    "is_suspended",
+]
+
+
+def _parse_time_to_seconds(quote_time: str) -> int | None:
+    s = (quote_time or "").strip()
+    if not s:
+        return None
+    parts = s.split(":")
+    try:
+        if len(parts) == 2:
+            hh, mm, ss = int(parts[0]), int(parts[1]), 0
+        elif len(parts) == 3:
+            hh, mm, ss = int(parts[0]), int(parts[1]), int(parts[2])
+        else:
+            return None
+    except ValueError:
+        return None
+    if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+        return None
+    return hh * 3600 + mm * 60 + ss
+
+
+def default_volume_curve(asset_type: AssetType | None = None) -> list[tuple[int, float]]:
+    if asset_type == AssetType.ETF:
+        return list(_ETF_VOLUME_CURVE_POINTS)
+    return list(_STOCK_VOLUME_CURVE_POINTS)
+
+
+def _interpolate_curve_fraction(sec: int, curve_points: list[tuple[int, float]]) -> float:
+    cum_frac = 1.0
+    for idx in range(len(curve_points) - 1):
+        t0, f0 = curve_points[idx]
+        t1, f1 = curve_points[idx + 1]
+        if t0 <= sec <= t1:
+            if t1 == t0:
+                cum_frac = f1
+            else:
+                ratio = (sec - t0) / (t1 - t0)
+                cum_frac = f0 + (f1 - f0) * ratio
+            break
+    return cum_frac
+
+
+def estimate_intraday_volume_scale(
+    quote_time: str,
+    asset_type: AssetType | None = None,
+    custom_curve: list[tuple[int, float]] | None = None,
+) -> tuple[float, bool]:
+    """Estimate full-day volume scaling factor from asset-specific U-shaped intraday curves.
+
+    Returns:
+        (scale_factor, is_intraday_preview):
+        - scale_factor: multiplier in [1.0, 5.0] to project intraday cumulative volume to full day.
+        - is_intraday_preview: True if 09:30:00 <= quote_time < 14:30:00, else False.
+    """
+    sec = _parse_time_to_seconds(quote_time)
+    if sec is None or sec < _OPEN_SEC or sec >= _CLOSE_SEC:
+        return 1.0, False
+
+    is_intraday_preview = _OPEN_SEC <= sec < _PRECLOSE_SEC
+    points = custom_curve if custom_curve else default_volume_curve(asset_type)
+    cum_frac = _interpolate_curve_fraction(sec, points)
+
+    if cum_frac <= 0.0:
+        return _MAX_VOLUME_SCALE, is_intraday_preview
+
+    scale = min(_MAX_VOLUME_SCALE, max(1.0, 1.0 / cum_frac))
+    return round(scale, 4), is_intraday_preview
+
+
+def _has_pathological_adj_drop(
+    cached_tail: pd.DataFrame,
+    fetched_bars: list[DailyBar],
+    known_ca_dates: set[str] | None = None,
+) -> bool:
+    """Detect dirty adj_factor collapse (>50% drop or reset to 1.0 after >1.01) without CA (D0-4)."""
+    if cached_tail.empty or not fetched_bars:
+        return False
+    ca_dates = known_ca_dates or set()
+    last_cached = cached_tail.iloc[-1]
+    last_cached_dt = str(last_cached["trade_date"])
+    last_cached_af = float(last_cached["adj_factor"])
+    cached_map = {str(r["trade_date"]): float(r["adj_factor"]) for _, r in cached_tail.iterrows()}
+
+    for bar in sorted(fetched_bars, key=lambda b: b.trade_date):
+        ref_af = cached_map.get(bar.trade_date)
+        if ref_af is None and bar.trade_date > last_cached_dt:
+            ref_af = last_cached_af
+        if ref_af is None or ref_af <= 0.0:
+            continue
+        if ref_af > 1.01 and abs(bar.adj_factor - 1.0) < 1e-6:
+            return True
+        if (bar.adj_factor / ref_af) < 0.50 and bar.trade_date not in ca_dates:
+            return True
+    return False
+
+
+def _has_adjustment_drift(
+    cached_tail: pd.DataFrame,
+    fetched_bars: list[DailyBar],
+    drift_threshold: float = 0.001,
+) -> bool:
+    """Compare overlapping tail bars (up to last 5) to detect ex-dividend/split or source drift > 0.1%."""
+    if cached_tail.empty or not fetched_bars:
+        return False
+
+    fetched_map = {b.trade_date: b for b in fetched_bars}
+    for _, row in cached_tail.iterrows():
+        td = str(row["trade_date"])
+        fresh = fetched_map.get(td)
+        if fresh is None:
+            continue
+
+        old_af = float(row["adj_factor"])
+        old_rc = float(row["raw_close"])
+        old_ac = float(row["adj_close"])
+
+        if old_af > 0 and abs(fresh.adj_factor - old_af) / old_af > drift_threshold:
+            return True
+        if old_rc > 0 and abs(fresh.raw_close - old_rc) / old_rc > drift_threshold:
+            return True
+        if old_ac > 0 and abs(fresh.adj_close - old_ac) / old_ac > drift_threshold:
+            return True
+    return False
+
+
+class MarketDataService:
+    """Coordinates SQLite bar cache, incremental/ex-dividend sync, and realtime bar stitching."""
+
+    OVERLAP_CHECK_BARS = 5
+    DRIFT_THRESHOLD = 0.001  # 0.1%
+    EX_DIV_GAP_THRESHOLD = 0.015  # 1.5%
+
+    def __init__(
+        self,
+        db: QuantDB,
+        config: AppConfig,
+        provider: CompositeMarketProvider | None = None,
+    ) -> None:
+        self.db = db
+        self.config = config
+        self.provider = provider or CompositeMarketProvider(config.market)
+        self.last_sync_errors: dict[str, str] = {}
+        self.last_sync_summary: dict[str, object] = {}
+        self.last_calendar_sync_source: str = ""
+        self.last_calendar_warning: str = ""
+        self.last_provider_ca_synced: list[str] = []
+        self._ca_lock = threading.Lock()
+
+    def _is_multiplicative_mode(self) -> bool:
+        return (self.db.get_meta("adj_method", "") or "").strip().lower() == "multiplicative_ca"
+
+    def _official_corporate_actions(self, norm_code: str) -> list:
+        return [
+            a
+            for a in self.db.list_corporate_actions(code=norm_code)
+            if a.source in ("provider", "manual")
+        ]
+
+    def _refresh_inferred_corporate_actions(self, norm_code: str) -> int:
+        cached_df = self.db.get_bars_df(norm_code)
+        actions = infer_corporate_actions_from_bars(norm_code, cached_df)
+        return self.db.upsert_corporate_actions(actions, overwrite_manual=False)
+
+    def _fetch_history_compat(
+        self,
+        code: str,
+        asset_type: AssetType,
+        start_date: str,
+        end_date: str,
+        preferred_source: str | None = None,
+        *,
+        raw_only: bool = False,
+    ) -> list[DailyBar]:
+        kwargs: dict[str, object] = {}
+        if preferred_source:
+            kwargs["preferred_source"] = preferred_source
+        if raw_only:
+            kwargs["raw_only"] = True
+        if kwargs:
+            try:
+                return self.provider.fetch_history(
+                    code=code,
+                    asset_type=asset_type,
+                    start_date=start_date,
+                    end_date=end_date,
+                    **kwargs,
+                )
+            except TypeError:
+                if preferred_source and raw_only:
+                    try:
+                        return self.provider.fetch_history(
+                            code=code,
+                            asset_type=asset_type,
+                            start_date=start_date,
+                            end_date=end_date,
+                            preferred_source=preferred_source,
+                        )
+                    except TypeError:
+                        pass
+        return self.provider.fetch_history(
+            code=code,
+            asset_type=asset_type,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+    def _clean_bars(
+        self,
+        bars: list[DailyBar],
+        asset_type: AssetType,
+        known_ca_dates: set[str] | None = None,
+    ) -> list[DailyBar]:
+        if not bars or not getattr(self.config.market, "validate_on_ingest", True):
+            return bars
+        cleaned, issues = validate_bars_on_ingest(
+            bars,
+            asset_type=asset_type,
+            known_ca_dates=known_ca_dates,
+        )
+        for iss in issues:
+            if iss.severity in ("ERROR", "WARN"):
+                logger.warning("[%s] %s: %s", iss.code or "INGEST", iss.category, iss.message)
+        return cleaned
+
+    def _ensure_instrument_recorded(self, norm_code: str, asset_type: AssetType) -> None:
+        if self.db.get_instrument(norm_code) is not None:
+            return
+        wl = self.db.get_watchlist_item(norm_code)
+        meta = build_instrument_meta(
+            code=norm_code,
+            name=wl.name if wl else norm_code,
+            asset_type=asset_type,
+            limit_pct=wl.limit_pct if wl else None,
+            benchmark_code=wl.benchmark_code if wl else "",
+        )
+        self.db.upsert_instrument(meta, overwrite_manual_fields=False)
+
+    def _record_sync_success(self, norm_code: str, asset_type: AssetType, source: str) -> None:
+        min_dt, max_dt, cnt = self.db.get_bar_date_bounds(norm_code)
+        self.db.upsert_sync_state(
+            SyncState(
+                code=norm_code,
+                asset_type=asset_type,
+                last_source=source,
+                earliest_trade_date=min_dt or "",
+                last_trade_date=max_dt or "",
+                bar_count=cnt,
+                status="ok",
+                last_error="",
+            )
+        )
+
+    def _detect_adj_or_gap(
+        self,
+        norm_code: str,
+        asset_type: AssetType,
+        cached_tail: pd.DataFrame,
+        fetched_bars: list[DailyBar],
+        drift_detected: bool = False,
+    ) -> tuple[bool, bool]:
+        """Detect whether newly fetched bars show adj_factor jumps or unadjusted single-day price gaps."""
+        if asset_type == AssetType.INDEX or not fetched_bars:
+            return drift_detected, False
+
+        has_adj_change = bool(drift_detected)
+        has_price_gap = False
+        ordered = sorted(fetched_bars, key=lambda b: b.trade_date)
+        lim_pct = default_limit_pct(norm_code, asset_type)
+        gap_thresh = lim_pct + 0.015
+
+        prev_af: float | None = None
+        prev_rc: float | None = None
+        if cached_tail is not None and not cached_tail.empty:
+            first_new_dt = ordered[0].trade_date
+            prior_rows = cached_tail[cached_tail["trade_date"].astype(str) < first_new_dt]
+            if not prior_rows.empty:
+                last_prior = prior_rows.iloc[-1]
+                prev_af = float(last_prior["adj_factor"])
+                prev_rc = float(last_prior["raw_close"])
+
+        known_ca_dates = {
+            act.ex_date for act in self.db.list_corporate_actions(code=norm_code)
+        }
+        for bar in ordered:
+            cur_af = float(bar.adj_factor)
+            cur_rc = float(bar.raw_close)
+            cur_ro = float(bar.raw_open)
+            if prev_af is not None and prev_af > 0.0 and cur_af > 0.0:
+                if abs(cur_af / prev_af - 1.0) > 1e-4:
+                    has_adj_change = True
+            if prev_rc is not None and prev_rc > 0.0 and bar.trade_date not in known_ca_dates:
+                open_gap = abs(cur_ro / prev_rc - 1.0) if cur_ro > 0.0 else 0.0
+                close_gap = abs(cur_rc / prev_rc - 1.0) if cur_rc > 0.0 else 0.0
+                if open_gap > gap_thresh or close_gap > gap_thresh:
+                    has_price_gap = True
+            if cur_af > 0.0:
+                prev_af = cur_af
+            if cur_rc > 0.0:
+                prev_rc = cur_rc
+
+        return has_adj_change, has_price_gap
+
+    def _should_sync_provider_ca(
+        self,
+        norm_code: str,
+        asset_type: AssetType,
+        fetch_provider_ca: bool | None,
+        is_held: bool | None,
+        has_adj_change: bool,
+        has_price_gap: bool,
+        as_of_date: str,
+    ) -> bool:
+        if asset_type == AssetType.INDEX:
+            return False
+        if fetch_provider_ca is True:
+            return True
+        if fetch_provider_ca is False:
+            return False
+        if bool(getattr(self.config.market, "fetch_provider_corporate_actions", False)):
+            return True
+
+        mode = str(getattr(self.config.market, "provider_corporate_actions_mode", "on_demand") or "on_demand").strip().lower()
+        if mode == "always":
+            return True
+        if mode == "off":
+            return False
+
+        # on_demand: held positions (at most once per as_of_date) OR detected adj/gap anomalies
+        if has_adj_change or has_price_gap:
+            return True
+        held = is_held if is_held is not None else (norm_code in self.db.list_all_held_codes())
+        if held:
+            last_checked = self.db.get_meta(f"ca_checked:{norm_code}", "") or ""
+            if last_checked < as_of_date:
+                return True
+        return False
+
+    def _maybe_sync_provider_ca(
+        self,
+        norm_code: str,
+        asset_type: AssetType,
+        start_date: str,
+        end_date: str,
+        fetch_provider_ca: bool | None,
+        *,
+        is_held: bool | None = None,
+        has_adj_change: bool = False,
+        has_price_gap: bool = False,
+    ) -> bool:
+        if not self._should_sync_provider_ca(
+            norm_code=norm_code,
+            asset_type=asset_type,
+            fetch_provider_ca=fetch_provider_ca,
+            is_held=is_held,
+            has_adj_change=has_adj_change,
+            has_price_gap=has_price_gap,
+            as_of_date=end_date,
+        ):
+            return False
+        fn = getattr(self.provider, "fetch_corporate_actions", None)
+        if fn is None:
+            return False
+        try:
+            provider_ca = fn(
+                code=norm_code,
+                asset_type=asset_type,
+                start_date=start_date,
+                end_date=end_date,
+            )
+            if provider_ca:
+                self.db.upsert_corporate_actions(provider_ca, overwrite_manual=False)
+            self.db.set_meta(f"ca_checked:{norm_code}", end_date)
+            with self._ca_lock:
+                if norm_code not in self.last_provider_ca_synced:
+                    self.last_provider_ca_synced.append(norm_code)
+            return True
+        except Exception as exc:
+            logger.debug("Provider corporate action sync skipped for %s: %s", norm_code, exc)
+            return False
+
+    def sync_symbol(
+        self,
+        code: str,
+        asset_type: AssetType | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        force_full: bool = False,
+        preferred_source: str | None = None,
+        fetch_provider_ca: bool | None = None,
+        is_held: bool | None = None,
+        allow_drift_full_refresh: bool = True,
+        use_multiplicative: bool | None = None,
+    ) -> int:
+        is_index = asset_type == AssetType.INDEX
+        norm_code = normalize_code(code, is_index=is_index)
+        resolved_type = asset_type or detect_asset_type(norm_code)
+        full_start = start_date or self.config.market.history_start_date
+        eff_end = end_date or date.today().strftime("%Y-%m-%d")
+        eff_mult = (resolved_type == AssetType.STOCK) and (
+            self._is_multiplicative_mode()
+            if use_multiplicative is None
+            else bool(use_multiplicative)
+        )
+
+        eff_preferred = preferred_source
+        if (
+            eff_preferred is None
+            and not force_full
+            and getattr(self.config.market, "source_stickiness", True)
+        ):
+            st = self.db.get_sync_state(norm_code)
+            if st and st.last_source:
+                eff_preferred = st.last_source
+
+        try:
+            if force_full:
+                raw_bars = self._fetch_history_compat(
+                    code=norm_code,
+                    asset_type=resolved_type,
+                    start_date=full_start,
+                    end_date=eff_end,
+                    preferred_source=eff_preferred,
+                    raw_only=eff_mult,
+                )
+                bars = self._clean_bars(raw_bars, resolved_type)
+                if bars:
+                    src = next((b.source for b in bars if b.source), "")
+                    if eff_mult:
+                        self._maybe_sync_provider_ca(
+                            norm_code,
+                            resolved_type,
+                            full_start,
+                            eff_end,
+                            fetch_provider_ca,
+                            is_held=is_held,
+                            has_adj_change=True,
+                        )
+                        official_ca = self._official_corporate_actions(norm_code)
+                        bars = apply_multiplicative_adjustment(bars, official_ca)
+                    upserted = self.db.replace_bars(norm_code, bars, source=src)
+                    if upserted > 0:
+                        if not eff_mult:
+                            self._maybe_sync_provider_ca(
+                                norm_code,
+                                resolved_type,
+                                full_start,
+                                eff_end,
+                                fetch_provider_ca,
+                                is_held=is_held,
+                                has_adj_change=True,
+                            )
+                            self._refresh_inferred_corporate_actions(norm_code)
+                        self._ensure_instrument_recorded(norm_code, resolved_type)
+                        self._record_sync_success(norm_code, resolved_type, src)
+                    return upserted
+                return 0
+
+            earliest_cached, latest_date, bar_cnt = self.db.get_bar_date_bounds(norm_code)
+            if not latest_date or bar_cnt == 0:
+                raw_bars = self._fetch_history_compat(
+                    code=norm_code,
+                    asset_type=resolved_type,
+                    start_date=full_start,
+                    end_date=eff_end,
+                    preferred_source=eff_preferred,
+                    raw_only=eff_mult,
+                )
+                bars = self._clean_bars(raw_bars, resolved_type)
+                if not bars:
+                    return 0
+                src = next((b.source for b in bars if b.source), "")
+                has_adj_chg, has_px_gap = self._detect_adj_or_gap(
+                    norm_code, resolved_type, pd.DataFrame(), bars, drift_detected=False
+                )
+                if eff_mult:
+                    self._maybe_sync_provider_ca(
+                        norm_code,
+                        resolved_type,
+                        full_start,
+                        eff_end,
+                        fetch_provider_ca,
+                        is_held=is_held,
+                        has_adj_change=False,
+                        has_price_gap=has_px_gap,
+                    )
+                    official_ca = self._official_corporate_actions(norm_code)
+                    bars = apply_multiplicative_adjustment(bars, official_ca)
+                upserted = self.db.upsert_bars(bars, source=src)
+                if upserted > 0:
+                    if not eff_mult:
+                        self._maybe_sync_provider_ca(
+                            norm_code,
+                            resolved_type,
+                            full_start,
+                            eff_end,
+                            fetch_provider_ca,
+                            is_held=is_held,
+                            has_adj_change=has_adj_chg,
+                            has_price_gap=has_px_gap,
+                        )
+                        self._refresh_inferred_corporate_actions(norm_code)
+                    self._ensure_instrument_recorded(norm_code, resolved_type)
+                    self._record_sync_success(norm_code, resolved_type, src)
+                return upserted
+
+            # D0-3: Only skip network fetch when trading_calendar covers eff_end (not stale).
+            latest_cal_all = self.db.get_latest_trading_date()
+            latest_cal = self.db.get_latest_trading_date(eff_end)
+            cal_covers_end = (latest_cal_all is not None) and (latest_cal_all >= eff_end)
+            if (
+                cal_covers_end
+                and latest_cal is not None
+                and latest_date >= latest_cal
+                and not (start_date and earliest_cached and start_date < earliest_cached)
+            ):
+                self._ensure_instrument_recorded(norm_code, resolved_type)
+                if self.db.get_sync_state(norm_code) is None:
+                    self._record_sync_success(norm_code, resolved_type, eff_preferred or "")
+                self._maybe_sync_provider_ca(
+                    norm_code,
+                    resolved_type,
+                    earliest_cached or full_start,
+                    eff_end,
+                    fetch_provider_ca,
+                    is_held=is_held,
+                )
+                return 0
+
+            cached_tail = self.db.get_tail_bars_df(norm_code, limit=self.OVERLAP_CHECK_BARS)
+            overlap_start = (
+                str(cached_tail.iloc[0]["trade_date"])
+                if not cached_tail.empty
+                else latest_date
+            )
+
+            backfill_earlier = bool(start_date and earliest_cached and start_date < earliest_cached)
+            if backfill_earlier:
+                fetch_start = str(start_date)
+            elif eff_mult:
+                fetch_start = latest_date
+            else:
+                fetch_start = overlap_start
+
+            known_ca_dates = {a.ex_date for a in self.db.list_corporate_actions(code=norm_code)}
+            raw_fetched = self._fetch_history_compat(
+                code=norm_code,
+                asset_type=resolved_type,
+                start_date=fetch_start,
+                end_date=eff_end,
+                preferred_source=eff_preferred,
+                raw_only=eff_mult,
+            )
+            fetched = self._clean_bars(raw_fetched, resolved_type, known_ca_dates=known_ca_dates)
+            if not fetched:
+                return 0
+
+            if eff_mult:
+                src = next((b.source for b in fetched if b.source), "")
+                if backfill_earlier:
+                    self._maybe_sync_provider_ca(
+                        norm_code,
+                        resolved_type,
+                        fetch_start,
+                        eff_end,
+                        fetch_provider_ca,
+                        is_held=is_held,
+                        has_adj_change=True,
+                    )
+                    upserted = self.db.upsert_bars(fetched, source=src)
+                    self.rebuild_multiplicative_bars([norm_code], include_inferred_ca=False)
+                    self._ensure_instrument_recorded(norm_code, resolved_type)
+                    self._record_sync_success(norm_code, resolved_type, src)
+                    return upserted
+
+                new_bars = [b for b in fetched if b.trade_date > latest_date]
+                if not new_bars:
+                    self._ensure_instrument_recorded(norm_code, resolved_type)
+                    if self.db.get_sync_state(norm_code) is None:
+                        self._record_sync_success(norm_code, resolved_type, src or eff_preferred or "")
+                    return 0
+
+                _, has_px_gap = self._detect_adj_or_gap(
+                    norm_code, resolved_type, cached_tail, new_bars, drift_detected=False
+                )
+                self._maybe_sync_provider_ca(
+                    norm_code,
+                    resolved_type,
+                    latest_date,
+                    eff_end,
+                    fetch_provider_ca,
+                    is_held=is_held,
+                    has_adj_change=False,
+                    has_price_gap=has_px_gap,
+                )
+                last_row = cached_tail.iloc[-1]
+                last_af = float(last_row["adj_factor"])
+                if not (math.isfinite(last_af) and last_af > 0.0):
+                    last_af = 1.0
+                last_rc = float(last_row["raw_close"])
+                official_ca = self._official_corporate_actions(norm_code)
+                adj_new_bars = apply_multiplicative_adjustment(
+                    new_bars,
+                    official_ca,
+                    initial_adj_factor=last_af,
+                    prev_raw_close=last_rc,
+                )
+                upserted = self.db.upsert_bars(adj_new_bars, source=src)
+                if upserted > 0:
+                    self._ensure_instrument_recorded(norm_code, resolved_type)
+                    self._record_sync_success(norm_code, resolved_type, src)
+                return upserted
+
+            # D0-4: Reject pathological adj_factor collapse (>50% or reset to 1.0) instead of full refresh
+            if resolved_type != AssetType.INDEX and _has_pathological_adj_drop(
+                cached_tail, fetched, known_ca_dates=known_ca_dates
+            ):
+                logger.error(
+                    "Pathological adj_factor drop detected for %s; rejecting dirty batch without full refresh.",
+                    norm_code,
+                )
+                raise RuntimeError(f"复权因子异常下跌/归1，已拦截脏批次 ({norm_code})")
+
+            if allow_drift_full_refresh and _has_adjustment_drift(
+                cached_tail, fetched, drift_threshold=self.DRIFT_THRESHOLD
+            ):
+                logger.warning(
+                    "Ex-dividend/adjustment drift (>0.1%%) detected for %s; triggering full refresh from %s.",
+                    norm_code,
+                    full_start,
+                )
+                raw_full = self._fetch_history_compat(
+                    code=norm_code,
+                    asset_type=resolved_type,
+                    start_date=full_start,
+                    end_date=eff_end,
+                    preferred_source=eff_preferred,
+                )
+                full_bars = self._clean_bars(raw_full, resolved_type)
+                if full_bars:
+                    src = next((b.source for b in full_bars if b.source), "")
+                    upserted = self.db.replace_bars(norm_code, full_bars, source=src)
+                    if upserted > 0:
+                        self._maybe_sync_provider_ca(
+                            norm_code,
+                            resolved_type,
+                            full_start,
+                            eff_end,
+                            fetch_provider_ca,
+                            is_held=is_held,
+                            has_adj_change=True,
+                        )
+                        self._refresh_inferred_corporate_actions(norm_code)
+                        self._ensure_instrument_recorded(norm_code, resolved_type)
+                        self._record_sync_success(norm_code, resolved_type, src)
+                    return upserted
+                return 0
+
+            has_adj_chg, has_px_gap = self._detect_adj_or_gap(
+                norm_code, resolved_type, cached_tail, fetched, drift_detected=False
+            )
+            src = next((b.source for b in fetched if b.source), "")
+            upserted = self.db.upsert_bars(fetched, source=src)
+            if upserted > 0:
+                self._maybe_sync_provider_ca(
+                    norm_code,
+                    resolved_type,
+                    fetch_start,
+                    eff_end,
+                    fetch_provider_ca,
+                    is_held=is_held,
+                    has_adj_change=has_adj_chg,
+                    has_price_gap=has_px_gap,
+                )
+                self._refresh_inferred_corporate_actions(norm_code)
+                self._ensure_instrument_recorded(norm_code, resolved_type)
+                self._record_sync_success(norm_code, resolved_type, src)
+            return upserted
+        except Exception as exc:
+            try:
+                min_dt, max_dt, cnt = self.db.get_bar_date_bounds(norm_code)
+                self.db.upsert_sync_state(
+                    SyncState(
+                        code=norm_code,
+                        asset_type=resolved_type,
+                        last_source=eff_preferred or "",
+                        earliest_trade_date=min_dt or "",
+                        last_trade_date=max_dt or "",
+                        bar_count=cnt,
+                        status="error",
+                        last_error=str(exc)[:500],
+                    )
+                )
+            except Exception:
+                pass
+            raise
+
+    def sync_all(
+        self,
+        items: list[WatchlistItem],
+        include_benchmark: bool = True,
+        force_full: bool = False,
+        preferred_source: str | None = None,
+        max_workers: int | None = None,
+        sync_calendar_online: bool = True,
+        held_codes: set[str] | None = None,
+        retry_failed: bool = True,
+    ) -> dict[str, int]:
+        started_t = time.perf_counter()
+        self.last_sync_errors = {}
+        with self._ca_lock:
+            self.last_provider_ca_synced = []
+        results: dict[str, int] = {}
+        targets: list[tuple[str, AssetType]] = []
+        seen: set[str] = set()
+
+        # Ensure trading_calendar covers through end of current year before incremental bar checks
+        if sync_calendar_online:
+            self.ensure_trading_calendar(online=True)
+
+        if include_benchmark:
+            bench_codes: list[str] = []
+            if self.config.market.benchmark_code:
+                bench_codes.append(self.config.market.benchmark_code)
+            style_bms = getattr(self.config.market, "style_benchmarks", None) or {}
+            for bm_code in style_bms.values():
+                if bm_code:
+                    bench_codes.append(bm_code)
+            for bm_code in bench_codes:
+                bench = normalize_code(bm_code, is_index=True)
+                if bench not in seen:
+                    targets.append((bench, AssetType.INDEX))
+                    seen.add(bench)
+
+        for item in items:
+            norm = normalize_code(item.code, is_index=(item.asset_type == AssetType.INDEX))
+            if norm not in seen:
+                targets.append((norm, item.asset_type))
+                seen.add(norm)
+
+        if not targets:
+            self.last_sync_summary = {
+                "total": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "retried_succeeded": 0,
+                "elapsed_sec": 0.0,
+                "errors": {},
+            }
+            return results
+
+        eff_held_codes = held_codes if held_codes is not None else self.db.list_all_held_codes()
+        workers = max(1, int(max_workers or getattr(self.config.market, "sync_max_workers", 4)))
+        err_lock = threading.Lock()
+        failed_targets: list[tuple[str, AssetType]] = []
+
+        def _run_one(norm_code: str, asset_type: AssetType) -> tuple[str, int]:
+            try:
+                cnt = self.sync_symbol(
+                    code=norm_code,
+                    asset_type=asset_type,
+                    force_full=force_full,
+                    preferred_source=preferred_source,
+                    is_held=(norm_code in eff_held_codes),
+                )
+                return norm_code, cnt
+            except Exception as exc:
+                logger.warning("Failed to sync %s: %s", norm_code, exc)
+                with err_lock:
+                    self.last_sync_errors[norm_code] = str(exc)
+                    failed_targets.append((norm_code, asset_type))
+                return norm_code, 0
+
+        if workers > 1 and len(targets) > 1:
+            with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as pool:
+                futures = [pool.submit(_run_one, c, t) for c, t in targets]
+                for fut in as_completed(futures):
+                    code_done, cnt_done = fut.result()
+                    results[code_done] = cnt_done
+            results = {c: results.get(c, 0) for c, _ in targets}
+        else:
+            for norm_code, asset_type in targets:
+                code_done, cnt_done = _run_one(norm_code, asset_type)
+                results[code_done] = cnt_done
+
+        retried_succeeded = 0
+        if retry_failed and failed_targets:
+            retry_list = list(dict.fromkeys(failed_targets))
+            failed_targets.clear()
+            delay = max(0.05, float(getattr(self.config.market, "request_delay_sec", 0.25)))
+            time.sleep(min(1.0, delay))
+            for norm_code, asset_type in retry_list:
+                self.last_sync_errors.pop(norm_code, None)
+                _, cnt_retry = _run_one(norm_code, asset_type)
+                results[norm_code] = cnt_retry
+                if norm_code not in self.last_sync_errors:
+                    retried_succeeded += 1
+
+        if self.db.get_latest_trading_date() is None:
+            self.sync_trading_calendar(online=False)
+
+        elapsed_sec = round(time.perf_counter() - started_t, 3)
+        self.last_sync_summary = {
+            "total": len(targets),
+            "succeeded": len(targets) - len(self.last_sync_errors),
+            "failed": len(self.last_sync_errors),
+            "retried_succeeded": retried_succeeded,
+            "elapsed_sec": elapsed_sec,
+            "errors": dict(self.last_sync_errors),
+        }
+        if len(targets) >= 20 or self.last_sync_errors:
+            logger.info(
+                "sync_all completed: %d/%d ok (retried=%d, failed=%d) in %.2fs",
+                self.last_sync_summary["succeeded"],
+                len(targets),
+                retried_succeeded,
+                len(self.last_sync_errors),
+                elapsed_sec,
+            )
+        return results
+
+    def sync_trading_calendar(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        online: bool = True,
+    ) -> int:
+        """Populate trading_calendar from online provider or fallback to local benchmark bars."""
+        eff_start = start_date or self.config.market.history_start_date
+        dates: list[str] = []
+        self.last_calendar_warning = ""
+        if online:
+            fn = getattr(self.provider, "fetch_trading_calendar", None)
+            if fn is not None:
+                try:
+                    dates = fn(start_date=eff_start, end_date=end_date)
+                    if dates:
+                        self.last_calendar_sync_source = "online"
+                    else:
+                        self.last_calendar_warning = "在线交易日历返回空列表，已降级为本地基准历史日期反推（可能缺少今日及未来交易日）"
+                except Exception as exc:
+                    logger.warning("Online trading calendar fetch failed: %s", exc)
+                    self.last_calendar_warning = (
+                        f"在线交易日历拉取失败({exc})，已降级为本地基准历史日期反推（可能缺少今日及未来交易日）"
+                    )
+                    dates = []
+        if not dates:
+            bench = normalize_code(self.config.market.benchmark_code, is_index=True)
+            bdf = self.db.get_bars_df(bench, start_date=eff_start, end_date=end_date)
+            if not bdf.empty:
+                dates = [str(d) for d in bdf["trade_date"].tolist()]
+                self.last_calendar_sync_source = "offline"
+            else:
+                self.last_calendar_sync_source = "none"
+        if not dates:
+            return 0
+        return self.db.upsert_trading_calendar(dates)
+
+    def ensure_trading_calendar(
+        self,
+        target_year: int | None = None,
+        reference_date: str | None = None,
+        force_online: bool = False,
+        online: bool = True,
+    ) -> tuple[bool, list[str]]:
+        """Ensure `trading_calendar` covers through year-end (online refresh with offline fallback)."""
+        ref_dt = (reference_date or date.today().isoformat())[:10]
+        try:
+            yr = int(target_year) if target_year is not None else int(ref_dt[:4])
+        except (TypeError, ValueError):
+            yr = date.today().year
+        year_end_floor = f"{yr}-12-20"
+        latest_cal = self.db.get_latest_trading_date()
+        if (
+            not force_online
+            and latest_cal is not None
+            and latest_cal >= year_end_floor
+            and latest_cal >= ref_dt
+        ):
+            return True, []
+
+        warnings: list[str] = []
+        cnt = self.sync_trading_calendar(
+            start_date=self.config.market.history_start_date,
+            end_date=None,
+            online=online,
+        )
+        if self.last_calendar_warning:
+            warnings.append(self.last_calendar_warning)
+        after_cal = self.db.get_latest_trading_date()
+        ok_online = self.last_calendar_sync_source == "online" and cnt > 0 and (after_cal or "") >= ref_dt
+        if not ok_online and not warnings and online:
+            warnings.append("交易日历未覆盖当年及未来交易日，当前使用本地缓存日历")
+        return ok_online, warnings
+
+    def backfill_corporate_actions(
+        self,
+        codes: list[str] | None = None,
+        fetch_provider: bool = False,
+    ) -> dict[str, int]:
+        """Backfill corporate_actions, instruments, sync_state, and trading_calendar from stored bars."""
+        target_codes = list(dict.fromkeys(c for c in (codes or self.db.list_bar_codes()) if c))
+        wl_map = {item.code: item for item in self.db.list_watchlist(enabled_only=False)}
+
+        total_ca = 0
+        total_inst = 0
+        total_state = 0
+
+        for code in target_codes:
+            wl = wl_map.get(code)
+            atype = wl.asset_type if wl else detect_asset_type(code)
+            df = self.db.get_bars_df(code)
+            if df.empty:
+                continue
+
+            min_dt = str(df.iloc[0]["trade_date"])
+            max_dt = str(df.iloc[-1]["trade_date"])
+            cnt = len(df)
+
+            if fetch_provider and atype != AssetType.INDEX:
+                self._maybe_sync_provider_ca(code, atype, min_dt, max_dt, fetch_provider_ca=True)
+
+            actions = infer_corporate_actions_from_bars(code, df)
+            total_ca += self.db.upsert_corporate_actions(actions, overwrite_manual=False)
+
+            meta = build_instrument_meta(
+                code=code,
+                name=wl.name if wl else code,
+                asset_type=atype,
+                limit_pct=wl.limit_pct if wl else None,
+                benchmark_code=wl.benchmark_code if wl else "",
+                list_date=min_dt,
+            )
+            self.db.upsert_instrument(meta, overwrite_manual_fields=False)
+            total_inst += 1
+
+            src = ""
+            if "source" in df.columns:
+                non_empty = [str(s) for s in df["source"].tolist() if s]
+                if non_empty:
+                    src = non_empty[-1]
+            existing_state = self.db.get_sync_state(code)
+            if not src and existing_state and existing_state.last_source:
+                src = existing_state.last_source
+            self.db.upsert_sync_state(
+                SyncState(
+                    code=code,
+                    asset_type=atype,
+                    last_source=src,
+                    earliest_trade_date=min_dt,
+                    last_trade_date=max_dt,
+                    bar_count=cnt,
+                    status="ok",
+                    last_error="",
+                )
+            )
+            total_state += 1
+
+        cal_cnt = self.sync_trading_calendar(online=fetch_provider)
+        self.db.set_meta("corporate_actions_backfilled", "1")
+        return {
+            "symbols": len(target_codes),
+            "corporate_actions": total_ca,
+            "instruments": total_inst,
+            "sync_states": total_state,
+            "calendar_days": cal_cnt,
+        }
+
+    def rebuild_multiplicative_bars(
+        self,
+        codes: list[str] | None = None,
+        *,
+        include_inferred_ca: bool = False,
+    ) -> dict[str, int]:
+        """Rebuild stock daily_bars using standard multiplicative adjustment from raw OHLC + CA (D0-2)."""
+        target_codes = list(dict.fromkeys(c for c in (codes or self.db.list_bar_codes()) if c))
+        wl_map = {item.code: item for item in self.db.list_watchlist(enabled_only=False)}
+        ca_batch = self.db.list_corporate_actions_batch(target_codes)
+
+        rebuilt_symbols = 0
+        rebuilt_rows = 0
+        skipped_non_stock = 0
+
+        for code in target_codes:
+            wl = wl_map.get(code)
+            atype = wl.asset_type if wl else detect_asset_type(code)
+            if atype != AssetType.STOCK:
+                skipped_non_stock += 1
+                continue
+            df = self.db.get_bars_df(code)
+            if df.empty:
+                continue
+
+            stored_ca = ca_batch.get(code, [])
+            if include_inferred_ca:
+                use_ca = stored_ca
+            else:
+                use_ca = [a for a in stored_ca if a.source in ("provider", "manual")]
+
+            rebuilt_df = compute_multiplicative_adj_bars(df, use_ca)
+            bars: list[DailyBar] = []
+            for _, r in rebuilt_df.iterrows():
+                bars.append(
+                    DailyBar(
+                        code=code,
+                        trade_date=str(r["trade_date"]),
+                        raw_open=float(r["raw_open"]),
+                        raw_high=float(r["raw_high"]),
+                        raw_low=float(r["raw_low"]),
+                        raw_close=float(r["raw_close"]),
+                        adj_open=float(r["adj_open"]),
+                        adj_high=float(r["adj_high"]),
+                        adj_low=float(r["adj_low"]),
+                        adj_close=float(r["adj_close"]),
+                        adj_factor=float(r["adj_factor"]),
+                        volume=float(r.get("volume") or 0.0),
+                        amount=float(r.get("amount") or 0.0),
+                        turnover_rate=(
+                            None
+                            if pd.isna(r.get("turnover_rate"))
+                            else float(r["turnover_rate"])
+                        ),
+                        is_suspended=bool(r.get("is_suspended", False)),
+                        source=str(r.get("source") or ""),
+                    )
+                )
+            if bars:
+                src = next((b.source for b in reversed(bars) if b.source), "")
+                rebuilt_rows += self.db.replace_bars(code, bars, source=src)
+                rebuilt_symbols += 1
+
+        self.db.set_meta("adj_method", "multiplicative_ca")
+        return {
+            "symbols_rebuilt": rebuilt_symbols,
+            "rows_rebuilt": rebuilt_rows,
+            "skipped_non_stock": skipped_non_stock,
+        }
+
+    def _get_volume_curve(self, asset_type: AssetType) -> list[tuple[int, float]]:
+        key = f"volume_curve_calibrated:{asset_type.value}"
+        raw = self.db.get_meta(key)
+        if raw:
+            try:
+                data = json.loads(raw)
+                pts = [(int(t), float(f)) for t, f in data]
+                if len(pts) >= 4:
+                    return pts
+            except Exception:
+                pass
+        return default_volume_curve(asset_type)
+
+    def calibrate_intraday_volume_curves(
+        self,
+        min_samples_per_bucket: int = 5,
+    ) -> dict[str, dict[str, object]]:
+        """Calibrate STOCK & ETF U-shaped volume curves from archived intraday_snapshots vs daily_bars."""
+        snaps = self.db.list_intraday_snapshots(limit=10000)
+        if not snaps:
+            return {}
+
+        codes = list({s.code for s in snaps})
+        dates = [s.trade_date for s in snaps]
+        bars_map = self.db.get_bars_batch_df(codes, start_date=min(dates), end_date=max(dates))
+        actual_vol: dict[tuple[str, str], float] = {}
+        for code, df in bars_map.items():
+            if df.empty:
+                continue
+            for _, row in df.iterrows():
+                vol = float(row.get("volume") or 0.0)
+                if vol > 0.0:
+                    actual_vol[(code, str(row["trade_date"]))] = vol
+
+        summary: dict[str, dict[str, object]] = {}
+        for atype in (AssetType.STOCK, AssetType.ETF):
+            base_curve = default_volume_curve(atype)
+            # Only interior anchors (strictly between 09:30 open=0.0 and 15:00 close=1.0) are calibrated
+            anchor_secs = [t for t, _ in base_curve[1:-1]]
+            buckets: dict[int, list[float]] = {sec: [] for sec in anchor_secs}
+            paired_samples: list[tuple[int, float]] = []
+
+            for s in snaps:
+                if detect_asset_type(s.code) != atype:
+                    continue
+                sec = _parse_time_to_seconds(s.quote_time)
+                if sec is None or sec <= _OPEN_SEC or sec >= _CLOSE_SEC:
+                    continue
+                full_v = actual_vol.get((s.code, s.trade_date), 0.0)
+                if full_v <= 0.0 or s.volume <= 0.0:
+                    continue
+                obs_frac = max(0.02, min(1.0, float(s.volume) / full_v))
+                paired_samples.append((sec, obs_frac))
+                nearest_sec = min(anchor_secs, key=lambda a: abs(a - sec))
+                if abs(nearest_sec - sec) <= 900:  # within 15 minutes of bucket anchor
+                    buckets[nearest_sec].append(obs_frac)
+
+            if not paired_samples:
+                continue
+
+            before_mae = statistics.fmean(
+                abs(_interpolate_curve_fraction(sec, base_curve) - frac)
+                for sec, frac in paired_samples
+            )
+
+            new_curve = list(base_curve)
+            updated_buckets = 0
+            for idx in range(1, len(new_curve) - 1):
+                t_sec, old_f = new_curve[idx]
+                # Keep 13:00 equal to 11:30 (lunch break flat)
+                if t_sec == 13 * 3600:
+                    new_curve[idx] = (t_sec, new_curve[idx - 1][1])
+                    continue
+                obs = buckets.get(t_sec, [])
+                if len(obs) >= min_samples_per_bucket:
+                    med = float(statistics.median(obs))
+                    blended = round(max(0.05, min(0.99, 0.3 * old_f + 0.7 * med)), 4)
+                    new_curve[idx] = (t_sec, blended)
+                    updated_buckets += 1
+
+            # Enforce monotonicity across trading day
+            for idx in range(1, len(new_curve) - 1):
+                prev_f = new_curve[idx - 1][1]
+                cur_t, cur_f = new_curve[idx]
+                if cur_t == 13 * 3600:
+                    new_curve[idx] = (cur_t, prev_f)
+                elif cur_f < prev_f:
+                    new_curve[idx] = (cur_t, prev_f)
+
+            after_mae = statistics.fmean(
+                abs(_interpolate_curve_fraction(sec, new_curve) - frac)
+                for sec, frac in paired_samples
+            )
+            if updated_buckets > 0 and after_mae <= before_mae + 1e-6:
+                self.db.set_meta(
+                    f"volume_curve_calibrated:{atype.value}",
+                    json.dumps(new_curve),
+                )
+            summary[atype.value] = {
+                "samples": len(paired_samples),
+                "updated_buckets": updated_buckets,
+                "before_mae": round(before_mae, 4),
+                "after_mae": round(after_mae, 4),
+                "curve": new_curve,
+            }
+        return summary
+
+    def record_intraday_snapshots(
+        self,
+        quotes: dict[str, RealtimeQuote],
+        scale_map: dict[str, float] | None = None,
+    ) -> int:
+        if not quotes:
+            return 0
+        scales = scale_map or {}
+        snaps: list[IntradaySnapshot] = []
+        for code, q in quotes.items():
+            if q.price <= 0:
+                continue
+            atype = detect_asset_type(q.code)
+            curve = self._get_volume_curve(atype)
+            default_scale = estimate_intraday_volume_scale(
+                q.quote_time,
+                asset_type=atype,
+                custom_curve=curve,
+            )[0]
+            scale = float(scales.get(code, default_scale))
+            snaps.append(
+                IntradaySnapshot(
+                    code=q.code,
+                    trade_date=q.trade_date,
+                    quote_time=q.quote_time,
+                    price=q.price,
+                    open=q.open,
+                    high=q.high,
+                    low=q.low,
+                    prev_close=q.prev_close,
+                    volume=q.volume,
+                    amount=q.amount,
+                    volume_scale=scale,
+                    iopv=q.iopv,
+                    premium_rate=q.premium_rate,
+                    source=q.source,
+                )
+            )
+        return self.db.upsert_intraday_snapshots(snaps)
+
+    def get_bars(
+        self,
+        code: str,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> pd.DataFrame:
+        norm_code = normalize_code(code)
+        return self.db.get_bars_df(norm_code, start_date=start_date, end_date=end_date)
+
+    def fetch_realtime_quotes(self, items: list[WatchlistItem]) -> dict[str, RealtimeQuote]:
+        return self.provider.fetch_realtime_quotes(items)
+
+    def stitch_realtime_bar(
+        self,
+        cached_df: pd.DataFrame,
+        quote: RealtimeQuote,
+    ) -> tuple[pd.DataFrame, float, bool]:
+        """Stitch a live quote onto historical daily bars cleanly.
+
+        - Keys strictly on `quote.trade_date`.
+        - If `quote.trade_date` already exists and `quote.quote_time >= "15:00:00"`,
+          keeps the finalized bar untouched and returns `(df, 1.0, False)`.
+        - If `quote.trade_date` already exists intraday (`< "15:00:00"`), replaces that row cleanly.
+        - Applies U-shaped volume scaling and ex-dividend `adj_factor` continuity stitching.
+        """
+        df = cached_df.copy() if cached_df is not None else pd.DataFrame(columns=_BAR_COLUMNS)
+        atype = detect_asset_type(quote.code)
+        curve = self._get_volume_curve(atype)
+        scale_factor, is_intraday_preview = estimate_intraday_volume_scale(
+            quote.quote_time,
+            asset_type=atype,
+            custom_curve=curve,
+        )
+
+        if not df.empty:
+            df = df.sort_values("trade_date", ascending=True).reset_index(drop=True)
+            existing_mask = df["trade_date"].astype(str) == quote.trade_date
+            if existing_mask.any():
+                if quote.quote_time >= "15:00:00":
+                    return df, 1.0, False
+                prior_df = df.loc[df["trade_date"].astype(str) < quote.trade_date]
+                base_df = df.loc[~existing_mask].copy()
+            else:
+                max_cached_date = str(df.iloc[-1]["trade_date"])
+                if quote.trade_date < max_cached_date:
+                    # Stale quote older than cached history: never corrupt newer bars.
+                    return df, 1.0, False
+                prior_df = df
+                base_df = df.copy()
+        else:
+            prior_df = df
+            base_df = pd.DataFrame(columns=_BAR_COLUMNS)
+
+        # Compute continuous adj_factor from the last finalized bar strictly prior to quote.trade_date
+        adj_factor = 1.0
+        if not prior_df.empty:
+            last_row = prior_df.iloc[-1]
+            last_raw_close = float(last_row["raw_close"])
+            last_adj_close = float(last_row["adj_close"])
+            last_adj_factor = float(last_row["adj_factor"])
+            if not (math.isfinite(last_adj_factor) and last_adj_factor > 0):
+                last_adj_factor = (
+                    last_adj_close / last_raw_close
+                    if last_raw_close > 0 and last_adj_close > 0
+                    else 1.0
+                )
+
+            if (
+                last_raw_close > 0
+                and quote.prev_close > 0
+                and abs(quote.prev_close - last_raw_close) / last_raw_close > self.EX_DIV_GAP_THRESHOLD
+            ):
+                candidate = last_adj_close / quote.prev_close
+                adj_factor = candidate if math.isfinite(candidate) and candidate > 0 else last_adj_factor
+            else:
+                adj_factor = last_adj_factor
+        elif not df.empty:
+            existing_af = float(df.iloc[-1]["adj_factor"])
+            if math.isfinite(existing_af) and existing_af > 0:
+                adj_factor = existing_af
+
+        raw_close = quote.price if quote.price > 0 else quote.prev_close
+        raw_open = quote.open if quote.open > 0 else raw_close
+        raw_high = max(quote.high, raw_open, raw_close) if quote.high > 0 else max(raw_open, raw_close)
+        raw_low = min(quote.low, raw_open, raw_close) if quote.low > 0 else min(raw_open, raw_close)
+
+        new_row = {
+            "code": quote.code,
+            "trade_date": quote.trade_date,
+            "raw_open": float(raw_open),
+            "raw_high": float(raw_high),
+            "raw_low": float(raw_low),
+            "raw_close": float(raw_close),
+            "adj_open": float(raw_open * adj_factor),
+            "adj_high": float(raw_high * adj_factor),
+            "adj_low": float(raw_low * adj_factor),
+            "adj_close": float(raw_close * adj_factor),
+            "adj_factor": float(adj_factor),
+            "volume": float(quote.volume * scale_factor),
+            "amount": float(quote.amount * scale_factor),
+            "turnover_rate": None,
+            "is_suspended": bool(quote.is_suspended),
+        }
+
+        new_row_df = pd.DataFrame([new_row])
+        if base_df.empty:
+            stitched = new_row_df
+        else:
+            for col in _BAR_COLUMNS:
+                if col not in base_df.columns:
+                    base_df[col] = None
+            stitched = pd.concat([base_df[_BAR_COLUMNS], new_row_df[_BAR_COLUMNS]], ignore_index=True)
+
+        stitched = stitched.sort_values("trade_date", ascending=True).reset_index(drop=True)
+        stitched["is_suspended"] = stitched["is_suspended"].astype(bool)
+        return stitched, scale_factor, is_intraday_preview
