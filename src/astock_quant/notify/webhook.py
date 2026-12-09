@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any
 
 import httpx
 
 from astock_quant.config import NotifyConfig
+
+logger = logging.getLogger(__name__)
+
+_WECOM_MAX_BYTES = 4096
+_FEISHU_MAX_CHARS = 16000
+_TRUNCATE_SUFFIX = "\n\n...(内容过长已截断，完整内容请查看看板或 CLI)"
 from astock_quant.models import (
     DecisionReport,
     MarketRegime,
@@ -481,6 +489,25 @@ def format_dual_decision_markdown(
     return "\n".join(lines).strip() + "\n"
 
 
+def truncate_utf8_bytes(text: str, max_bytes: int, suffix: str = _TRUNCATE_SUFFIX) -> str:
+    """Truncate text safely so its UTF-8 byte length does not exceed max_bytes."""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix_bytes = suffix.encode("utf-8")
+    budget = max(0, max_bytes - len(suffix_bytes))
+    clipped = raw[:budget].decode("utf-8", errors="ignore").rstrip()
+    return clipped + suffix
+
+
+def truncate_chars(text: str, max_chars: int, suffix: str = _TRUNCATE_SUFFIX) -> str:
+    """Truncate text safely so its character length does not exceed max_chars."""
+    if len(text) <= max_chars:
+        return text
+    budget = max(0, max_chars - len(suffix))
+    return text[:budget].rstrip() + suffix
+
+
 def build_webhook_payload(
     provider: str,
     title: str,
@@ -490,6 +517,14 @@ def build_webhook_payload(
     """Build webhook JSON payload for feishu, wecom, or generic receivers."""
     kind = (provider or "generic").strip().lower()
     if kind == "feishu":
+        body_text = markdown_body
+        if len(body_text) > _FEISHU_MAX_CHARS:
+            logger.warning(
+                "Feishu webhook body truncated from %d to %d chars",
+                len(body_text),
+                _FEISHU_MAX_CHARS,
+            )
+            body_text = truncate_chars(body_text, _FEISHU_MAX_CHARS)
         return {
             "msg_type": "interactive",
             "card": {
@@ -499,15 +534,23 @@ def build_webhook_payload(
                     "template": template_color or "blue",
                 },
                 "elements": [
-                    {"tag": "markdown", "content": markdown_body},
+                    {"tag": "markdown", "content": body_text},
                 ],
             },
         }
     if kind == "wecom":
+        full_content = f"## {title}\n{markdown_body}"
+        if len(full_content.encode("utf-8")) > _WECOM_MAX_BYTES:
+            logger.warning(
+                "WeCom webhook content truncated from %d to %d UTF-8 bytes",
+                len(full_content.encode("utf-8")),
+                _WECOM_MAX_BYTES,
+            )
+            full_content = truncate_utf8_bytes(full_content, _WECOM_MAX_BYTES)
         return {
             "msg_type": "markdown",
             "markdown": {
-                "content": f"## {title}\n{markdown_body}",
+                "content": full_content,
             },
         }
     return {
@@ -523,25 +566,72 @@ def send_webhook(
     markdown_body: str,
     timeout: float = 10.0,
     template_color: str = "blue",
+    max_retries: int = 3,
+    backoff_base: float = 0.5,
 ) -> tuple[bool, str]:
-    """Send a markdown briefing via configured webhook (feishu / wecom / generic)."""
+    """Send a markdown briefing via configured webhook with exponential backoff retry."""
     if not config.enabled:
         return False, "通知未启用 (notify.enabled=false)"
     url = (config.webhook_url or "").strip()
     if not url:
         return False, "未配置 webhook_url"
 
+    kind = (config.provider or "generic").strip().lower()
     payload = build_webhook_payload(
-        config.provider,
+        kind,
         title,
         markdown_body,
         template_color=template_color,
     )
-    try:
-        resp = httpx.post(url, json=payload, timeout=timeout)
-        resp.raise_for_status()
-    except httpx.HTTPError as exc:
-        return False, f"Webhook 请求失败: {exc}"
+    attempts = max(1, int(max_retries))
+    last_err = ""
+    resp: httpx.Response | None = None
+
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = httpx.post(url, json=payload, timeout=timeout)
+            if resp.status_code >= 500 or resp.status_code == 429:
+                last_err = f"HTTP {resp.status_code}"
+                logger.warning(
+                    "Webhook transient failure (%s, provider=%s, attempt=%d/%d)",
+                    last_err,
+                    kind,
+                    attempt,
+                    attempts,
+                )
+                if attempt < attempts:
+                    time.sleep(backoff_base * (2 ** (attempt - 1)))
+                    continue
+                return False, f"Webhook 请求失败 ({last_err}，已重试 {attempts} 次)"
+            resp.raise_for_status()
+            break
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response is not None else 0
+            last_err = f"HTTP {status_code}: {exc}"
+            logger.error(
+                "Webhook non-retryable HTTP error (provider=%s, status=%s): %s",
+                kind,
+                status_code,
+                exc,
+            )
+            return False, f"Webhook 请求失败: {exc}"
+        except httpx.HTTPError as exc:
+            last_err = str(exc)
+            logger.warning(
+                "Webhook network error (provider=%s, attempt=%d/%d): %s",
+                kind,
+                attempt,
+                attempts,
+                exc,
+            )
+            if attempt < attempts:
+                time.sleep(backoff_base * (2 ** (attempt - 1)))
+                continue
+            logger.error("Webhook failed after %d attempts (provider=%s): %s", attempts, kind, exc)
+            return False, f"Webhook 请求失败 (已重试 {attempts} 次): {exc}"
+
+    if resp is None:
+        return False, f"Webhook 请求失败: {last_err}"
 
     try:
         body = resp.json()
@@ -549,16 +639,18 @@ def send_webhook(
         body = None
 
     if isinstance(body, dict):
-        kind = (config.provider or "generic").strip().lower()
         if kind == "feishu":
             code = body.get("code", body.get("StatusCode", 0))
             if code not in (0, "0", None):
                 msg = body.get("msg") or body.get("StatusMessage") or str(body)
+                logger.error("Feishu webhook business error (code=%s): %s", code, msg)
                 return False, f"飞书 Webhook 返回错误 (code={code}): {msg}"
         elif kind == "wecom":
             errcode = body.get("errcode", 0)
             if errcode not in (0, "0", None):
                 errmsg = body.get("errmsg") or str(body)
+                logger.error("WeCom webhook business error (errcode=%s): %s", errcode, errmsg)
                 return False, f"企微 Webhook 返回错误 (errcode={errcode}): {errmsg}"
 
+    logger.info("Webhook sent successfully (provider=%s, status=%d, title=%s)", kind, resp.status_code, title)
     return True, f"推送成功 (HTTP {resp.status_code})"
