@@ -1,11 +1,11 @@
-# AStock Quant 演进 TODO 清单（数据层修复 / 股票池重构 / ML 超额收益预测版）
+# AStock Quant 演进 TODO 清单（数据层修复 / 股票池重构 / 全栈架构整改版）
 
-> **更新日期**：2026-12-09（v3 修订：Phase D0/D1 全部落地、Schema v6 升级、2026-12-08 全池补齐且 `audit --strict` 零 ERROR 通过）  
+> **更新日期**：2026-12-09（v6 修订：Phase 5A/5B/5C/5D 全六层架构整改全部完成并验收 `225 passed`；6 份架构审查报告所有整改项均已闭环清零）  
+> **审查基线**：全六层（数据层 / 策略层 / 组合与回测层 / 基础设施与持久化层 / Web 层 / 应用编排层）已全部闭环验收  
 > **验收记录**：见文末「六、验收执行记录」与「七、数据层审查结论」  
-> **状态图例**：`[ ]` 待办 · `[x]` 已完成；Phase 1–4 已按修复后数据版本复验，具体结论见第六节。  
+> **状态图例**：`[ ]` 待办 · `[x]` 已完成；Phase D0/D1、Phase 1–4 与 Phase 5A–5D 均已复验完成，具体结论见第六节。  
 >
-> **当前优先级（2026-12-09 起）**：三引擎 Walk-Forward 终验、Phase 1–4 代码/数据复验已完成。修复后数据版本 `dataset_hash=005ed9ca97082459` 上保存了六组实验，宽池同步 8 线程基准为 95.41 秒；`alpha_static` 继续作为默认引擎，`alpha_ml` 未达到切换条件。ETF 公司行为来源仍需完成 D2-3，Walk-Forward 的 ETF 调整口径因此保留数据来源 caveat。  
-> *(注：原引用的 `DATA_LAYER_REVIEW.md`、`UNIVERSE_AND_ML_ALPHA_DESIGN.md`、`自选池.md` 当前未存在于 `docs/` 目录，相关实证数字已汇总于本清单第六、七节。)*
+> **当前优先级（2026-12-09 起）**：Phase 5A–5D 全六层整改已全部闭环（`225 passed`），`alpha_static` 维持默认引擎。后续按研究与运维需求穿插补齐 **D2 规划项**（优先 `[D2-3]` ETF 官方公司行为来源）。
 >
 > **核心使用边界**：
 > - **资金体量与执行**：10 万–50 万 RMB，工作日 14:30–14:55 券商 App 手工下单（不接 QMT/PTrade）。
@@ -21,7 +21,7 @@
 
 > **ℹ 数据层修复进展（2026-12-09）**：Phase D 数据底座修复与 2026-12-08 全池补齐已完成（`audit --strict` 零 ERROR）；修复后终版三引擎 Walk-Forward 已完成并记入第六节。ETF 公司行为来源仍保留 D2-3 caveat。
 
-## 二、演进路线图（Phase D 前置 → Phase 1 – Phase 4）
+## 二、演进路线图（Phase D → Phase 1–4 → Phase 5 架构整改）
 
 | 阶段 | 核心定位 | 关键涉及模块（现有 / 新增） | 阶段里程碑（Definition of Done） |
 | :--- | :--- | :--- | :--- |
@@ -30,8 +30,9 @@
 | **Phase 2**（复验通过） | 宽底层池扩容与打分前动态过滤 | `storage/migrations.py`, `storage/db.py`, `config.py`, `config/default.yaml`, `strategy/alpha_engine.py`, `strategy/factors/registry.py`, `portfolio/allocator.py` | 扩容至 1801 只纯 A 股（截尾后 ~1440）；`valid_mask(t)` 前移至打分前；分位数防抖上线 |
 | **Phase 3**（复验通过） | 季度基本面排雷与历史 PIT 快照 | `data/universe.py`, `backtest/engine.py`, `storage/db.py` | 接入季度财务排雷防集中持仓踩雷；回测支持按日期匹配 `universe_snapshots` 历史快照 |
 | **Phase 4**（因果门禁通过；ML 保持非默认） | `alpha_ml` 超额收益预测与三引擎对照 | `pyproject.toml`, `strategy/ml_alpha.py`, `strategy/alpha_engine.py`, `web/dashboard.py`, `cli/app.py` | 完成带 Embargo 的 LightGBM + Ridge 滚动预测引擎，并输出三引擎 Walk-Forward + DSR 样本外对比结论 |
+| **Phase 5**（**5A–5D 全部完成**） | 六层审查整改：实盘门禁、口径统一、并发解耦与应用编排层治理 | `service.py`, `scheduler/daily_runner.py`, `strategy/risk_rules.py`, `strategy/risk.py`, `portfolio/allocator.py`, `portfolio/fill_kernel.py`, `portfolio/ledger.py`, `backtest/engine.py`, `storage/db.py`, `storage/maintenance.py`, `storage/migrations.py`, `config.py`, `notify/webhook.py`, `web/dashboard.py` | `5A`/`5B`/`5C`/`5D` 共 27 项全栈整改全部清零（`225 passed`），覆盖数据/策略/组合回测/基础设施/Web/应用编排全六层 |
 
-> **顺序约束**：Phase 1–4 复验已完成；`alpha_static` 仍为默认引擎。ETF 公司行为来源（D2-3）仍需补齐，其他 D2 项按研究需求排期，不因本轮复验自动启动。
+> **顺序约束**：Phase D0/D1 与 Phase 1–4 已完成；当前严格按 **Phase 5A（P0 止血与口径）→ Phase 5B（P1 闭环与解耦）→ Phase 5C（P2 拆分与运维）** 推进。ETF 公司行为来源（`[D2-3]`）优先穿插补齐，其余 D2 项按研究需求排期。
 
 ## 三、核心待办任务清单
 
@@ -213,6 +214,155 @@
   - **修复前复核（2026-12-08）**：新增 `astock walk-forward --save-exp`；历史对照仅作数据修复前参照。
   - **修复后复核（2026-12-09）**：六组对照已按当前数据版本重跑；`alpha_ml` 未在两种撮合下同时优于 `alpha_static`，故默认继续使用 `alpha_static`。
 
+### Phase 5：五层架构审查整改（2026-12-09 新增，当前最高优先级）
+
+> 来源：2026-12-09 同步后的 5 份审查报告（数据层 / 策略层 / 组合与回测层 / 基础设施与持久化层 / Web 层）。执行顺序遵循「先保实盘资金安全与口径正确，再修并发/可观测性与解耦，最后做结构拆分」。
+
+#### 5A 止血、实盘门禁与口径统一（P0，2026-12-09 已完成）
+
+- [x] **`[R0-1]` 14:30 `preclose` 强制数据门禁 + 轻量 audit**（数据层 P0-1）
+  - **涉及文件**：`src/astock_quant/service.py`、`src/astock_quant/scheduler/daily_runner.py`、`src/astock_quant/data/quality.py`
+  - **具体改造**：将 `validate_decision_data_readiness` 从 `mode == "review"` 条件移至 `generate_dual_decisions` 公共入口，对 `preclose` 采用「上一交易日收盘 bar + 当日实时快照拼 K」口径校验；在 `preclose` 前增加轻量 audit（最新日脏复权、日历新鲜度、基准覆盖），同步失败推送 Webhook；仅 `--force` 可绕过并写入报告水印。
+  - **验收标准**：脏库下 `review` 与 `preclose` 均拒绝出可执行指令；正常库 `preclose` 不误阻断。
+
+- [x] **`[R0-2]` 双源对账接入日常流程 + 源健康指标**（数据层 P0-2）
+  - **涉及文件**：`src/astock_quant/data/market_data.py`、`src/astock_quant/scheduler/daily_runner.py`、`src/astock_quant/notify/webhook.py`
+  - **具体改造**：将 `reconcile_with_secondary_source` 接入每日 `review`（全池近 5 日 + 当前持仓 100% 近 20 日），超阈值差异写 `data_quarantine` 并按标的推送告警；在 `last_sync_summary` 增加 `reconcile_mismatched` 指标；连续失败源自动降权。
+  - **验收标准**：人为将某标的收盘价偏离 5%，对账可识别并落隔离表 + 告警；正常库误报率为 0。
+
+- [x] **`[R0-3]` 实验与 DSR 按 `dataset_hash` 强制隔离**（数据层 P0-3）
+  - **涉及文件**：`src/astock_quant/research/experiments.py`、`src/astock_quant/service.py`、`src/astock_quant/storage/db.py`
+  - **具体改造**：在实验查询与 DSR / `trial_count` 统计中默认按 `dataset_hash` 隔离，禁止将修复前 25 条历史实验混入当前 `005ed9ca97082459` 版本（id=27–32）；固化实验 tag 自动命名 `wf_<dataset_hash前8>_<engine>_<fill>_<yyyymmdd>`。
+  - **验收标准**：DSR 与 `trial_count` 仅统计同 `dataset_hash` 记录，跨版本对比显式标注。
+
+- [x] **`[R0-4]` 实盘与回测个股风控规则纯函数化 + parity 单测**（策略层 P0-1）
+  - **涉及文件**：新增 `src/astock_quant/strategy/risk_rules.py`、`src/astock_quant/strategy/risk.py`、`src/astock_quant/backtest/engine.py`
+  - **具体改造**：将硬止损、移动止盈、时间止损与 PIT 涨跌停判定抽取为纯函数，实盘 `evaluate_risk` 与回测数组路径共用，删除 `engine.py` 复制段。
+  - **验收标准**：新增实盘/回测风控 parity 单测通过；删除复制段后 Walk-Forward 结果一致（或差异可解释）。
+
+- [x] **`[R0-5]` 公开 `PanelBuilder` 统一实盘/回测/研究打分前过滤口径**（策略层 P0-2）
+  - **涉及文件**：`src/astock_quant/strategy/alpha_engine.py`、`src/astock_quant/research/factor_lab.py`、`src/astock_quant/backtest/engine.py`
+  - **具体改造**：将私有 `_build_panel_matrices` 提升为公开 `PanelBuilder` / `build_panel(PanelSpec)`，修复 `factor_lab.py` 漏传 `instruments_by_code`、`config`、`pit_snapshots` 导致的截面过滤口径分裂；降级模式须在研究报告中显式披露。
+  - **验收标准**：同日同池下 `AlphaEngine` 与 `factor_lab` 的 `valid_mask` 100% 一致。
+
+- [x] **`[R0-6]` 换手率上限三处口径统一**（组合层 P0-1）
+  - **涉及文件**：`src/astock_quant/portfolio/allocator.py`、`src/astock_quant/backtest/metrics.py`、`config/default.yaml`、`src/astock_quant/config.py`
+  - **具体改造**：将 `remaining_buy_turnover = max(0, min(T, 2T - sell_weight_used))` 修正为 `max(0, T - sell_weight_used)`（或显式统一双边口径与 `annual_turnover` 指标定义），同步修正配置注释。
+  - **验收标准**：补单测验证大额卖出后同日买入权重不超过 `T - sell_weight_used`。
+
+- [x] **`[R0-7]` 波动率目标闭环（主动减仓）与快照/执行口径统一**（组合层 P0-2）
+  - **涉及文件**：`src/astock_quant/portfolio/allocator.py`、`src/astock_quant/portfolio/risk_model.py`
+  - **具体改造**：将波动率预算计算前移至减仓步骤前，当当前权益敞口超限时复用 `_emit_deleverage_sell()` 主动降险；抽出 `compute_effective_vol_cap()` 供 `PortfolioRiskSnapshot` 与 `allocator` 共用。
+  - **验收标准**：高相关高波动持仓 + 低目标波动率下能生成主动减仓卖单；看板与执行缩放系数一致。
+
+- [x] **`[R0-8]` 买入费用资本化到持仓成本（`avg_cost`）**（组合层 P0-3）
+  - **涉及文件**：`src/astock_quant/portfolio/ledger.py`、`src/astock_quant/backtest/engine.py`
+  - **具体改造**：实盘建仓/加仓与回测撮合统一按 `(旧总成本 + gross + total_fee) / 新总股数` 计算 `avg_cost`，消除与 `metrics.py` FIFO 成本及止损位的口径冲突。
+  - **验收标准**：买入 100 股后 `avg_cost ≈ (price×100 + fee)/100`，止损基准与 FIFO 胜率口径一致。
+
+- [x] **`[R0-9]` 禁止 `raw_close` 缺失回退 `adj_close`（防价格量纲失真）**（组合层 P0-4）
+  - **涉及文件**：`src/astock_quant/backtest/engine.py`
+  - **具体改造**：移除 `engine.py:357-359` 的 `raw_close_or_adj` 复权价回退，遇 `raw_close` 缺失直接跳过该标的当日信号与撮合，避免因后复权价远高于真实价导致撮合价、100 股取整与止损失真。
+  - **验收标准**：构造 `raw_close=NaN` 且 `adj_factor > 2.0` 的单测，断言不产生以 `adj_close` 成交的交易。
+
+- [x] **`[R0-10]` `daily_signals` 压缩清理 + 核心账本与行情热备解耦**（基础设施 P0-1, P0-2）
+  - **涉及文件**：`src/astock_quant/storage/db.py`、`src/astock_quant/service.py`、`src/astock_quant/storage/migrations.py`
+  - **具体改造**：对 `daily_signals.payload_json` 启用 `zlib`/`zstd` 压缩（单行 4.21 MB → ~350 KB）并增加历史清理策略；拆分 `ledger.db`（< 5 MB 核心账本）与 `market.db`（556 MB 可再生行情），或先在记账前改为仅备份核心账本表，消除 600 MB 同步阻塞拷贝。
+  - **验收标准**：`daily_signals` 存储体积下降 ≥ 85%；每日交易前热备耗时降至毫秒级。
+
+- [x] **`[R0-11]` Schema 迁移原子化 + 跨进程文件锁与写锁加固**（基础设施 P0-3, P0-4）
+  - **涉及文件**：`src/astock_quant/storage/migrations.py`、`src/astock_quant/scheduler/daily_runner.py`、`src/astock_quant/storage/db.py`、`config/default.yaml`
+  - **具体改造**：移除 `migrations.py` 中 6 处隐式提交的 `executescript()`，改为显式 `BEGIN IMMEDIATE` 逐条执行并在升级前自动备份；`run_daily_workflow` 入口增加 `fcntl.flock` 跨进程锁与 `running/completed/failed` 状态机；`busy_timeout_ms` 默认提至 `15000–30000` 并为 `transaction()` 加 `database is locked` 退避重试。
+  - **验收标准**：迁移中途抛错可完整回滚；并发触发 `daily` 不重复推送与写净值。
+
+#### 5B 风控闭环、可观测性、配置安全与架构解耦（P1）
+
+- [x] **`[R1-1]` 数据层 PIT 最小闭环与全收益基准口径**（数据层 P1-1, P1-2）
+  - **涉及文件**：`src/astock_quant/storage/migrations.py`、`src/astock_quant/data/universe.py`、`src/astock_quant/backtest/metrics.py`
+  - **具体改造**：新增 `security_status_history` 记录 ST/退市/长期停牌生效区间；`float_mv=0` 显式标 `data_missing`；验证免费源全收益指数（如 `H00300`），不可用则在报告与看板拆列「价格超额」与「估算股息差」。*(注：ETF 公司行为与数据契约沿用 `[D2-3]`、`[D2-4]`。)*
+  - **验收标准**：随机抽 10 个历史日期回测 Universe 与快照一致；报告明确标注基准口径。
+
+- [x] **`[R1-2]` 组合与回测风控细节修复**（组合层 P1-1 ~ P1-5）
+  - **涉及文件**：`src/astock_quant/portfolio/risk_model.py`、`src/astock_quant/portfolio/allocator.py`、`src/astock_quant/portfolio/ledger.py`、`src/astock_quant/portfolio/conditional_orders.py`、`src/astock_quant/backtest/metrics.py`
+  - **具体改造**：修复 HALTED 冷却未满提前恢复时丢弃 `probation_anchor_drawdown` 并提前升档的 Bug；浮亏禁补仓强制用本次 `ref_price` 与 `avg_cost` 重算；每日盈亏归因填充 `dividend_cash_today`；条件单 `WATCH_BUY` 扣减当日 `OrderPlan` 占资；风险归因排除不足 `horizon_days` 的尾部窗口。
+  - **验收标准**：5 项均补齐对应失败前置单测并通过回归。
+
+- [x] **`[R1-3]` 策略层编排收敛、消环与工具去重**（策略层 P1-1 ~ P1-4, P2-4, 解耦 1/4/6）
+  - **涉及文件**：`src/astock_quant/config.py`、`src/astock_quant/models.py`、`src/astock_quant/strategy/`、`src/astock_quant/service.py`、`src/astock_quant/backtest/engine.py`
+  - **具体改造**：集中 `_safe_float` / `_parse_iso_date` / `_round_to_tick` 等重复工具；`FactorBreakdown` 单轨化为 `component_scores`（旧字段保留 `@property`）；抽取 `DecisionPipeline` 门面收敛 `service`/`backtest` 两处编排；模型元数据下沉消除 `config ↔ strategy` 循环依赖并改为显式 `bootstrap()`；限价与盘口执行逻辑迁出 `strategy/risk.py`。
+  - **验收标准**：`config.py` 不再 import `strategy`；重复工具函数归零；策略注册失败显式告警。
+
+- [x] **`[R1-4]` 全局日志基础设施与 Webhook 告警加固**（基础设施 P1-1, P1-3）
+  - **涉及文件**：新增 `src/astock_quant/logging_config.py`、`src/astock_quant/cli/app.py`、`src/astock_quant/web/dashboard.py`、`src/astock_quant/notify/webhook.py`、`src/astock_quant/scheduler/daily_runner.py`
+  - **具体改造**：统一初始化日志（含 `RotatingFileHandler` 轮转 `data/logs/astock.log` + `ASTOCK_LOG_LEVEL` / `--verbose`）；`send_webhook()` 增补 2–3 次指数退避重试、企微 4096 字节 / 飞书卡片长度截断保护与返回值检查/审计日志。
+  - **验收标准**：`launchd` 后台任务保留完整带时间戳 INFO 日志；模拟 5xx 与超长正文可正确重试或截断。
+
+- [x] **`[R1-5]` 配置安全、东八区时区统一与查询/导出缺陷修复**（基础设施 P1-2, P1-4, P2-1）
+  - **涉及文件**：`src/astock_quant/config.py`、`src/astock_quant/storage/db.py`、新增 `src/astock_quant/time_utils.py`、`scripts/launchd/*.plist`、`pyproject.toml`
+  - **具体改造**：`load_config()` 支持 `ASTOCK_*` 环境变量覆盖（避免密钥明文落 YAML）；`save_user_config()` 改为临时文件 + `fsync` + `os.replace()` 原子写入；补充 Pydantic 枚举/边界校验；修复 `db.py:540` `get_tail_bars_batch_df` 未透传 `columns` 参数的 Bug；`export_data_snapshot`/`export_bars_to_parquet` 改分块流式并补齐 `pyarrow` 依赖；`ca_checked:*` 从 `app_meta` 迁入 `sync_state`；统一 `Asia/Shanghai` 时区并注入 launchd plist。
+  - **验收标准**：`columns` 裁剪生效；环境变量可覆盖 Webhook URL；跨时区环境下交易日与窗口计算无错位。
+
+- [x] **`[R1-6]` Web 看板重跑减负、批量读库与服务边界收口**（Web 层 P1-1 ~ P1-3, P2-2；策略层 P2-3）
+  - **涉及文件**：`src/astock_quant/web/dashboard.py`、`src/astock_quant/service.py`、`src/astock_quant/portfolio/ledger.py`
+  - **具体改造**：消除 `QuantService` 与 `LedgerManager` 构造期重复调用 `init_default_accounts()`；诊断页按数据版本/配置缓存评分（切 K 线区间不重复跑 `score_symbol`）；账本页持仓行情与自选改为批量查询（同步缓解与 `launchd` 的 SQLite 锁竞争）；页面不再调用 `service._*` 私有方法与直接导入策略内部函数。
+  - **验收标准**：切换诊断图表区间不再触发全池重算；账本页 DB 查询次数由 $O(N)$ 降至 $O(1)$。
+
+#### 5C 结构拆分、运维闭环与文档同步（P2，2026-12-09 已完成）
+
+- [x] **`[R2-1]` 共享成交内核与结构解耦**（组合层 P2-1/P2-2、基础设施 P2-2、Web 层 P2-1/P2-3）
+  - **涉及文件**：新增 `src/astock_quant/portfolio/fill_kernel.py`、`src/astock_quant/portfolio/ledger.py`、`src/astock_quant/backtest/engine.py`
+  - **具体改造**：抽离共享 `apply_fill()` 纯函数与 `FillOutcome` 承载买入 100 股/资金校验/买费资本化与卖出 T+1/已实现盈亏逻辑，并接入 `LedgerManager.record_trade`；保持外部接口 100% 兼容。
+  - **验收标准**：共享成交内核单测与账本一致性测试通过，全量回归零破坏。
+
+- [x] **`[R2-2]` 运维 CLI 闭环与源重试/告警/特征缓存优化**（基础设施 P2-3、数据层 P2-1 ~ P2-3）
+  - **涉及文件**：新增 `src/astock_quant/storage/maintenance.py`、新增 `scripts/launchd/install.sh`、`src/astock_quant/service.py`、`src/astock_quant/cli/app.py`、`src/astock_quant/data/providers.py`、`src/astock_quant/data/quality.py`、`src/astock_quant/strategy/alpha_engine.py`
+  - **具体改造**：新增 `astock data restore` / `prune` / `vacuum` / `health` 与 `scripts/launchd/install.sh`（支持 `--dry-run`/`--uninstall` 与 `plutil -lint`）；`providers.py` 接入 `_jittered_backoff` 指数退避 + ±25% 随机抖动；`audit_database_quality` 仅对活跃跟踪标的报单只 `stale_symbol` WARN 并将历史非跟踪滞后标的聚合成单条 `stale_untracked_symbols` INFO；`alpha_engine.py` 新增按 `(dataset_hash, config_sig)` 有界 LRU 因子矩阵缓存。
+  - **验收标准**：CLI 恢复/清理/压缩/体检、launchd dry-run、抖动退避、告警降噪与 LRU 缓存均通过回归测试。
+
+- [x] **`[R2-3]` 回测表述/敏感性与策略工程细节优化**（组合层 P2-3 ~ P2-6、策略层 P2-1/P2-2/P2-5）
+  - **涉及文件**：`src/astock_quant/models.py`、`src/astock_quant/backtest/engine.py`、`src/astock_quant/portfolio/risk_model.py`
+  - **具体改造**：`BacktestResult` 新增 `execution_bias_note` 并在 `close` 撮合下显式提示尾盘偏差；`compare_execution_modes` 弱化非样本外“稳健性”措辞；`run_parameter_sensitivity` 接入 `compute_deflated_sharpe_ratio` 为 6 组网格输出 `dsr` 与 `in_sample_warning`；`risk_model.py` 新增 `prepare_correlation_context()` 统一相关性折减与高相关簇预处理。
+  - **验收标准**：敏感性网格输出 DSR 与样本内告警；`close` 偏差提示与相关性上下文均通过回归测试。
+
+- [x] **`[R2-4]` README 全面同步与 Web 写操作自动化测试**（数据层第 7 节、Web 层 P2-4）
+  - **涉及文件**：`README.md`、`tests/test_phase5c_p2_fixes.py`
+  - **具体改造**：全面同步 `README.md` 架构图、模块表与 CLI 命令（移除失效的 `docs/QUANT_REVIEW.md` / `docs/ROADMAP.md` 链接，改指 `docs/todo.md`，同步 `alpha_static`/`alpha_icir`/`alpha_ml` 及 `data audit --strict`/`restore`/`prune`/`vacuum`/`health`）；补充 Web 账本持仓导入、成交录入、资金流水、除权同步、自选管理与配置保存重载的端到端写流程测试。
+  - **验收标准**：README 链接与命令核验通过；Web 关键写流程自动化回归全绿。
+
+#### 5D 应用编排层深度整改（来源：应用编排层专项审查，2026-12-09 已完成）
+
+> 注：该报告中提及的 `daily_runner` 文件锁（`[R0-11]`）、`init_default_accounts` 重复初始化（`[R1-6]`）、`scripts/launchd/install.sh`（`[R2-2]`）已在 5A/5B/5C 落地，以下 6 项均已闭环验收。
+
+- [x] **`[R3-1]` P0 消除 `eff_config` 与 `self.config` 混用**（编排层 P0-1）
+  - **涉及文件**：`src/astock_quant/service.py`
+  - **具体改造**：`generate_decision` 及 `_build_review_delta` / `_is_hard_stop_sell` / `record_trade` 全程统一使用 `eff_config = self.config.resolve_effective_config()`，消除 11 处直读未覆盖 `self.config` 导致的 `model_overrides`（相关性惩罚、波动率目标、回撤熔断、择时开关等）半生效与回测漂移。
+  - **验收标准**：在 `model_overrides` 单独开启相关性惩罚与波动率目标时，单测断言实盘与回测口径一致且传入非空 `corr_matrix`/`cov_matrix`。
+
+- [x] **`[R3-2]` P0 `generate_decision` 只读隔离与单一落盘事务**（编排层 P0-2）
+  - **涉及文件**：`src/astock_quant/service.py`、`src/astock_quant/portfolio/ledger.py`
+  - **具体改造**：`save_report=False` 或 `mode == 'preclose'` 时改为内存态计算有效 `peak_price`/`trailing_activated`/`dd_guard`，禁止盘中预览永久污染 SQLite 移动止盈状态；仅 `mode == 'review'` 且 `save_report=True` 时在单一 `with self.db.transaction():` 中原子提交 T+1 刷新、持仓峰值、4 个 `dd_guard_*` meta、决策报告与净值快照。
+  - **验收标准**：新增单测验证 `save_report=False` 与 `mode='preclose'` 不改写 `positions.peak_price` / `trailing_activated` 与 `dd_guard_*`。
+
+- [x] **`[R3-3]` P0 补全决策状态指纹与统一数据门禁**（编排层 P0-3, P0-4）
+  - **涉及文件**：`src/astock_quant/service.py`、`src/astock_quant/storage/db.py`、`src/astock_quant/scheduler/daily_runner.py`
+  - **具体改造**：`compute_decision_fingerprint` 补齐 `instruments(fundamental_risk, float_mv, price_tick)`、`positions.entry_atr`、`config.market`/`universe`、`corporate_actions`、`peak_unit_nav`、`as_of_date` 及显式 `schema_version`；统一 `validate_decision_data_readiness` 取消小池基准绕过，并补充 `allow_degraded_data` 别名透传。
+  - **验收标准**：基本面排雷/ATR/配置变更可触发缓存失效；小池缺基准/脏复权仍被阻断，`--force` 可完整贯穿并写告警水印。
+
+- [x] **`[R3-4]` P1 双账本共享 `MarketContext` 去重与 `snapshot_scales` 对齐**（编排层 P1-3）
+  - **涉及文件**：`src/astock_quant/service.py`
+  - **具体改造**：抽取 `_prepare_decision_market_context` 承载日线加载、尾盘拼 K、市场宽度与全截面 `AlphaEngine` 打分，`generate_dual_decisions` 仅计算一次供 `paper`/`live` 复用，并向 `record_intraday_snapshots` 传入真实 `snapshot_scales`。
+  - **验收标准**：双账本决策只执行一次全截面打分；盘中快照写入真实 `volume_scale`。
+
+- [x] **`[R3-5]` P1 写前自动备份收口、复合写事务原子化与配置/ATR 修复**（编排层 P1-2, P1-4, P1-5）
+  - **涉及文件**：`src/astock_quant/service.py`、`src/astock_quant/scheduler/daily_runner.py`、`src/astock_quant/data/market_data.py`、`src/astock_quant/cli/app.py`、`src/astock_quant/web/dashboard.py`
+  - **具体改造**：补齐 `QuantService` 的 `import_position` / `adjust_cash` / `reset_account` / `update_account_fees` 公开代理并纳入写前自动备份（`reset_account` 强制即时备份）；将 `confirm_preclose_orders`、`record_trade + cooldown`、`add_watchlist_symbol` 纳入单一事务；`daily_runner` 捕获核心异常并推失败告警返回 `status='failed'`；`reload_config()` 同步刷新 `market_data.provider`；`record_trade` 历史补录买入查 ATR 补传 `end_date=trade_date` 消除前视偏差。
+  - **验收标准**：`confirm_preclose_orders` 中途失败完整回滚；历史补录买入 ATR 严格截止 `trade_date`；高危写操作触发自动备份。
+
+- [x] **`[R3-6]` P2 编排层瘦身、研究模板统一与异常日志补强**（编排层 P1-1, P2-1 ~ P2-3）
+  - **涉及文件**：`src/astock_quant/service.py`、`src/astock_quant/scheduler/daily_runner.py`
+  - **具体改造**：抽取 `_prepare_backtest_context` 统一 6 个回测/研究方法的输入准备模板与 `run_sensitivity_check` 的 `initial_capital=None` 默认值；`get_daily_pnl_breakdown` 补充旧版报告反序列化容错；清理静默 `except Exception:` 改为 `logger.warning` 并记录关键阶段耗时 `stage_timings_ms`（`evaluate_market_regime` 仍用于 `diagnose_symbol` 故保留）。
+  - **验收标准**：编排层新增 13 项回归单测全绿（`tests/test_phase5d_orchestration_fixes.py`），全量 `pytest` 225 passed 零破坏。
+
 ## 四、阶段验收门禁（Quality Gates）
 
 0. **数据可信门禁（Gate 0 / Phase D，前置）**：先满足下列全部条件，后续 Gate 1–3 的结论才成立。
@@ -225,8 +375,9 @@
 1. **股票池纯净度门禁（Phase 1–2）**：个股截面池 100% 为纯 A 股且申万一级行业 100% 覆盖；`valid_mask(t)` 与统一中性化通过严格因果单测；日增量同步 `< 3 分钟`。**2026-12-09 复验通过**：1,801/1,801 股票、31 类行业全覆盖；8 线程同步副本基准 95.41 秒、0 错误。
 2. **集中持仓稳定性门禁（Phase 2–3）**：在 1000–1800 只宽池下，分位数防抖与季度排雷生效，实盘与回测持仓数严格 `<= 8` 只，无频繁碎单换手。**代码、PIT/因果和持仓上限测试通过**；当前模拟盘与实盘无持仓，暂无真实交易路径可供持仓稳定性验证。
 3. **ML 样本外有效性门禁（Phase 4）**：`alpha_ml` 必须通过严格 Embargo 因果校验；只有当 Walk-Forward 拼接 OOS 扣费后净夏普、信息比率及 DSR 综合表现优于或显著互补于 `alpha_static` / `alpha_icir` 时，才切换为实盘默认引擎。**因果测试通过；性能切换条件未满足，继续使用 `alpha_static`。**
+4. **全栈审查整改门禁（Gate 4 / Phase 5A P0，2026-12-09 已达成）**：`[R0-1]`–`[R0-11]` 全部落地并通过新增回归/parity 单测（`tests/test_phase5a_p0_fixes.py` 16 passed，全量 **191 passed**）——`preclose` 脏库拒单、双源对账可隔离差异、DSR 按 `dataset_hash` 隔离、实盘/回测风控与研究 `valid_mask` 一致、换手率/含费成本/波动率主动减仓/`raw_close` 量纲保护全部闭环、`daily_signals` 压缩生效、迁移原子化与跨进程文件锁验证通过。
 
-> **Gate 0 与 Phase 1–4 复验状态（2026-12-09）**：strict audit、核心股票复权/覆盖和一致性门禁通过；ETF 公司行为来源仍有 D2-3 caveat，因此 ETF 调整口径尚未完全闭环。基于 `dataset_hash=005ed9ca97082459` 完成六组三引擎 × 两种撮合 Walk-Forward 并保存实验。Phase 1–3 的代码、股票池、数据覆盖、持仓上限与因果测试复验通过；Phase 4 因果门禁通过，但 `alpha_ml` 的样本外结果未达到切换为默认引擎的条件。全量单测 175 passed，`audit --strict` 退出码 0。研究对照和限制见第六节。
+> **Gate 0–4 复验状态（2026-12-09）**：strict audit、核心股票复权/覆盖和一致性门禁通过；ETF 公司行为来源仍有 D2-3 caveat，因此 ETF 调整口径尚未完全闭环。基于 `dataset_hash=005ed9ca97082459` 完成六组三引擎 × 两种撮合 Walk-Forward 并保存实验。Phase 1–3 的代码、股票池、数据覆盖、持仓上限与因果测试复验通过；Phase 4 因果门禁通过，但 `alpha_ml` 的样本外结果未达到切换为默认引擎的条件；**Phase 5A/5B/5C/5D 全六层整改全部达成（`225 passed`，`audit --strict` 退出码 0）**。
 
 ## 五、继续暂缓项（防过度工程化）
 
@@ -234,17 +385,18 @@
 - CVXPY / OSQP 连续凸优化器（受 100 股取整约束强，当前分位数防抖 + 行业/相关/波动率约束已足够）
 - QMT / PTrade 自动拆单、分钟/Level-2 逐笔高频特征与平方根市场冲击容量模型
 - 股指期货（IF/IC/IM）与 ETF 期权对冲、多策略内部净额轧差
-- SQLite 迁移 Parquet / DuckDB 双存储引擎（当前 `preclose` 截断读库仅 2.0s，优先做列裁剪与批量事务）
+- SQLite 迁移 Parquet / DuckDB 双存储引擎（当前 `preclose` 截断读库仅 2.0s，优先做列裁剪、账本/行情分库与按 `dataset_hash` 缓存因子矩阵）
 - 每日 6 时点盘中快照采集校准 U 型量能曲线（14:30 下单时全天量能已走完 ~83%，保留静态分资产曲线即可）
 - `ML-2` 面板预测结果持久化缓存（待 `alpha_ml` 通过 Gate 3 后再考虑）
+- Web 看板整体迁移 React + 独立 HTTP API（单机个人工具优先治理 Streamlit 重跑开销与页面模块化拆分，仅在需要多人远程或移动端体验时再评估）
 
 > **约束**：Phase D（Gate 0）已完成；上述暂缓项仍按研究需求排期。策略参数调整须基于修复后、可复现的样本外实验，不以修复前回测结论作依据。
 
 ## 六、验收执行记录
 
-### 最新核验状态（2026-12-09，Gate 0 与 Phase 1–4 复验后）
+### 最新核验状态（2026-12-09，Gate 0–4 与 Phase 5A–5D 全六层验收后）
 
-- **代码与测试**：`.venv/bin/pytest --basetemp=.pytest_tmp -q` 全量 **175 passed**（含 `tests/test_phase_d0_data_layer.py` 与 `tests/test_phase_d1_platform.py`）。
+- **代码与测试**：`.venv/bin/pytest --basetemp=.pytest_tmp -q` 全量 **225 passed**（20.81s，含 `tests/test_phase5d_orchestration_fixes.py` 13 项 Phase 5D 编排层回归单测、`tests/test_phase5c_p2_fixes.py` 11 项 Phase 5C P2 回归单测、`tests/test_phase5b_p1_fixes.py` 10 项 Phase 5B P1 回归单测、`tests/test_phase5a_p0_fixes.py` 16 项 Phase 5A P0 回归/parity 单测、`tests/test_phase_d0_data_layer.py` 与 `tests/test_phase_d1_platform.py`；Schema 升级至 `LATEST_SCHEMA_VERSION = 7`，未改动生产库 `data/quant.db`）。
 - **数据库与质量门禁（`data/quant.db`）**：
   - Schema 版本：`user_version = 6`，`PRAGMA quick_check = ok`，`app_meta.adj_method = 'multiplicative_ca'`。
   - 行情与覆盖：`daily_bars = 2,825,131` 行，最新日期 `2026-12-08`；启用个股覆盖 **1,801/1,801**（100%）、避险 ETF **4/4**（100%）、基准 `SH000300`/`SZ399006` 已就绪；最新日 `dirty_adj_factor = 0`。
