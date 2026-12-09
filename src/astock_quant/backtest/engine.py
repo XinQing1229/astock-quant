@@ -29,6 +29,7 @@ from astock_quant.data.symbol import (
     default_style_benchmark,
     infer_price_tick,
     normalize_code,
+    resolve_pit_limit_pct,
     resolve_slippage_rate,
 )
 from astock_quant.models import (
@@ -1161,9 +1162,7 @@ class BacktestEngine:
             if n_sym > 1:
                 rc_arr = arr.raw_close_or_adj
                 pr_arr = arr.prev_ref_close
-                lim_pct = item.limit_pct
-                up_approx = 1.0 + lim_pct
-                dn_approx = 1.0 - lim_pct
+                sym_is_st = is_st_arr[-1]
                 margin = eff_tick + 0.015
                 for i in range(1, n_sym):
                     if not b_buy[i]:
@@ -1172,7 +1171,14 @@ class BacktestEngine:
                     pr_v = float(pr_arr[i])
                     if rc_v <= 0.0 or pr_v <= 0.0:
                         continue
-                    if rc_v >= pr_v * up_approx - margin or rc_v <= pr_v * dn_approx + margin:
+                    lim_pct = resolve_pit_limit_pct(
+                        item.code,
+                        item.asset_type,
+                        arr.dates[i],
+                        name=item.name,
+                        is_st=sym_is_st,
+                    )
+                    if rc_v >= pr_v * (1.0 + lim_pct) - margin or rc_v <= pr_v * (1.0 - lim_pct) + margin:
                         up_px, down_px = calc_limit_prices(pr_v, lim_pct, item.asset_type)
                         if up_px > 0.0 and rc_v >= up_px - eff_tick - 1e-9:
                             b_buy[i] = False
@@ -1232,8 +1238,14 @@ class BacktestEngine:
             if pos is None or pos.available_shares <= 0:
                 return False
             item = item_map.get(plan.code)
-            limit_pct = item.limit_pct if item is not None else 0.10
             meta = inst_map.get(plan.code)
+            limit_pct = resolve_pit_limit_pct(
+                plan.code,
+                plan.asset_type,
+                trade_date,
+                name=item.name if item is not None else plan.name,
+                is_st=bool(meta is not None and meta.is_st),
+            )
             tick = meta.price_tick if meta is not None else None
             if _is_limit_down(
                 raw_price,
@@ -1314,8 +1326,14 @@ class BacktestEngine:
             if suspended or raw_price <= 0.0:
                 return
             item = item_map.get(plan.code)
-            limit_pct = item.limit_pct if item is not None else 0.10
             meta = inst_map.get(plan.code)
+            limit_pct = resolve_pit_limit_pct(
+                plan.code,
+                plan.asset_type,
+                trade_date,
+                name=item.name if item is not None else plan.name,
+                is_st=bool(meta is not None and meta.is_st),
+            )
             tick = meta.price_tick if meta is not None else None
             if _is_limit_up(
                 raw_price,

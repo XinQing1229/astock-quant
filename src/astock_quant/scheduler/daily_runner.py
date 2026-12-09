@@ -102,9 +102,48 @@ def run_daily_workflow(
     if eff_slot == "review":
         sync_counts, sync_errors = service.sync_market_data(sync_calendar_online=False)
         if sync_errors:
-            warnings.append(
-                f"盘后同步有 {len(sync_errors)} 只标的异常: "
-                + ", ".join(list(sync_errors.keys())[:5])
+            err_preview = ", ".join(list(sync_errors.keys())[:5])
+            warnings.append(f"盘后同步有 {len(sync_errors)} 只标的异常: {err_preview}")
+            if notify:
+                err_lines = "\n".join(
+                    f"- `{c}`: {m}" for c, m in list(sync_errors.items())[:15]
+                )
+                send_webhook(
+                    service.config.notify,
+                    f"【同步告警】AStock Quant 盘后日线同步失败 ({len(sync_errors)} 只 | {eff_date})",
+                    f"盘后同步存在 **{len(sync_errors)}** 只标的失败：\n\n{err_lines}",
+                    template_color="red",
+                )
+        # D1-3 fail-closed audit gate before generating review decisions
+        audit_rep = service.audit_data_quality()
+        audit_errs = [i for i in audit_rep.issues if i.severity == "ERROR"]
+        if audit_errs and not force:
+            err_summary = "；".join(f"{e.category}: {e.message}" for e in audit_errs[:5])
+            warnings.append(f"数据质量门禁阻断复盘: {err_summary}")
+            notified_blk = False
+            notify_blk_msg = ""
+            if notify:
+                notified_blk, notify_blk_msg = send_webhook(
+                    service.config.notify,
+                    f"【门禁阻断】AStock Quant 盘后复盘因数据质量异常中止 ({eff_date})",
+                    f"检测到 **{len(audit_errs)}** 项 ERROR 级数据异常，已中止复盘：\n\n"
+                    + "\n".join(f"- **{e.category}**: {e.message}" for e in audit_errs[:10]),
+                    template_color="red",
+                )
+            return DailyWorkflowResult(
+                slot=eff_slot,
+                run_date=eff_date,
+                status="blocked_data_quality",
+                is_trading_day=bool(is_open),
+                calendar_refreshed=cal_refreshed,
+                sync_counts=sync_counts,
+                sync_errors=sync_errors,
+                accounts=eff_accounts,
+                notified=notified_blk,
+                notify_message=notify_blk_msg,
+                warnings=warnings,
+                started_at=started_at,
+                finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             )
         reports = service.generate_dual_decisions(
             accounts=eff_accounts,

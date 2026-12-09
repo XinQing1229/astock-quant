@@ -2113,7 +2113,9 @@ def trade_confirm(
 
 
 @data_app.command("audit")
-def data_audit() -> None:
+def data_audit(
+    strict: bool = typer.Option(False, "--strict", help="严格模式：存在任意 ERROR 级异常时以非零状态码退出"),
+) -> None:
     """运行数据库质量巡检，展示表行数、换手率/成交额缺失与告警项。"""
     service = _get_service()
     report = service.audit_data_quality()
@@ -2162,6 +2164,10 @@ def data_audit() -> None:
             str(iss.count),
         )
     console.print(issue_table)
+    err_cnt = sum(1 for iss in report.issues if iss.severity == "ERROR")
+    if strict and err_cnt > 0:
+        console.print(f"[bold red]严格模式门禁失败：检测到 {err_cnt} 项 ERROR 级数据异常。[/bold red]")
+        raise typer.Exit(code=1)
 
 
 @data_app.command("backfill")
@@ -2212,6 +2218,21 @@ def data_export(
         return
     sample_path = next(iter(written.values()))
     console.print(f"[bold green]已导出 {len(written)} 个文件[/bold green]（示例：{sample_path}）")
+
+
+@data_app.command("snapshot")
+def data_snapshot(
+    out_dir: Path = typer.Option(Path("data/snapshots"), "--dir", "-d", help="快照输出目录"),
+    as_of: Optional[str] = typer.Option(None, "--asof", help="截止交易日期 YYYY-MM-DD（留空为全量）"),
+    per_symbol: bool = typer.Option(False, "--per-symbol", help="按证券代码拆分导出"),
+) -> None:
+    """导出带 manifest.json 与 dataset_hash 的可复现 Parquet 数据快照（D1-4）。"""
+    service = _get_service()
+    res = service.export_data_snapshot(dest_dir=out_dir, as_of_date=as_of, per_symbol=per_symbol)
+    console.print(
+        f"[bold green]数据快照已导出[/bold green]：hash={res['dataset_hash']} | "
+        f"rows={res['exported_rows']:,} | manifest={res['manifest_path']}"
+    )
 
 
 def main() -> None:

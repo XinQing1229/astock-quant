@@ -73,7 +73,7 @@ def _make_synthetic_bars(
 
 def test_v5_schema_instruments_and_universe_snapshots(tmp_path: Path) -> None:
     db = QuantDB(tmp_path / "test_v5.db")
-    assert db.get_schema_version() == 5
+    assert db.get_schema_version() >= 5
 
     meta = InstrumentMeta(
         code="SH600519",

@@ -301,15 +301,109 @@ class MarketDataService:
     ) -> list[DailyBar]:
         if not bars or not getattr(self.config.market, "validate_on_ingest", True):
             return bars
+        rejected: list[tuple[DailyBar, str, str]] = []
         cleaned, issues = validate_bars_on_ingest(
             bars,
             asset_type=asset_type,
             known_ca_dates=known_ca_dates,
+            rejected_out=rejected,
         )
+        if rejected:
+            try:
+                self.db.insert_quarantine_rows(
+                    [
+                        {
+                            "code": b.code,
+                            "trade_date": b.trade_date,
+                            "category": cat,
+                            "reason": reason,
+                            "source": b.source,
+                            "payload": b.model_dump(),
+                        }
+                        for b, cat, reason in rejected
+                    ]
+                )
+            except Exception as exc:
+                logger.warning("Failed to persist quarantine rows: %s", exc)
         for iss in issues:
             if iss.severity in ("ERROR", "WARN"):
                 logger.warning("[%s] %s: %s", iss.code or "INGEST", iss.category, iss.message)
         return cleaned
+
+    def reconcile_with_secondary_source(
+        self,
+        code: str,
+        asset_type: AssetType | None = None,
+        *,
+        lookback_days: int = 20,
+        secondary_source: str = "baostock",
+        price_tol: float = 0.005,
+        vol_tol: float = 0.05,
+    ) -> dict[str, object]:
+        """Reconcile recent N trading days in DB against a secondary provider (D1-6)."""
+        is_idx = asset_type == AssetType.INDEX
+        norm_code = normalize_code(code, is_index=is_idx)
+        resolved_type = asset_type or detect_asset_type(norm_code)
+        tail_df = self.db.get_tail_bars_df(norm_code, limit=max(1, int(lookback_days)))
+        if tail_df.empty:
+            return {
+                "code": norm_code,
+                "compared_days": 0,
+                "mismatched_days": 0,
+                "max_close_diff_pct": 0.0,
+                "max_volume_diff_pct": 0.0,
+                "discrepancies": [],
+            }
+        start_dt = str(tail_df.iloc[0]["trade_date"])
+        end_dt = str(tail_df.iloc[-1]["trade_date"])
+        sec_bars = self._fetch_history_compat(
+            code=norm_code,
+            asset_type=resolved_type,
+            start_date=start_dt,
+            end_date=end_dt,
+            preferred_source=secondary_source,
+            raw_only=(resolved_type == AssetType.STOCK),
+        )
+        sec_map = {b.trade_date: b for b in sec_bars}
+        compared = 0
+        max_close_diff = 0.0
+        max_vol_diff = 0.0
+        discrepancies: list[dict[str, object]] = []
+        for _, row in tail_df.iterrows():
+            td = str(row["trade_date"])
+            sb = sec_map.get(td)
+            if sb is None:
+                continue
+            compared += 1
+            p_close = float(row["raw_close"])
+            s_close = float(sb.raw_close)
+            c_diff = abs(p_close - s_close) / s_close if s_close > 0.0 else 0.0
+            p_vol = float(row["volume"])
+            s_vol = float(sb.volume)
+            v_diff = abs(p_vol - s_vol) / s_vol if s_vol > 0.0 else 0.0
+            max_close_diff = max(max_close_diff, c_diff)
+            max_vol_diff = max(max_vol_diff, v_diff)
+            if c_diff > price_tol or v_diff > vol_tol:
+                discrepancies.append(
+                    {
+                        "trade_date": td,
+                        "primary_close": p_close,
+                        "secondary_close": s_close,
+                        "close_diff_pct": round(c_diff, 6),
+                        "primary_volume": p_vol,
+                        "secondary_volume": s_vol,
+                        "volume_diff_pct": round(v_diff, 6),
+                    }
+                )
+        return {
+            "code": norm_code,
+            "secondary_source": secondary_source,
+            "compared_days": compared,
+            "mismatched_days": len(discrepancies),
+            "max_close_diff_pct": round(max_close_diff, 6),
+            "max_volume_diff_pct": round(max_vol_diff, 6),
+            "discrepancies": discrepancies,
+        }
 
     def _ensure_instrument_recorded(self, norm_code: str, asset_type: AssetType) -> None:
         if self.db.get_instrument(norm_code) is not None:

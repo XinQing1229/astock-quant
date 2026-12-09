@@ -24,7 +24,7 @@ market:
     - "baostock"
   source_stickiness: true          # 增量同步优先沿用该标的上次成功源，降低复权漂移
   cooldown_ttl_sec: 600            # 数据源限流冷却时间（秒），到期自动恢复
-  sync_max_workers: 4              # 多标的并发同步线程数
+  sync_max_workers: 8              # 全池日增量实测 8 线程 95 秒（1808 标的）
   validate_on_ingest: true         # 日线入库前自动执行数据质量清洗与校验
   fetch_provider_corporate_actions: false # 是否额外从外部源拉取官方分红送转（兼容开关；true 等价于 always）
   provider_corporate_actions_mode: "on_demand" # 官方分红送转同步模式: off / on_demand / always

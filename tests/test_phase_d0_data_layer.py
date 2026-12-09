@@ -104,7 +104,7 @@ def test_d0_1_validate_bars_rejects_dirty_adj_reset_and_pre_decision_gate() -> N
             adj_close=26.39,
             adj_factor=26.39 / 2.69,
             volume=10000.0,
-            amount=2.69e7,
+            amount=2.69e6,
         ),
         DailyBar(
             code="SH600008",
@@ -119,7 +119,7 @@ def test_d0_1_validate_bars_rejects_dirty_adj_reset_and_pre_decision_gate() -> N
             adj_close=2.70,
             adj_factor=1.0,
             volume=11000.0,
-            amount=2.97e7,
+            amount=2.97e6,
         ),
     ]
     cleaned, issues = validate_bars_on_ingest(bars, asset_type=AssetType.STOCK)

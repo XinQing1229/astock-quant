@@ -38,7 +38,7 @@ class MarketConfig(BaseModel):
     )
     source_stickiness: bool = True
     cooldown_ttl_sec: int = 600
-    sync_max_workers: int = 4
+    sync_max_workers: int = 8
     validate_on_ingest: bool = True
     fetch_provider_corporate_actions: bool = False
     provider_corporate_actions_mode: str = "on_demand"  # "off" | "on_demand" | "always"

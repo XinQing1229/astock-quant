@@ -2572,6 +2572,7 @@ class QuantService:
         notes: str = "",
     ) -> ExperimentRecord:
         trial_count = self.db.count_experiments() + 1
+        data_ver = self.db.save_data_version({"experiment_tag": tag, "split_type": split_type})
         rec = build_experiment_record(
             res=res,
             config=self.config,
@@ -2579,6 +2580,7 @@ class QuantService:
             split_type=split_type,
             trial_count=trial_count,
             notes=notes,
+            data_version=data_ver,
         )
         return self.db.save_experiment(rec)
 
@@ -2593,12 +2595,14 @@ class QuantService:
         from astock_quant.research.experiments import build_walk_forward_experiment_record
 
         trial_count = self.db.count_experiments() + 1
+        data_ver = self.db.save_data_version({"experiment_tag": tag, "split_type": "walk_forward"})
         rec = build_walk_forward_experiment_record(
             wf=wf,
             config=self.config,
             tag=tag,
             trial_count=trial_count,
             notes=notes,
+            data_version=data_ver,
         )
         return self.db.save_experiment(rec)
 
@@ -2634,6 +2638,22 @@ class QuantService:
         norm_codes = [normalize_code(c) for c in codes] if codes else None
         return self.db.export_bars_to_parquet(
             dest_dir=dest_dir,
+            codes=norm_codes,
+            per_symbol=per_symbol,
+        )
+
+    def export_data_snapshot(
+        self,
+        dest_dir: Path | str,
+        *,
+        as_of_date: str | None = None,
+        codes: list[str] | None = None,
+        per_symbol: bool = False,
+    ) -> dict[str, Any]:
+        norm_codes = [normalize_code(c) for c in codes] if codes else None
+        return self.db.export_data_snapshot(
+            dest_dir=dest_dir,
+            as_of_date=as_of_date,
             codes=norm_codes,
             per_symbol=per_symbol,
         )

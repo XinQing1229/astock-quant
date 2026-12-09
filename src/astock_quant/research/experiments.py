@@ -139,6 +139,7 @@ def build_experiment_record(
     split_type: str = "full",
     trial_count: int = 1,
     notes: str = "",
+    data_version: dict[str, Any] | None = None,
 ) -> ExperimentRecord:
     """Convert a BacktestResult + active strategy config into a trackable ExperimentRecord with DSR."""
     n_obs, skew, kurt = compute_return_moments(res.equity_curve)
@@ -167,6 +168,8 @@ def build_experiment_record(
         "enable_continuous_regime": strat.enable_continuous_regime,
         "defensive_etf_max_total_weight": strat.defensive_etf_max_total_weight,
     }
+    if data_version:
+        params["data_version"] = dict(data_version)
     metrics = res.metrics.model_dump()
     return ExperimentRecord(
         tag=tag,
@@ -191,6 +194,7 @@ def build_walk_forward_experiment_record(
     tag: str = "",
     trial_count: int = 1,
     notes: str = "",
+    data_version: dict[str, Any] | None = None,
 ) -> ExperimentRecord:
     """Convert a stitched out-of-sample WalkForwardResult into a DSR-tracked experiment."""
     n_obs, skew, kurt = compute_return_moments(wf.stitched_equity_curve)
@@ -226,6 +230,8 @@ def build_walk_forward_experiment_record(
             "window_count": len(wf.windows),
         },
     }
+    if data_version:
+        params["data_version"] = dict(data_version)
     return ExperimentRecord(
         tag=tag,
         scoring_mode=wf.scoring_mode,
