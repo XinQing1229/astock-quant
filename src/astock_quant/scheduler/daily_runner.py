@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
@@ -16,6 +16,7 @@ from astock_quant.notify.webhook import (
     format_dual_decision_markdown,
     send_webhook,
 )
+from astock_quant.storage.maintenance import acquire_maintenance_lock
 from astock_quant.time_utils import now_cn, now_cn_iso, today_cn_str
 
 if TYPE_CHECKING:
@@ -159,7 +160,25 @@ def run_daily_workflow(
     warnings: list[str] = []
 
     lock_path = service.db.db_path.parent / ".daily_runner.lock"
-    with _acquire_runner_lock(lock_path) as lock_acquired:
+    with ExitStack() as lock_stack:
+        try:
+            lock_stack.enter_context(
+                acquire_maintenance_lock(service.db.db_path, exclusive=False, timeout_sec=0.0)
+            )
+        except TimeoutError:
+            logger.warning("Daily workflow [%s] skipped because maintenance exclusive lock is held", eff_slot)
+            return DailyWorkflowResult(
+                slot=eff_slot,
+                run_date=eff_date,
+                status="skipped_locked",
+                is_trading_day=True,
+                calendar_refreshed=False,
+                accounts=eff_accounts,
+                warnings=["检测到数据库正在执行排他维护（VACUUM / 恢复），已自动跳过本次每日调度。"],
+                started_at=started_at,
+                finished_at=now_cn_iso(),
+            )
+        lock_acquired = lock_stack.enter_context(_acquire_runner_lock(lock_path))
         if not lock_acquired:
             logger.warning("Daily workflow [%s] skipped because another runner holds %s", eff_slot, lock_path)
             return DailyWorkflowResult(

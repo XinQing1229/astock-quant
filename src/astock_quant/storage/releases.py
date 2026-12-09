@@ -679,17 +679,17 @@ class ReleaseRepository:
         # Read watchlist (read-only) or fall back to default_watchlist seeds
         wl_items = self.db.list_watchlist(enabled_only=True)
         if not wl_items and cfg.default_watchlist:
-            from astock_quant.data.symbols import infer_asset_type, infer_limit_pct, normalize_code
+            from astock_quant.data.symbol import default_limit_pct, detect_asset_type, normalize_code
 
             for seed in cfg.default_watchlist:
                 code = normalize_code(seed.code)
-                atype = infer_asset_type(code)
+                atype = detect_asset_type(code)
                 wl_items.append(
                     WatchlistItem(
                         code=code,
                         name=seed.name or code,
                         asset_type=atype,
-                        limit_pct=infer_limit_pct(code, atype),
+                        limit_pct=default_limit_pct(code, atype, seed.name),
                         use_market_regime=seed.use_market_regime,
                         enabled=True,
                         benchmark_code=seed.benchmark_code,

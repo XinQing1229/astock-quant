@@ -1495,10 +1495,10 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
                 value=default_reset_cap,
                 key=f"reset_cap_input_{account}",
             )
-            confirm_reset = rc2.checkbox("确认清空并重置", value=False, key=f"reset_confirm_{account}")
+            confirm_reset = rc2.checkbox("确认清空并重置（P0只读护栏已禁用）", value=False, disabled=True, key=f"reset_confirm_{account}")
             if st.button(
-                f"🔄 一键重置 {account} 账本（¥{reset_cap:,.0f}）",
-                disabled=not confirm_reset,
+                f"🔄 一键重置 {account} 账本（P0只读护栏已禁用）",
+                disabled=True,
                 width="stretch",
                 key=f"reset_btn_{account}",
             ):
@@ -2527,7 +2527,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
                 }[x],
             )
             new_notes = st.text_input("备注", placeholder="如 核心宽基 / 避险对冲", key="wl_add_notes")
-            if st.form_submit_button("添加到自选池", type="primary"):
+            if st.form_submit_button("添加到自选池（P0只读护栏已禁用）", type="primary", disabled=True):
                 try:
                     added = service.add_watchlist_symbol(
                         code=new_code,
@@ -2552,7 +2552,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
                 format_func=lambda x: f"{x.code} · {x.name}",
                 key="remove_wl_selector",
             )
-            if st.button("移除选中标的", width="stretch"):
+            if st.button("移除选中标的（P0只读护栏已禁用）", width="stretch", disabled=True):
                 ok = service.remove_watchlist_symbol(rm_target.code)
                 if ok:
                     _clear_account_report_cache(account)
@@ -2579,7 +2579,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
                 key=f"wl_ind_input_{ind_target.code}",
             )
             ic_2.write("")
-            if ic_2.form_submit_button("💾 保存行业标签", width="stretch"):
+            if ic_2.form_submit_button("💾 保存行业标签（P0只读护栏已禁用）", width="stretch", disabled=True):
                 try:
                     updated_meta = service.update_watchlist_industry(ind_target.code, new_industry)
                     _clear_account_report_cache(account)
@@ -2677,7 +2677,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
         )
         wh_url = st.text_input("Webhook URL", value=notify_cfg.webhook_url, placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/...")
 
-        if st.form_submit_button("💾 保存推送设置", type="primary"):
+        if st.form_submit_button("💾 保存推送设置（P0只读护栏已禁用）", type="primary", disabled=True):
             service.update_user_settings(
                 {
                     "notify": {
@@ -2900,7 +2900,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
                     )
                 )
 
-        if st.form_submit_button("💾 保存量化引擎与风控设置", type="primary"):
+        if st.form_submit_button("💾 保存量化引擎与风控设置（P0只读护栏已禁用）", type="primary", disabled=True):
             overrides: dict[str, Any] = {
                 "strategy": {
                     "scoring_mode": sel_scoring,
@@ -2961,7 +2961,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
         )
         stickiness = ds2.checkbox("启用数据源黏性 (减少复权口径漂移)", value=bool(mkt_cfg.source_stickiness))
         record_snaps = ds3.checkbox("尾盘自动归档快照与 ETF IOPV", value=bool(mkt_cfg.record_intraday_snapshots))
-        if st.form_submit_button("💾 保存数据源配置"):
+        if st.form_submit_button("💾 保存数据源配置（P0只读护栏已禁用）", disabled=True):
             new_order = [primary_src] + [s for s in all_sources if s != primary_src]
             service.update_user_settings(
                 {
@@ -3096,6 +3096,9 @@ def main() -> None:
         active_page = st.session_state.get("_last_active_page", "decision")
     st.session_state["_last_active_page"] = active_page
 
+    st.warning(
+        "🚧 **P0 发布治理只读护栏已启用**：旧版 Streamlit 看板已禁止直接写入 `config/user.yaml`、修改自选池及执行危险账本重置，防止与版本化配置发布流双写冲突。"
+    )
     _render_flash_message()
 
     if active_page == "decision":

@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 
 from astock_quant.config import AppConfig, FeeConfig
-from astock_quant.data.symbol import normalize_code
+from astock_quant.data.symbol import detect_asset_type, normalize_code
 from astock_quant.models import (
     AccountSummary,
     AssetType,
@@ -361,7 +361,8 @@ class LedgerManager:
                 key=lambda e: (0 if e.side == OrderSide.SELL else 1, e.code),
             )
             for entry in ordered:
-                norm_code = normalize_code(entry.code, is_index=(entry.asset_type == AssetType.INDEX))
+                is_idx = entry.asset_type == AssetType.INDEX
+                norm_code = normalize_code(entry.code, is_index=is_idx)
                 eff_idemp = (entry.idempotency_key or "").strip() or None
                 if eff_idemp is not None and self.db.get_trade_by_idempotency_key(account, eff_idemp) is not None:
                     continue
@@ -383,7 +384,9 @@ class LedgerManager:
                         )
 
             for entry in ordered:
-                norm_code = normalize_code(entry.code, is_index=(entry.asset_type == AssetType.INDEX))
+                is_idx = entry.asset_type == AssetType.INDEX
+                norm_code = normalize_code(entry.code, is_index=is_idx)
+                eff_atype = entry.asset_type or detect_asset_type(norm_code)
                 eff_idemp = (entry.idempotency_key or "").strip() or None
                 if eff_idemp is not None:
                     existing = self.db.get_trade_by_idempotency_key(account, eff_idemp)
@@ -396,7 +399,7 @@ class LedgerManager:
                     trade_date=trade_date,
                     code=norm_code,
                     name=entry.name or norm_code,
-                    asset_type=entry.asset_type,
+                    asset_type=eff_atype,
                     side=entry.side,
                     shares=int(entry.shares),
                     price=float(entry.price),
@@ -414,9 +417,8 @@ class LedgerManager:
             account=account,
             trade_date=trade_date,
             release_id=release_id,
-            confirmed_count=confirmed_count,
-            idempotent_replays=replays,
             trades=trades_out,
+            idempotent_reused_count=replays,
         )
 
     def import_position(

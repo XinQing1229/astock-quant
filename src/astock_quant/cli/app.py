@@ -75,14 +75,30 @@ _REGIME_STYLE: dict[MarketRegime, tuple[str, str]] = {
 }
 
 _ACTION_STYLE: dict[SignalAction, tuple[str, str]] = {
-    SignalAction.BUY: ("买", "bold green"),
-    SignalAction.SELL: ("卖", "bold red"),
+    SignalAction.BUY: ("买", "bold red"),
+    SignalAction.SELL: ("卖", "bold green"),
     SignalAction.HOLD: ("持有", "yellow"),
     SignalAction.WAIT: ("观望", "dim"),
 }
 
 
-def _get_service() -> QuantService:
+def _get_service(use_draft: bool = False) -> QuantService:
+    from astock_quant.config import load_infra_config
+    from astock_quant.storage.db import QuantDB
+    from astock_quant.storage.releases import ReleaseRepository
+
+    try:
+        infra = load_infra_config()
+        db = QuantDB(infra.db_path)
+        repo = ReleaseRepository(db)
+        if use_draft:
+            if repo.get_draft() is not None or repo.get_active_release() is not None:
+                return QuantService.for_draft(db=db, infra_config=infra)
+        elif repo.get_active_release() is not None:
+            return QuantService.for_release(db=db, infra_config=infra)
+    except Exception:
+        if use_draft:
+            raise
     return QuantService()
 
 
@@ -132,14 +148,14 @@ def _format_triggers(order: OrderPlan) -> str:
 
 
 def _render_decision_report(report: DecisionReport) -> None:
-    mode_label = "14:40 尾盘实时确认" if report.mode == "preclose" else "盘后复盘"
+    mode_label = "14:30 尾盘实时确认" if report.mode == "preclose" else "盘后复盘"
 
     if report.is_intraday_preview:
         console.print(
             Panel(
                 "[bold yellow]⚠ 当前处于 14:30 前盘中预览时段[/bold yellow]\n"
                 "成交量已按 A 股日内 U 型曲线折算，当前信号仅供提前观察；\n"
-                "请于 [bold]14:35 ~ 14:50[/bold] 再次执行 [cyan]astock preclose[/cyan] 确认最终可执行指令。",
+                "请于 [bold]14:30 ~ 14:55[/bold] 再次执行 [cyan]astock preclose[/cyan] 确认最终可执行指令。",
                 title="[bold yellow]盘中预览提醒[/bold yellow]",
                 border_style="yellow",
                 box=box.DOUBLE,
@@ -149,7 +165,7 @@ def _render_decision_report(report: DecisionReport) -> None:
     regime_label, regime_style = _REGIME_STYLE.get(
         report.regime.regime, (report.regime.regime.value, "bold")
     )
-    pnl_color = "green" if report.summary.total_pnl >= 0 else "red"
+    pnl_color = "red" if report.summary.total_pnl >= 0 else "green"
 
     style_tags: list[str] = []
     for bm_code, st_reg in report.style_regimes.items():
@@ -294,9 +310,9 @@ def _render_decision_report(report: DecisionReport) -> None:
 
             pos_cell = f"{order.current_shares} -> {order.target_shares}"
             if order.delta_shares > 0:
-                delta_cell = Text(f"+{order.delta_shares}", style="bold green")
+                delta_cell = Text(f"+{order.delta_shares}", style="bold red")
             elif order.delta_shares < 0:
-                delta_cell = Text(f"{order.delta_shares}", style="bold red")
+                delta_cell = Text(f"{order.delta_shares}", style="bold green")
             else:
                 delta_cell = Text("0", style="dim")
 
@@ -330,8 +346,8 @@ def _render_decision_report(report: DecisionReport) -> None:
 
     if report.mode == "review" and report.daily_pnl is not None:
         dp = report.daily_pnl
-        dp_color = "green" if dp.total_daily_pnl >= 0 else "red"
-        ex_color = "green" if dp.excess_vs_benchmark >= 0 else "red"
+        dp_color = "red" if dp.total_daily_pnl >= 0 else "green"
+        ex_color = "red" if dp.excess_vs_benchmark >= 0 else "green"
         console.print(
             Panel(
                 f"当日盈亏：[{dp_color}]{_fmt_money(dp.total_daily_pnl, signed=True)} "
@@ -339,8 +355,8 @@ def _render_decision_report(report: DecisionReport) -> None:
                 f"基准({dp.benchmark_code})：{_fmt_pct(dp.benchmark_return, signed=True)}  |  "
                 f"基准超额：[{ex_color}]{_fmt_pct(dp.excess_vs_benchmark, signed=True)}[/{ex_color}]  |  "
                 f"手续费：¥{dp.total_fees_today:.2f}  |  对账残差：¥{dp.residual_pnl:+.2f}",
-                title="[bold green]当日盈亏拆解与基准超额[/bold green]",
-                border_style="green" if dp.total_daily_pnl >= 0 else "red",
+                title="[bold red]当日盈亏拆解与基准超额[/bold red]",
+                border_style="red" if dp.total_daily_pnl >= 0 else "green",
             )
         )
         if dp.positions:
@@ -967,13 +983,14 @@ def cmd_backtest(
     save_exp: bool = typer.Option(False, "--save-exp", help="将主回测结果写入 research_experiments 并计算 DSR"),
     exp_tag: str = typer.Option("", "--exp-tag", help="实验标签（如 baseline / iter1）"),
     split_type: str = typer.Option("full", "--split-type", help="区间类型：in_sample / out_of_sample / full"),
+    draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行研究回测"),
 ) -> None:
     """运行多标的组合历史回测，支持静态/滚动IC-IR/ML超额收益对比、撮合对比、盘中止损路径近似、PIT 快照及实验追踪。"""
     if fill not in ("close", "next_open"):
         console.print("[bold red]--fill 仅支持 close 或 next_open[/bold red]")
         raise typer.Exit(code=1)
 
-    service = _get_service()
+    service = _get_service(use_draft=draft)
     valid_modes = [*service.list_alpha_models()[0], "compare"]
     if scoring_mode not in valid_modes:
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_modes)}[/bold red]")
@@ -1131,9 +1148,10 @@ def cmd_walk_forward(
     pit: bool = typer.Option(True, "--pit/--no-pit", help="按历史 universe_snapshots 快照执行 PIT 验证"),
     save_exp: bool = typer.Option(False, "--save-exp", help="将拼接 OOS 结果写入 research_experiments 并计算 DSR"),
     exp_tag: Optional[str] = typer.Option(None, "--exp-tag", help="实验标签（默认 wf_<scoring>_<fill>）"),
+    draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行 Walk-Forward 验证"),
 ) -> None:
     """运行 Walk-Forward 滚动/扩展样本外验证，输出拼接 OOS 净值绩效与分年份/分市况统计。"""
-    service = _get_service()
+    service = _get_service(use_draft=draft)
     try:
         with console.status(f"[bold cyan]正在运行 Walk-Forward ({mode} | {fill})...[/bold cyan]"):
             wf: WalkForwardResult = service.run_walk_forward(
@@ -1238,9 +1256,10 @@ def cmd_factor_lab(
         help="Alpha 引擎：alpha_static / alpha_icir / alpha_ml / compare",
     ),
     zoo: bool = typer.Option(False, "--zoo", help="全量扫描经典因子储备库 (Qlib158/WQ101/GTJA191/BarraCNE5)"),
+    draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行因子检验"),
 ) -> None:
     """运行因子研究实验室：计算 5/10/20 日 RankIC、相关性、Barra暴露及可选经典因子储备库全量体检。"""
-    service = _get_service()
+    service = _get_service(use_draft=draft)
     valid_fl_modes = [*service.list_alpha_models(factor_lab_only=True)[0], "compare"]
     if scoring_mode not in valid_fl_modes:
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_fl_modes)}[/bold red]")
@@ -1358,9 +1377,9 @@ def cmd_conditional_orders(
 
         for spec in cond_orders:
             side_txt = (
-                Text("BUY", style="bold green")
+                Text("BUY", style="bold red")
                 if spec.side == OrderSide.BUY
-                else Text("SELL", style="bold red")
+                else Text("SELL", style="bold green")
             )
             kind_style = (
                 "bold red"
@@ -1665,7 +1684,7 @@ def account_status(
         console.print(f"[bold red]查询账本失败：{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
 
-    pnl_color = "green" if summary.total_pnl >= 0 else "red"
+    pnl_color = "red" if summary.total_pnl >= 0 else "green"
     lines = [
         f"[bold]账本[/bold]：{summary.label} ([cyan]{summary.account}[/cyan])",
         f"[bold]初始本金[/bold]：¥{_fmt_money(summary.initial_capital)}   "
@@ -1701,7 +1720,7 @@ def account_status(
     table.add_column("入场日", justify="center")
 
     for pos in summary.positions:
-        c = "green" if pos.unrealized_pnl >= 0 else "red"
+        c = "red" if pos.unrealized_pnl >= 0 else "green"
         table.add_row(
             pos.code,
             pos.name,
@@ -1952,7 +1971,7 @@ def trade_record(
         console.print(f"[bold red]录入成交失败：{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
 
-    side_style = "bold green" if rec.side == OrderSide.BUY else "bold red"
+    side_style = "bold red" if rec.side == OrderSide.BUY else "bold green"
     side_cn = "买入" if rec.side == OrderSide.BUY else "卖出"
     console.print(
         Panel(
@@ -1994,7 +2013,7 @@ def trade_list(
 
     for t in trades:
         side_txt = (
-            Text("买入", style="bold green") if t.side == OrderSide.BUY else Text("卖出", style="bold red")
+            Text("买入", style="bold red") if t.side == OrderSide.BUY else Text("卖出", style="bold green")
         )
         table.add_row(
             str(t.id or "-"),
@@ -2039,7 +2058,7 @@ def trade_confirm(
     table.add_column("建议限价", justify="right")
     table.add_column("参考价", justify="right")
     for idx, o in enumerate(pending, start=1):
-        side_txt = Text("卖出", style="bold red") if o.side == OrderSide.SELL else Text("买入", style="bold green")
+        side_txt = Text("卖出", style="bold green") if o.side == OrderSide.SELL else Text("买入", style="bold red")
         lim_px = o.suggested_limit_price or o.ref_price
         table.add_row(
             str(idx),

@@ -980,12 +980,18 @@ class OrderConfirmationRecord(BaseModel):
 
 
 class SyncRunReport(BaseModel):
+    total: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    retried_succeeded: int = 0
     counts: dict[str, int] = Field(default_factory=dict)
     errors: dict[str, str] = Field(default_factory=dict)
+    source_health: dict[str, int] = Field(default_factory=dict)
     reconcile_summary: dict[str, Any] = Field(default_factory=dict)
     elapsed_sec: float = 0.0
     yielded_for_window: bool = False
     remaining_codes: list[str] = Field(default_factory=list)
+    batches_completed: int = 0
 
 
 class ConfirmOrderEntry(BaseModel):
@@ -994,6 +1000,11 @@ class ConfirmOrderEntry(BaseModel):
     shares: int = Field(gt=0)
     price: float = Field(gt=0.0)
     note: str = ""
+    name: str = ""
+    asset_type: AssetType | None = None
+    entry_atr: float = 0.0
+    custom_fee: float | None = None
+    idempotency_key: str | None = None
 
 
 class ConfirmTradesRequest(BaseModel):
@@ -1007,7 +1018,7 @@ class ConfirmTradesRequest(BaseModel):
 class ConfirmTradesResponse(BaseModel):
     account: str
     trade_date: str
-    release_id: int
+    release_id: int | None = None
     trades: list[TradeRecord] = Field(default_factory=list)
     confirmations: list[OrderConfirmationRecord] = Field(default_factory=list)
     idempotent_reused_count: int = 0

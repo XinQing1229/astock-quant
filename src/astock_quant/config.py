@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default.yaml"
 USER_CONFIG_PATH = PROJECT_ROOT / "config" / "user.yaml"
+_PROD_USER_CONFIG_PATH = PROJECT_ROOT / "config" / "user.yaml"
 LOCAL_CONFIG_PATH = PROJECT_ROOT / "config" / "local.yaml"
 
 logger = logging.getLogger(__name__)
@@ -476,11 +477,11 @@ def save_user_config(
     allow_legacy_write: bool = False,
 ) -> Path:
     """Deprecated: production writes to config/user.yaml are blocked in favor of SQLite config_drafts."""
-    if user_path is None and not allow_legacy_write:
+    u_path = user_path or USER_CONFIG_PATH
+    if u_path.resolve() == _PROD_USER_CONFIG_PATH.resolve() and not allow_legacy_write:
         raise RuntimeError(
             "save_user_config 已废弃：生产环境禁止直接写入 config/user.yaml，请通过 ReleaseRepository 草稿与发布流变更配置。"
         )
-    u_path = user_path or USER_CONFIG_PATH
     existing: dict[str, Any] = {}
     if u_path.exists():
         existing = yaml.safe_load(u_path.read_text(encoding="utf-8")) or {}

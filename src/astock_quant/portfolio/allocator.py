@@ -230,9 +230,11 @@ def allocate_orders(
     executable_only: bool = False,
     is_rebalance_day: bool = True,
     position_held_days: dict[str, int] | None = None,
+    protected_codes: set[str] | None = None,
 ) -> list[OrderPlan]:
     """Translate scored signals + risk checks into executable A-share OrderPlans."""
     active_profile = profile or config.active_risk_profile
+    protected_set = set(protected_codes or ())
     pos_map = {p.code: p for p in summary.positions}
     sig_map = {s.code: s for s in signals}
     equity_ranked = sorted(
@@ -1128,6 +1130,50 @@ def allocate_orders(
             post_sell_use_regime[sig.code] = bool(sig.use_market_regime)
 
         if is_rebalance_day and sig.action == SignalAction.BUY and sig.risk.can_buy_today:
+            if sig.code in protected_set:
+                prot_msg = "脱池保护态持仓：禁止新增买入或加仓，仅允许风控止损/减仓退出"
+                if not fast_mode:
+                    plans.append(
+                        OrderPlan(
+                            code=sig.code,
+                            name=sig.name,
+                            asset_type=sig.asset_type,
+                            action=SignalAction.HOLD if pos is not None else SignalAction.WAIT,
+                            side=None,
+                            score=sig.score,
+                            current_shares=current_shares,
+                            available_shares=available_shares,
+                            target_shares=current_shares,
+                            delta_shares=0,
+                            ref_price=price,
+                            est_gross_amount=0.0,
+                            est_fee=0.0,
+                            est_net_cash=0.0,
+                            current_weight=current_weight,
+                            target_weight=current_weight,
+                            executable=False,
+                            reasons=_dedupe([*sig.breakdown.reasons, prot_msg]),
+                            warnings=_dedupe([*sig.risk.warnings, prot_msg]),
+                            hard_stop_price=sig.risk.hard_stop_price,
+                            trailing_stop_price=sig.risk.trailing_stop_price,
+                            next_buy_trigger_price=sig.next_buy_trigger_price,
+                            next_sell_trigger_price=sig.next_sell_trigger_price,
+                        )
+                    )
+                _record_risk_event(
+                    risk_events,
+                    trade_date=sig.trade_date or event_trade_date,
+                    code=sig.code,
+                    rule_name="PROTECTED_HOLDING_NO_BUY",
+                    action_taken="BLOCK_BUY",
+                    ref_price=price,
+                    notional_amount=0.0,
+                    detail="" if fast_mode else prot_msg,
+                    fast_construct=fast_mode,
+                )
+                handled_codes.add(sig.code)
+                continue
+
             if sig.use_market_regime and drawdown_guard is not None and drawdown_guard.halt_new_buys:
                 guard_msg = drawdown_guard.message or "触发账户回撤熔断，暂停新开仓"
                 if not fast_mode:

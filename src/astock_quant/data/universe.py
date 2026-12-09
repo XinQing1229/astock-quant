@@ -369,27 +369,34 @@ def decouple_etf_pool(
     db: QuantDB,
     *,
     keep_defensive_only: bool = True,
-) -> dict[str, int]:
+    items: list[WatchlistItem] | None = None,
+    write_watchlist: bool = True,
+) -> dict[str, Any]:
     """Disable mixed A-share equity ETFs & duplicate high-vol ETFs while preserving held positions."""
     held_codes = db.list_all_held_codes()
     defensive_codes = {normalize_code(str(e["code"]), is_index=False) for e in DEFENSIVE_ETFS}
-    items = db.list_watchlist(enabled_only=False)
+    source_items = list(items) if items is not None else db.list_watchlist(enabled_only=False)
     to_update: list[WatchlistItem] = []
+    updated_map: dict[str, WatchlistItem] = {it.code: it for it in source_items}
     deactivated = 0
     protected = 0
 
-    for it in items:
+    for it in source_items:
         if it.asset_type != AssetType.ETF:
             continue
         if keep_defensive_only and it.code not in defensive_codes:
             if it.code in held_codes:
                 protected += 1
+                prot_item = it.model_copy(update={"enabled": True, "protected_holding": True})
+                updated_map[it.code] = prot_item
                 continue
             if it.enabled:
-                to_update.append(it.model_copy(update={"enabled": False}))
+                dis_item = it.model_copy(update={"enabled": False})
+                to_update.append(dis_item)
+                updated_map[it.code] = dis_item
                 deactivated += 1
 
-    existing_map = {it.code: it for it in items}
+    existing_map = {it.code: it for it in source_items}
     added_def = 0
     inst_updates: list[InstrumentMeta] = []
     for etf in DEFENSIVE_ETFS:
@@ -399,18 +406,18 @@ def decouple_etf_pool(
         old = existing_map.get(code)
         if old is None:
             added_def += 1
-        to_update.append(
-            WatchlistItem(
-                code=code,
-                name=name,
-                asset_type=AssetType.ETF,
-                limit_pct=default_limit_pct(code, AssetType.ETF, name),
-                use_market_regime=False,
-                enabled=True,
-                notes=_format_universe_notes(old.notes if old else "", {"defensive_etf"}),
-                benchmark_code="SH000300",
-            )
+        def_item = WatchlistItem(
+            code=code,
+            name=name,
+            asset_type=AssetType.ETF,
+            limit_pct=default_limit_pct(code, AssetType.ETF, name),
+            use_market_regime=False,
+            enabled=True,
+            notes=_format_universe_notes(old.notes if old else "", {"defensive_etf"}),
+            benchmark_code="SH000300",
         )
+        to_update.append(def_item)
+        updated_map[code] = def_item
         inst_updates.append(
             build_instrument_meta(
                 code=code,
@@ -422,14 +429,17 @@ def decouple_etf_pool(
             )
         )
 
-    if to_update:
+    if write_watchlist and to_update:
         db.upsert_watchlist_batch(to_update)
     if inst_updates:
         db.upsert_instruments_batch(inst_updates, overwrite_manual_fields=False)
-    return {"deactivated": deactivated, "protected": protected, "defensive_added": added_def}
+    res: dict[str, Any] = {"deactivated": deactivated, "protected": protected, "defensive_added": added_def}
+    if not write_watchlist:
+        res["items"] = [updated_map[c] for c in sorted(updated_map)]
+    return res
 
 
-def sync_universe_to_db(
+def _resolve_universe_items_internal(
     db: QuantDB,
     *,
     presets: list[str] | None = None,
@@ -445,15 +455,21 @@ def sync_universe_to_db(
     constituent_fetcher: Callable[[str], list[dict[str, str]]] | None = None,
     metadata_fetcher: Callable[[list[str] | None], dict[str, dict[str, str]]] | None = None,
     float_mv_fetcher: Callable[[list[str] | None], dict[str, float]] | None = None,
-) -> UniverseSyncResult:
-    """Sync index constituent stocks and curated/defensive ETFs into watchlist + instruments + PIT snapshots."""
+    existing_items: list[WatchlistItem] | None = None,
+    write_watchlist: bool = True,
+) -> tuple[list[WatchlistItem], UniverseSyncResult]:
     raw_presets = [p.strip().lower() for p in (presets or ["hs300"]) if p and p.strip()]
     eff_presets = expand_presets(raw_presets)
     fetch_cons = constituent_fetcher or fetch_index_constituents
     fetch_meta = metadata_fetcher or fetch_stock_metadata_map
 
     warnings: list[str] = []
-    existing_wl = {item.code: item for item in db.list_watchlist(enabled_only=False)}
+    existing_list = (
+        list(existing_items)
+        if existing_items is not None
+        else (db.list_watchlist(enabled_only=False) if write_watchlist else [])
+    )
+    existing_wl = {item.code: item for item in existing_list}
     existing_inst = db.get_instruments_batch(list(existing_wl.keys()))
     held_codes = db.list_all_held_codes()
 
@@ -524,7 +540,7 @@ def sync_universe_to_db(
             spec["tags"].add("defensive_etf" if defensive_etfs_only else "etf")  # type: ignore[attr-defined]
 
     if not merged:
-        return UniverseSyncResult(
+        return list(existing_list), UniverseSyncResult(
             presets=eff_presets,
             warnings=warnings or ["未拉取到任何可用标的数据，自选池未变更"],
         )
@@ -660,6 +676,7 @@ def sync_universe_to_db(
     # Constituent exit protection: deactivate removed universe items ONLY if not currently held
     deactivated_count = 0
     protected_held_codes: list[str] = []
+    resolved_map: dict[str, WatchlistItem] = {it.code: it for it in wl_to_upsert}
     if deactivate_removed:
         imported_codes = set(merged.keys())
         for code, old_wl in existing_wl.items():
@@ -667,17 +684,46 @@ def sync_universe_to_db(
                 continue
             tags = _parse_universe_tags(old_wl.notes)
             if not tags:
+                resolved_map[code] = old_wl
                 continue  # Never deactivate user manually-added symbols
             if code in held_codes:
                 protected_held_codes.append(code)
+                prot_item = old_wl.model_copy(update={"enabled": True, "protected_holding": True})
+                resolved_map[code] = prot_item
                 if not old_wl.enabled:
-                    wl_to_upsert.append(old_wl.model_copy(update={"enabled": True}))
+                    wl_to_upsert.append(prot_item)
                 continue
             if old_wl.enabled:
-                wl_to_upsert.append(old_wl.model_copy(update={"enabled": False}))
+                dis_item = old_wl.model_copy(update={"enabled": False})
+                wl_to_upsert.append(dis_item)
                 deactivated_count += 1
+    else:
+        for code, old_wl in existing_wl.items():
+            if code not in resolved_map:
+                resolved_map[code] = old_wl
 
-    db.upsert_watchlist_batch(wl_to_upsert)
+    if not write_watchlist:
+        for hc in sorted(held_codes):
+            if hc in resolved_map:
+                continue
+            meta = db.get_instrument(hc)
+            atype = meta.asset_type if meta else detect_asset_type(hc)
+            nm = meta.name if meta else hc
+            protected_held_codes.append(hc)
+            resolved_map[hc] = WatchlistItem(
+                code=hc,
+                name=nm,
+                asset_type=atype,
+                limit_pct=meta.limit_pct if meta else default_limit_pct(hc, atype, nm),
+                use_market_regime=default_use_market_regime(hc, atype),
+                enabled=True,
+                protected_holding=True,
+                notes="protected_holding:removed_from_universe",
+                benchmark_code=(meta.benchmark_code if meta and meta.benchmark_code else default_style_benchmark(hc, atype, nm, style_benchmarks)),
+            )
+
+    if write_watchlist:
+        db.upsert_watchlist_batch(wl_to_upsert)
     db.upsert_instruments_batch(inst_to_upsert, overwrite_manual_fields=False)
     status_records: list[SecurityStatusRecord] = []
     for meta in inst_to_upsert:
@@ -706,16 +752,98 @@ def sync_universe_to_db(
     if save_snapshot and snap_rows:
         db.upsert_universe_snapshots(snap_rows)
 
-    return UniverseSyncResult(
+    resolved_items = [resolved_map[c] for c in sorted(resolved_map)]
+    result = UniverseSyncResult(
         presets=eff_presets,
         total_imported=len(merged),
         added_count=added_count,
         updated_count=updated_count,
         deactivated_count=deactivated_count,
-        protected_held_codes=sorted(protected_held_codes),
+        protected_held_codes=sorted(set(protected_held_codes)),
         industry_filled_count=industry_filled_count,
         warnings=warnings,
     )
+    return resolved_items, result
+
+
+def resolve_draft_universe_items(
+    db: QuantDB,
+    *,
+    presets: list[str] | None = None,
+    include_etfs: bool = True,
+    defensive_etfs_only: bool = False,
+    exclude_beijing_exchange: bool = True,
+    save_snapshot: bool = True,
+    snapshot_date: str | None = None,
+    universe_name: str | None = None,
+    deactivate_removed: bool = True,
+    enrich_metadata: bool = True,
+    style_benchmarks: dict[str, str] | None = None,
+    constituent_fetcher: Callable[[str], list[dict[str, str]]] | None = None,
+    metadata_fetcher: Callable[[list[str] | None], dict[str, dict[str, str]]] | None = None,
+    float_mv_fetcher: Callable[[list[str] | None], dict[str, float]] | None = None,
+    existing_items: list[WatchlistItem] | None = None,
+) -> tuple[list[WatchlistItem], UniverseSyncResult]:
+    """Resolve universe constituents for a config draft without mutating legacy watchlist."""
+    return _resolve_universe_items_internal(
+        db,
+        presets=presets,
+        include_etfs=include_etfs,
+        defensive_etfs_only=defensive_etfs_only,
+        exclude_beijing_exchange=exclude_beijing_exchange,
+        save_snapshot=save_snapshot,
+        snapshot_date=snapshot_date,
+        universe_name=universe_name,
+        deactivate_removed=deactivate_removed,
+        enrich_metadata=enrich_metadata,
+        style_benchmarks=style_benchmarks,
+        constituent_fetcher=constituent_fetcher,
+        metadata_fetcher=metadata_fetcher,
+        float_mv_fetcher=float_mv_fetcher,
+        existing_items=existing_items,
+        write_watchlist=False,
+    )
+
+
+def sync_universe_to_db(
+    db: QuantDB,
+    *,
+    presets: list[str] | None = None,
+    include_etfs: bool = True,
+    defensive_etfs_only: bool = False,
+    exclude_beijing_exchange: bool = True,
+    save_snapshot: bool = True,
+    snapshot_date: str | None = None,
+    universe_name: str | None = None,
+    deactivate_removed: bool = True,
+    enrich_metadata: bool = True,
+    style_benchmarks: dict[str, str] | None = None,
+    constituent_fetcher: Callable[[str], list[dict[str, str]]] | None = None,
+    metadata_fetcher: Callable[[list[str] | None], dict[str, dict[str, str]]] | None = None,
+    float_mv_fetcher: Callable[[list[str] | None], dict[str, float]] | None = None,
+    existing_items: list[WatchlistItem] | None = None,
+    write_watchlist: bool = True,
+) -> UniverseSyncResult:
+    """Sync index constituent stocks and curated/defensive ETFs into instruments + PIT snapshots (and optional legacy watchlist)."""
+    _, result = _resolve_universe_items_internal(
+        db,
+        presets=presets,
+        include_etfs=include_etfs,
+        defensive_etfs_only=defensive_etfs_only,
+        exclude_beijing_exchange=exclude_beijing_exchange,
+        save_snapshot=save_snapshot,
+        snapshot_date=snapshot_date,
+        universe_name=universe_name,
+        deactivate_removed=deactivate_removed,
+        enrich_metadata=enrich_metadata,
+        style_benchmarks=style_benchmarks,
+        constituent_fetcher=constituent_fetcher,
+        metadata_fetcher=metadata_fetcher,
+        float_mv_fetcher=float_mv_fetcher,
+        existing_items=existing_items,
+        write_watchlist=write_watchlist,
+    )
+    return result
 
 
 # Official 31 Shenwan (申万2021) Level-1 industries
@@ -1022,20 +1150,81 @@ def fetch_fundamental_risk_map(
     return out
 
 
+def _items_from_codes_or_db(
+    db: QuantDB,
+    *,
+    codes: list[str] | None = None,
+    items: list[WatchlistItem] | None = None,
+) -> list[WatchlistItem]:
+    if items is not None:
+        resolved = list(items)
+        if codes:
+            wanted = {normalize_code(c) for c in codes}
+            resolved = [it for it in resolved if it.code in wanted]
+        return resolved
+    if codes is not None:
+        norm_codes = list(dict.fromkeys(normalize_code(c) for c in codes if c))
+        inst_map = db.get_instruments_batch(norm_codes)
+        wl_map = {it.code: it for it in db.list_watchlist(enabled_only=False)}
+        out: list[WatchlistItem] = []
+        for c in norm_codes:
+            if c in wl_map:
+                out.append(wl_map[c])
+            elif c in inst_map:
+                m = inst_map[c]
+                out.append(
+                    WatchlistItem(
+                        code=m.code,
+                        name=m.name,
+                        asset_type=m.asset_type,
+                        limit_pct=m.limit_pct,
+                        use_market_regime=default_use_market_regime(m.code, m.asset_type),
+                        enabled=True,
+                        benchmark_code=m.benchmark_code,
+                    )
+                )
+            else:
+                atype = detect_asset_type(c)
+                out.append(
+                    WatchlistItem(
+                        code=c,
+                        name=c,
+                        asset_type=atype,
+                        limit_pct=default_limit_pct(c, atype, c),
+                        use_market_regime=default_use_market_regime(c, atype),
+                        enabled=True,
+                    )
+                )
+        return out
+    wl_items = db.list_watchlist(enabled_only=False)
+    if wl_items:
+        return wl_items
+    return [
+        WatchlistItem(
+            code=m.code,
+            name=m.name,
+            asset_type=m.asset_type,
+            limit_pct=m.limit_pct,
+            use_market_regime=default_use_market_regime(m.code, m.asset_type),
+            enabled=True,
+            benchmark_code=m.benchmark_code,
+        )
+        for m in db.list_instruments()
+    ]
+
+
 def refresh_fundamental_risk_to_db(
     db: QuantDB,
     *,
     codes: list[str] | None = None,
+    items: list[WatchlistItem] | None = None,
     as_of_date: str | None = None,
     risk_fetcher: Callable[[list[str] | None], dict[str, tuple[bool, str]]] | None = None,
     update_latest_snapshot: bool = True,
 ) -> dict[str, object]:
     """Run quarterly fundamental risk screening and persist flags to `instruments` & latest snapshot."""
-    items = db.list_watchlist(enabled_only=False)
-    if codes:
-        wanted = {normalize_code(c) for c in codes}
-        items = [it for it in items if it.code in wanted]
-    stock_items = [it for it in items if it.asset_type == AssetType.STOCK]
+    resolved_items = _items_from_codes_or_db(db, codes=codes, items=items)
+    stock_items = [it for it in resolved_items if it.asset_type == AssetType.STOCK]
     if not stock_items:
         return {"total": 0, "evaluated": 0, "flagged": 0, "flagged_codes": []}
 
@@ -1094,24 +1283,22 @@ def refresh_fundamental_risk_to_db(
     }
 
 
-def enrich_watchlist_metadata(
+def enrich_instruments_metadata(
     db: QuantDB,
     *,
     codes: list[str] | None = None,
+    items: list[WatchlistItem] | None = None,
     prefer_sw_industry: bool = True,
     style_benchmarks: dict[str, str] | None = None,
     metadata_fetcher: Callable[[list[str] | None], dict[str, dict[str, str]]] | None = None,
     sw_industry_fetcher: Callable[[list[str] | None], dict[str, str]] | None = None,
 ) -> dict[str, int]:
-    """Refresh SW Level-1 industry, ST status, limit_pct, and listing dates for watchlist symbols."""
-    items = db.list_watchlist(enabled_only=False)
-    if codes:
-        wanted = {normalize_code(c) for c in codes}
-        items = [it for it in items if it.code in wanted]
-    if not items:
+    """Refresh SW Level-1 industry, ST status, limit_pct, and listing dates in `instruments`."""
+    resolved_items = _items_from_codes_or_db(db, codes=codes, items=items)
+    if not resolved_items:
         return {"total": 0, "updated": 0, "industry_filled": 0}
 
-    stock_codes = [it.code for it in items if it.asset_type == AssetType.STOCK]
+    stock_codes = [it.code for it in resolved_items if it.asset_type == AssetType.STOCK]
     fetch_meta = metadata_fetcher or fetch_stock_metadata_map
     bulk_meta = fetch_meta(stock_codes) if stock_codes else {}
     sw_map: dict[str, str] = {}
@@ -1122,7 +1309,7 @@ def enrich_watchlist_metadata(
         except Exception as exc:
             logger.debug("SW industry fetch failed, falling back to CSRC normalization: %s", exc)
 
-    existing_inst = db.get_instruments_batch([it.code for it in items])
+    existing_inst = db.get_instruments_batch([it.code for it in resolved_items])
     etf_industry_map = {
         normalize_code(str(e["code"]), is_index=False): str(e.get("industry") or "ETF")
         for e in CURATED_ETFS
@@ -1130,7 +1317,7 @@ def enrich_watchlist_metadata(
 
     inst_updates: list[InstrumentMeta] = []
     industry_filled = 0
-    for it in items:
+    for it in resolved_items:
         old = existing_inst.get(it.code)
         extra = bulk_meta.get(it.code, {})
         resolved_name = str(extra.get("name") or it.name or it.code).strip()
@@ -1170,10 +1357,32 @@ def enrich_watchlist_metadata(
 
     db.upsert_instruments_batch(inst_updates, overwrite_manual_fields=prefer_sw_industry)
     return {
-        "total": len(items),
+        "total": len(resolved_items),
         "updated": len(inst_updates),
         "industry_filled": industry_filled,
     }
+
+
+def enrich_watchlist_metadata(
+    db: QuantDB,
+    *,
+    codes: list[str] | None = None,
+    items: list[WatchlistItem] | None = None,
+    prefer_sw_industry: bool = True,
+    style_benchmarks: dict[str, str] | None = None,
+    metadata_fetcher: Callable[[list[str] | None], dict[str, dict[str, str]]] | None = None,
+    sw_industry_fetcher: Callable[[list[str] | None], dict[str, str]] | None = None,
+) -> dict[str, int]:
+    """Backward-compatible alias for `enrich_instruments_metadata`."""
+    return enrich_instruments_metadata(
+        db,
+        codes=codes,
+        items=items,
+        prefer_sw_industry=prefer_sw_industry,
+        style_benchmarks=style_benchmarks,
+        metadata_fetcher=metadata_fetcher,
+        sw_industry_fetcher=sw_industry_fetcher,
+    )
 
 
 def _generate_quarterly_snapshot_dates(
@@ -1263,6 +1472,7 @@ def backfill_universe_snapshots_to_db(
     allow_non_pit_fallback: bool = False,
     historical_constituent_fetcher: Callable[[str, str], list[dict[str, str]]] | None = None,
     risk_fetcher: Callable[[list[str] | None, str], dict[str, tuple[bool, str]]] | None = None,
+    fallback_items: list[WatchlistItem] | None = None,
 ) -> dict[str, object]:
     """Backfill historical quarterly PIT universe snapshots to reduce survivorship bias in backtests.
 
@@ -1299,7 +1509,11 @@ def backfill_universe_snapshots_to_db(
     else:
         fetcher = historical_constituent_fetcher
     all_inst = {m.code: m for m in db.list_instruments()}
-    all_wl = db.list_watchlist(enabled_only=False)
+    all_wl = (
+        list(fallback_items)
+        if fallback_items is not None
+        else _items_from_codes_or_db(db)
+    )
     stock_wl = [it for it in all_wl if it.asset_type == AssetType.STOCK]
 
     warnings: list[str] = []
@@ -1402,15 +1616,21 @@ def audit_pit_snapshot_coverage(
     *,
     start_date: str | None = None,
     end_date: str | None = None,
+    tracked_items: list[WatchlistItem] | None = None,
 ) -> dict[str, object]:
-    """Audit PIT universe_snapshots against daily_bars and enabled watchlist (D0-5)."""
+    """Audit PIT universe_snapshots against daily_bars and tracked universe stocks (D0-5)."""
     snaps = db.list_universe_snapshots_range(end_date=end_date)
     if start_date:
         snaps = {dt: m for dt, m in snaps.items() if dt >= start_date}
     bar_codes = set(db.list_bar_codes())
+    source_items = (
+        [it for it in tracked_items if it.enabled]
+        if tracked_items is not None
+        else db.list_watchlist(enabled_only=True)
+    )
     enabled_stocks = {
         it.code
-        for it in db.list_watchlist(enabled_only=True)
+        for it in source_items
         if it.asset_type == AssetType.STOCK and it.use_market_regime
     }
 

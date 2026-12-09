@@ -45,6 +45,8 @@ from astock_quant.models import (
     AssetType,
     BacktestResult,
     CashFlowRecord,
+    ConfirmOrderEntry,
+    ConfirmTradesResponse,
     CorporateAction,
     DailyPnlBreakdown,
     DailyWorkflowResult,
@@ -54,8 +56,11 @@ from astock_quant.models import (
     ExperimentRecord,
     FactorBreakdown,
     FactorLabResult,
+    FrontDecisionDTO,
+    FrontSymbolDetailDTO,
     HistoryFreshnessResult,
     InstrumentMeta,
+    OrderConfirmationRecord,
     OrderPlan,
     OrderSide,
     Position,
@@ -103,18 +108,97 @@ class QuantService:
         config: AppConfig | None = None,
         db_path: Path | str | None = None,
         market_data: MarketDataService | None = None,
+        *,
+        db: QuantDB | None = None,
+        tracked_items: list[WatchlistItem] | None = None,
+        release_id: int | None = None,
+        release_version_tag: str = "",
+        release_content_hash: str = "",
+        is_draft: bool = False,
     ) -> None:
         bootstrap_strategies()
         self.config = config or load_config()
-        resolved_db = Path(db_path) if db_path else self.config.resolve_db_path()
-        self.db = QuantDB(
-            resolved_db,
-            busy_timeout_ms=self.config.database.busy_timeout_ms,
-            synchronous=self.config.database.synchronous,
+        if db is not None:
+            self.db = db
+        else:
+            resolved_db = Path(db_path) if db_path else self.config.resolve_db_path()
+            self.db = QuantDB(
+                resolved_db,
+                busy_timeout_ms=self.config.database.busy_timeout_ms,
+                synchronous=self.config.database.synchronous,
+            )
+        self._tracked_items: list[WatchlistItem] | None = (
+            list(tracked_items) if tracked_items is not None else None
         )
+        self.release_id: int | None = release_id
+        self.release_version_tag: str = str(release_version_tag or "")
+        self.release_content_hash: str = str(release_content_hash or "")
+        self.is_draft: bool = bool(is_draft)
         self.market_data = market_data or MarketDataService(self.db, self.config)
         # LedgerManager.__init__ already ensures default paper/live accounts exist (R1-6).
         self.ledger = LedgerManager(self.db, self.config)
+
+    @classmethod
+    def for_release(
+        cls,
+        db: QuantDB,
+        infra_config: AppConfig,
+        release_id: int | None = None,
+        *,
+        market_data: MarketDataService | None = None,
+    ) -> QuantService:
+        """Build a stateless release-bound QuantService (Fail-Closed when no active release exists)."""
+        from astock_quant.storage.releases import (
+            MissingActiveReleaseError,
+            ReleaseRepository,
+        )
+
+        repo = ReleaseRepository(db)
+        if release_id is None:
+            release = repo.get_active_release()
+        else:
+            release = repo.get_release(int(release_id))
+            if release is None:
+                raise MissingActiveReleaseError(f"Release #{release_id} 不存在。")
+        eff_config = repo.build_app_config_from_release(infra_config, release)
+        tracked = [WatchlistItem.model_validate(item) for item in release.resolved_universe_json]
+        return cls(
+            config=eff_config,
+            db=db,
+            market_data=market_data,
+            tracked_items=tracked,
+            release_id=release.release_id,
+            release_version_tag=release.version_tag,
+            release_content_hash=release.content_hash,
+            is_draft=False,
+        )
+
+    @classmethod
+    def for_draft(
+        cls,
+        db: QuantDB,
+        infra_config: AppConfig,
+        draft_id: str = "default",
+        *,
+        market_data: MarketDataService | None = None,
+    ) -> QuantService:
+        """Build a stateless draft-bound QuantService for studio research/backtest/preview."""
+        from astock_quant.storage.releases import ReleaseRepository
+
+        repo = ReleaseRepository(db)
+        draft = repo.get_draft(draft_id)
+        eff_config = repo.build_app_config_from_draft(infra_config, draft)
+        tracked = [WatchlistItem.model_validate(item) for item in draft.resolved_universe_json]
+        return cls(
+            config=eff_config,
+            db=db,
+            market_data=market_data,
+            tracked_items=tracked,
+            release_id=None,
+            release_version_tag=f"draft:{draft.draft_id}@r{draft.revision}",
+            release_content_hash="",
+            is_draft=True,
+        )
 
     def reload_config(self) -> AppConfig:
         self.config = load_config()
@@ -164,6 +248,10 @@ class QuantService:
     # ---------- Watchlist ----------
 
     def list_watchlist(self, enabled_only: bool = True) -> list[WatchlistItem]:
+        if self._tracked_items is not None:
+            return [
+                it for it in self._tracked_items if (it.enabled or not enabled_only)
+            ]
         return self.db.list_watchlist(enabled_only=enabled_only)
 
     def get_watchlist_item(self, code: str) -> WatchlistItem | None:
@@ -390,7 +478,10 @@ class QuantService:
     # ---------- Market Data ----------
 
     def _collect_tracked_items(self, account: str | None = None) -> list[WatchlistItem]:
-        items = list(self.db.list_watchlist(enabled_only=True))
+        if self._tracked_items is not None:
+            items = [it for it in self._tracked_items if it.enabled]
+        else:
+            items = list(self.db.list_watchlist(enabled_only=True))
         seen = {i.code for i in items}
         accounts = [account] if account else [a["account"] for a in self.db.list_accounts()]
         for acct in accounts:
@@ -404,7 +495,8 @@ class QuantService:
                             limit_pct=default_limit_pct(pos.code, pos.asset_type, pos.name),
                             use_market_regime=default_use_market_regime(pos.code, pos.asset_type),
                             enabled=True,
-                            notes="当前持仓自动纳入风控监控",
+                            protected_holding=True,
+                            notes="脱池持仓保护态（仅风控监控与退出，禁止开仓/加仓）",
                         )
                     )
                     seen.add(pos.code)
@@ -708,6 +800,7 @@ class QuantService:
                     round(float(i.limit_pct), 4),
                     bool(i.use_market_regime),
                     i.benchmark_code,
+                    bool(getattr(i, "protected_holding", False)),
                 ]
                 for i in tracked_items
             ],
@@ -748,7 +841,10 @@ class QuantService:
         sum_cash_flows = round(float(self.db.sum_cash_flows(account)), 4)
 
         payload: dict[str, Any] = {
-            "schema_version": 2,
+            "schema_version": 3,
+            "release_id": self.release_id,
+            "release_content_hash": self.release_content_hash,
+            "is_draft": self.is_draft,
             "profile": resolved_profile,
             "profile_config": base_profile.model_dump() if base_profile is not None else {},
             "strategy": eff_config.strategy.model_dump(),
@@ -787,6 +883,7 @@ class QuantService:
             account,
             mode=mode,
             profile_name=resolved_profile,
+            release_id=self.release_id,
         )
         if not cached:
             return None
@@ -1160,7 +1257,8 @@ class QuantService:
         t_bars_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         t_score_start = time.perf_counter()
 
-        regime_codes = [it.code for it in items if it.use_market_regime]
+        scoring_items = [it for it in items if not getattr(it, "protected_holding", False)]
+        regime_codes = [it.code for it in scoring_items if it.use_market_regime]
         breadth_span = max(1, int(getattr(eff_config.strategy, "regime_breadth_ema_span", 3)))
         breadth_df = compute_market_breadth_series(bars_by_code, regime_codes, ema_span=breadth_span)
         day_b20: float | None = None
@@ -1172,7 +1270,7 @@ class QuantService:
             if pd.notna(b_row.get("breadth_ma60")):
                 day_b60 = float(b_row["breadth_ma60"])
 
-        style_weights = compute_style_weights(items, eff_config.market.style_benchmarks)
+        style_weights = compute_style_weights(scoring_items or items, eff_config.market.style_benchmarks)
         instruments_map = self.db.get_instruments_batch(item_codes)
         ca_batch = self.db.list_corporate_actions_batch(item_codes)
         sync_states_map = self.db.get_sync_states_batch(item_codes)
@@ -1196,8 +1294,10 @@ class QuantService:
         ds_hash: str | None = None
         if mode == "review" and not is_any_preview:
             ds_hash = str(self.db.compute_current_data_version().get("dataset_hash") or "") or None
+        # Kernel Zero-Intrusion (G5): protected_holding items are excluded from cross-sectional scoring
+        # so they never contaminate universe z-scores/rankings, while still evaluated for exits/stops.
         cross_breakdowns = pipeline.score_cross_section(
-            items=items,
+            items=scoring_items,
             bars_by_code=bars_by_code,
             as_of_date=as_of_date,
             benchmark_df=bench_dfs.get(primary_bench),
@@ -1554,6 +1654,7 @@ class QuantService:
                 lookback=eff_config.strategy.vol_lookback_days,
             )
 
+        protected_codes = {it.code for it in items if getattr(it, "protected_holding", False)}
         fee_config = self.ledger.get_account_fees(account)
         orders = allocate_orders(
             signals=signals,
@@ -1571,6 +1672,7 @@ class QuantService:
             quotes=quotes if (mode == "preclose" and quotes) else None,
             is_rebalance_day=is_rebal_day,
             position_held_days=position_held_days,
+            protected_codes=protected_codes or None,
         )
 
         items_by_code = {item.code: item for item in items}
@@ -1632,6 +1734,7 @@ class QuantService:
                 before_date=as_of_date,
                 mode="review",
                 profile_name=resolved_profile,
+                release_id=self.release_id,
             )
             prev_rep: DecisionReport | None = None
             if prev_raw:
@@ -1671,11 +1774,15 @@ class QuantService:
             as_of_date=as_of_date,
         )
 
+        eff_release_id = int(self.release_id or 0)
         report = DecisionReport(
             account=account,
             mode=mode,
             profile_name=resolved_profile,
             state_fingerprint=state_fingerprint,
+            release_id=self.release_id,
+            version_tag=self.release_version_tag,
+            content_hash=self.release_content_hash,
             as_of_date=as_of_date,
             generated_at=now_cn_iso(),
             is_intraday_preview=is_any_preview,
@@ -1732,15 +1839,25 @@ class QuantService:
                     mode,
                     report.model_dump(),
                     profile_name=resolved_profile,
+                    release_id=eff_release_id,
                 )
         elif save_report:
-            self.db.save_signal_report(
-                account,
-                as_of_date,
-                mode,
-                report.model_dump(),
-                profile_name=resolved_profile,
-            )
+            with self.db.transaction():
+                self.db.save_signal_report(
+                    account,
+                    as_of_date,
+                    mode,
+                    report.model_dump(),
+                    profile_name=resolved_profile,
+                    release_id=eff_release_id,
+                )
+                if mode == "preclose":
+                    self._sync_preclose_order_confirmations(
+                        account=account,
+                        trade_date=as_of_date,
+                        release_id=eff_release_id,
+                        orders=orders,
+                    )
         t_persist_ms = round((time.perf_counter() - t_persist_start) * 1000.0, 2)
         t_total_ms = round((time.perf_counter() - t_total) * 1000.0, 2)
         logger.info(
@@ -2106,6 +2223,109 @@ class QuantService:
 
     # ---------- One-Click Preclose Order Confirmation ----------
 
+    def _sync_preclose_order_confirmations(
+        self,
+        *,
+        account: str,
+        trade_date: str,
+        release_id: int,
+        orders: list[OrderPlan],
+    ) -> None:
+        """Sync executable preclose orders into `order_confirmations` and supersede prior releases."""
+        self.db.mark_order_confirmations_superseded(
+            account,
+            trade_date,
+            active_release_id=int(release_id),
+        )
+        trades_today = self.db.list_trades_on_date(account, trade_date)
+        filled_shares: dict[tuple[str, OrderSide], int] = {}
+        trade_ids: dict[tuple[str, OrderSide], list[int]] = {}
+        for tr in trades_today:
+            key = (tr.code, tr.side)
+            filled_shares[key] = filled_shares.get(key, 0) + int(tr.shares)
+            if tr.id is not None:
+                trade_ids.setdefault(key, []).append(int(tr.id))
+
+        for order in orders:
+            if not order.executable or order.delta_shares == 0 or order.side is None:
+                continue
+            suggested = abs(int(order.delta_shares))
+            existing = self.db.get_order_confirmation(
+                account, trade_date, int(release_id), order.code, order.side
+            )
+            if existing is not None and existing.status == "skipped":
+                continue
+            confirmed = filled_shares.get((order.code, order.side), 0)
+            remaining = max(0, suggested - confirmed)
+            if remaining == 0:
+                status = "filled"
+            elif confirmed > 0:
+                status = "partial"
+            else:
+                status = "pending"
+            self.db.upsert_order_confirmation(
+                OrderConfirmationRecord(
+                    account=account,
+                    trade_date=trade_date,
+                    release_id=int(release_id),
+                    code=order.code,
+                    side=order.side,
+                    suggested_shares=suggested,
+                    confirmed_shares=confirmed,
+                    remaining_shares=remaining,
+                    status=status,
+                    trade_ids=trade_ids.get((order.code, order.side), []),
+                )
+            )
+
+    def _refresh_order_confirmation_row(
+        self,
+        *,
+        account: str,
+        trade_date: str,
+        release_id: int,
+        code: str,
+        side: OrderSide,
+        suggested_shares: int | None = None,
+    ) -> OrderConfirmationRecord:
+        existing = self.db.get_order_confirmation(account, trade_date, int(release_id), code, side)
+        trades_today = [
+            tr
+            for tr in self.db.list_trades_on_date(account, trade_date)
+            if tr.code == code and tr.side == side
+        ]
+        confirmed = sum(int(tr.shares) for tr in trades_today)
+        tids = [int(tr.id) for tr in trades_today if tr.id is not None]
+        eff_suggested = (
+            int(suggested_shares)
+            if suggested_shares is not None
+            else (existing.suggested_shares if existing is not None else confirmed)
+        )
+        remaining = max(0, eff_suggested - confirmed)
+        if existing is not None and existing.status == "skipped" and confirmed == 0:
+            status = "skipped"
+            remaining = 0
+        elif remaining == 0 and (eff_suggested > 0 or confirmed > 0):
+            status = "filled"
+        elif confirmed > 0:
+            status = "partial"
+        else:
+            status = "pending"
+        rec = OrderConfirmationRecord(
+            account=account,
+            trade_date=trade_date,
+            release_id=int(release_id),
+            code=code,
+            side=side,
+            suggested_shares=eff_suggested,
+            confirmed_shares=confirmed,
+            remaining_shares=remaining,
+            status=status,
+            trade_ids=tids,
+        )
+        self.db.upsert_order_confirmation(rec)
+        return rec
+
     def _get_skipped_order_keys(self, account: str, trade_date: str) -> set[str]:
         raw = self.db.get_meta(f"skipped_orders:{account}:{trade_date}")
         if not raw:
@@ -2122,6 +2342,8 @@ class QuantService:
         trade_date: str,
         code: str,
         side: OrderSide,
+        *,
+        release_id: int | None = None,
     ) -> None:
         norm = normalize_code(code)
         key = f"{norm}:{side.value}"
@@ -2132,6 +2354,22 @@ class QuantService:
                 f"skipped_orders:{account}:{trade_date}",
                 json.dumps(sorted(existing), ensure_ascii=False),
             )
+        eff_rel = int(release_id) if release_id is not None else int(self.release_id or 0)
+        cur = self.db.get_order_confirmation(account, trade_date, eff_rel, norm, side)
+        self.db.upsert_order_confirmation(
+            OrderConfirmationRecord(
+                account=account,
+                trade_date=trade_date,
+                release_id=eff_rel,
+                code=norm,
+                side=side,
+                suggested_shares=cur.suggested_shares if cur is not None else 0,
+                confirmed_shares=cur.confirmed_shares if cur is not None else 0,
+                remaining_shares=0,
+                status="skipped",
+                trade_ids=list(cur.trade_ids) if cur is not None else [],
+            )
+        )
 
     def get_unconfirmed_preclose_orders(
         self,
@@ -2140,9 +2378,13 @@ class QuantService:
     ) -> tuple[str, list[OrderPlan]]:
         """Return (report_date, unconfirmed executable preclose OrderPlans sorted sells-first)."""
         raw_report = (
-            self.db.get_signal_report_for_date(account, trade_date, mode="preclose")
+            self.db.get_signal_report_for_date(
+                account, trade_date, mode="preclose", release_id=self.release_id
+            )
             if trade_date
-            else self.db.get_latest_signal_report(account, mode="preclose")
+            else self.db.get_latest_signal_report(
+                account, mode="preclose", release_id=self.release_id
+            )
         )
         if not raw_report:
             return "", []
@@ -2158,9 +2400,15 @@ class QuantService:
             return "", []
 
         rep_date = rep.as_of_date
-        recorded_keys = {
-            f"{t.code}:{t.side.value}"
-            for t in self.db.list_trades_on_date(account, rep_date)
+        eff_rel = int(rep.release_id or self.release_id or 0)
+        filled_by_key: dict[tuple[str, OrderSide], int] = {}
+        for tr in self.db.list_trades_on_date(account, rep_date):
+            k = (tr.code, tr.side)
+            filled_by_key[k] = filled_by_key.get(k, 0) + int(tr.shares)
+
+        conf_map = {
+            (c.code, c.side): c
+            for c in self.db.list_order_confirmations(account, rep_date, release_id=eff_rel)
         }
         skipped_keys = self._get_skipped_order_keys(account, rep_date)
 
@@ -2169,8 +2417,19 @@ class QuantService:
             if not order.executable or order.delta_shares == 0 or order.side is None:
                 continue
             okey = f"{order.code}:{order.side.value}"
-            if okey in recorded_keys or okey in skipped_keys:
+            if okey in skipped_keys:
                 continue
+            conf = conf_map.get((order.code, order.side))
+            if conf is not None and conf.status in ("skipped", "superseded", "filled"):
+                continue
+            suggested = abs(int(order.delta_shares))
+            already_filled = filled_by_key.get((order.code, order.side), 0)
+            remaining = suggested - already_filled
+            if remaining <= 0:
+                continue
+            if remaining != suggested:
+                signed_rem = remaining if order.side == OrderSide.BUY else -remaining
+                order = order.model_copy(update={"delta_shares": signed_rem})
             pending.append(order)
 
         sells = [o for o in pending if o.side == OrderSide.SELL or o.delta_shares < 0]
@@ -2189,7 +2448,11 @@ class QuantService:
             trade_date=trade_date,
         )
         eff_date = trade_date or rep_date or today_cn_str()
+        eff_rel = int(self.release_id or 0)
         order_map = {(o.code, o.side.value): o for o in pending_orders if o.side is not None}
+        protected_codes = {
+            it.code for it in self._collect_tracked_items(account=account) if getattr(it, "protected_holding", False)
+        }
 
         # Normalize entries and sort sells before buys so cash proceeds unlock buys.
         normalized: list[dict[str, Any]] = []
@@ -2207,6 +2470,7 @@ class QuantService:
                     "custom_fee": entry.get("custom_fee"),
                     "note": str(entry.get("note") or ""),
                     "override_t1": bool(entry.get("override_t1", False)),
+                    "idempotency_key": entry.get("idempotency_key"),
                 }
             )
         normalized.sort(key=lambda e: 0 if e["side"] == OrderSide.SELL else 1)
@@ -2227,9 +2491,14 @@ class QuantService:
                     code = item["code"]
                     side_enum = item["side"]
                     if item["skip"]:
-                        self.mark_preclose_order_skipped(account, eff_date, code, side_enum)
+                        self.mark_preclose_order_skipped(
+                            account, eff_date, code, side_enum, release_id=eff_rel
+                        )
                         skipped.append(f"{code}:{side_enum.value}")
                         continue
+                    if side_enum == OrderSide.BUY and code in protected_codes:
+                        errors.append(f"{code}: 脱池保护态持仓禁止买入或加仓")
+                        raise _BatchAbort()
                     orig = order_map.get((code, side_enum.value))
                     shares = int(item["shares"]) if item["shares"] is not None else (abs(orig.delta_shares) if orig else 0)
                     default_px = (
@@ -2253,9 +2522,18 @@ class QuantService:
                             custom_fee=item["custom_fee"],
                             note=note,
                             override_t1=item["override_t1"],
+                            idempotency_key=item["idempotency_key"],
+                            release_id=self.release_id,
                             _skip_auto_backup=True,
                         )
                         recorded.append(rec)
+                        self._refresh_order_confirmation_row(
+                            account=account,
+                            trade_date=eff_date,
+                            release_id=eff_rel,
+                            code=code,
+                            side=side_enum,
+                        )
                     except Exception as exc:
                         errors.append(f"{code}: {exc}")
                         raise _BatchAbort() from exc
@@ -2269,6 +2547,86 @@ class QuantService:
             "skipped": skipped,
             "errors": errors,
         }
+
+    def confirm_trades_batch(
+        self,
+        account: str,
+        trade_date: str,
+        entries: list[ConfirmOrderEntry],
+        *,
+        submission_batch_uuid: str = "",
+        expected_active_release_id: int | None = None,
+        override_t1: bool = False,
+    ) -> ConfirmTradesResponse:
+        """Structured P0 batch trade confirmation with release guard, idempotency, and confirmation sync."""
+        if expected_active_release_id is not None:
+            from astock_quant.storage.releases import ReleaseRepository
+
+            actual = ReleaseRepository(self.db).get_active_release_id()
+            if actual is None or int(actual) != int(expected_active_release_id):
+                raise ValueError(
+                    f"活跃发布版本已变更（期望 release #{expected_active_release_id}，当前 #{actual}），请刷新后重试。"
+                )
+
+        eff_rel = int(expected_active_release_id if expected_active_release_id is not None else (self.release_id or 0))
+        protected_codes = {
+            it.code for it in self._collect_tracked_items(account=account) if getattr(it, "protected_holding", False)
+        }
+        existing_confs = self.db.list_order_confirmations(account, trade_date, release_id=eff_rel)
+        planned_map: dict[tuple[str, OrderSide], int] | None = None
+        if existing_confs:
+            planned_map = {
+                (c.code, c.side): int(c.remaining_shares)
+                for c in existing_confs
+                if c.status in ("pending", "partial")
+            }
+
+        prepared: list[ConfirmOrderEntry] = []
+        for entry in entries:
+            norm_code = normalize_code(entry.code)
+            idemp = (entry.idempotency_key or "").strip() or (
+                f"{submission_batch_uuid}:{norm_code}:{entry.side.value}" if submission_batch_uuid else None
+            )
+            wl = self.db.get_watchlist_item(norm_code)
+            pos = self.db.get_position(account, norm_code)
+            name = entry.name or (wl.name if wl else (pos.name if pos else norm_code))
+            atype = entry.asset_type or (wl.asset_type if wl else (pos.asset_type if pos else detect_asset_type(norm_code)))
+            prepared.append(
+                entry.model_copy(
+                    update={
+                        "code": norm_code,
+                        "name": name,
+                        "asset_type": atype,
+                        "idempotency_key": idemp,
+                    }
+                )
+            )
+
+        if prepared:
+            self._maybe_auto_backup_before_write()
+
+        with self.db.transaction():
+            resp = self.ledger.confirm_trades_batch(
+                account=account,
+                trade_date=trade_date,
+                entries=prepared,
+                release_id=eff_rel if eff_rel > 0 else self.release_id,
+                planned_shares_map=planned_map,
+                protected_codes=protected_codes,
+                override_t1=override_t1,
+            )
+            confs: list[OrderConfirmationRecord] = []
+            for entry in prepared:
+                confs.append(
+                    self._refresh_order_confirmation_row(
+                        account=account,
+                        trade_date=trade_date,
+                        release_id=eff_rel,
+                        code=entry.code,
+                        side=entry.side,
+                    )
+                )
+        return resp.model_copy(update={"confirmations": confs})
 
     def run_daily_workflow(
         self,
@@ -2463,6 +2821,8 @@ class QuantService:
         note: str = "",
         override_t1: bool = False,
         *,
+        idempotency_key: str | None = None,
+        release_id: int | None = None,
         _skip_auto_backup: bool = False,
     ) -> TradeRecord:
         if not _skip_auto_backup:
@@ -2484,6 +2844,7 @@ class QuantService:
             and self._is_hard_stop_sell(norm, trade_date, price, pos, note)
         )
         cooldown_until = self._compute_cooldown_until(trade_date, cooldown_days) if is_hard_stop else ""
+        eff_release_id = release_id if release_id is not None else self.release_id
         with self.db.transaction():
             trade_rec = self.ledger.record_trade(
                 account=account,
@@ -2498,6 +2859,8 @@ class QuantService:
                 custom_fee=custom_fee,
                 note=note,
                 override_t1=override_t1,
+                idempotency_key=idempotency_key,
+                release_id=eff_release_id,
             )
             if is_hard_stop:
                 self.db.upsert_stop_loss_cooldown(
@@ -3154,3 +3517,127 @@ class QuantService:
             "latest_trading_date": self.db.get_latest_trading_date() or "",
             "table_stats": stats,
         }
+
+    # ---------- Front-Desk Slim DTO Projections ----------
+
+    def build_front_decision_dto(
+        self,
+        report: DecisionReport,
+        *,
+        top_n: int = 10,
+    ) -> FrontDecisionDTO:
+        """Project a full DecisionReport into a slim FrontDecisionDTO for front-desk consumption."""
+        from astock_quant.storage.releases import ReleaseRepository
+
+        active_rel_id = ReleaseRepository(self.db).get_active_release_id()
+        has_newer = bool(
+            active_rel_id is not None
+            and report.release_id is not None
+            and int(active_rel_id) != int(report.release_id)
+        )
+        age_sec = 0
+        if report.generated_at:
+            try:
+                gen_dt = datetime.fromisoformat(report.generated_at)
+                cur_dt = now_cn()
+                if gen_dt.tzinfo is None:
+                    gen_dt = gen_dt.replace(tzinfo=cur_dt.tzinfo)
+                age_sec = max(0, int((cur_dt - gen_dt).total_seconds()))
+            except ValueError:
+                age_sec = 0
+
+        protected_codes = {
+            it.code for it in self._collect_tracked_items(account=report.account) if getattr(it, "protected_holding", False)
+        }
+        sig_map = {s.code: s for s in report.signals}
+        pos_codes = {p.code for p in report.summary.positions if p.total_shares > 0}
+
+        actionable = [
+            o.model_dump()
+            for o in report.orders
+            if o.executable and o.delta_shares != 0 and o.side is not None
+        ]
+        holdings = [
+            {
+                **p.model_dump(),
+                "protected_holding": p.code in protected_codes,
+                "signal_action": sig_map[p.code].action.value if p.code in sig_map else "",
+                "signal_score": sig_map[p.code].score if p.code in sig_map else 0.0,
+            }
+            for p in report.summary.positions
+        ]
+        ranked = sorted(
+            [s for s in report.signals if s.code not in pos_codes and s.code not in protected_codes],
+            key=lambda s: (-s.score, s.code),
+        )[: max(1, int(top_n))]
+        top_candidates = [
+            {
+                "code": s.code,
+                "name": s.name,
+                "asset_type": s.asset_type.value,
+                "action": s.action.value,
+                "score": s.score,
+                "price": s.price,
+                "change_pct": s.change_pct,
+                "reasons": list(s.breakdown.reasons[:3]),
+            }
+            for s in ranked
+        ]
+
+        return FrontDecisionDTO(
+            account=report.account,
+            mode=report.mode,
+            profile_name=report.profile_name,
+            release_id=report.release_id,
+            version_tag=report.version_tag,
+            content_hash=report.content_hash,
+            has_newer_release=has_newer,
+            as_of_date=report.as_of_date,
+            generated_at=report.generated_at,
+            age_seconds=age_sec,
+            is_intraday_preview=report.is_intraday_preview,
+            account_summary=report.summary.model_dump(exclude={"positions"}),
+            market_regime=report.regime.model_dump(),
+            dd_guard=report.drawdown_guard.model_dump() if report.drawdown_guard else None,
+            pending_corporate_actions=list(report.pending_corporate_actions),
+            actionable_orders=actionable,
+            holdings=holdings,
+            top_candidates=top_candidates,
+            review_delta=report.review_delta.model_dump() if report.review_delta else None,
+            daily_pnl_breakdown=report.daily_pnl.model_dump() if report.daily_pnl else None,
+            conditional_orders=list(report.conditional_orders),
+        )
+
+    def get_symbol_diagnostics_dto(
+        self,
+        code: str,
+        *,
+        account: str = "paper",
+        profile_name: str | None = None,
+    ) -> FrontSymbolDetailDTO | None:
+        """Return on-demand per-symbol diagnostics DTO for front-desk detail drawer."""
+        norm = normalize_code(code)
+        _, sig, _ = self.diagnose_symbol(norm, account=account, profile_name=profile_name)
+        if sig is None:
+            return None
+        protected_codes = {
+            it.code for it in self._collect_tracked_items(account=account) if getattr(it, "protected_holding", False)
+        }
+        return FrontSymbolDetailDTO(
+            code=sig.code,
+            name=sig.name,
+            asset_type=sig.asset_type,
+            action=sig.action,
+            score=sig.score,
+            price=sig.price,
+            change_pct=sig.change_pct,
+            protected_holding=sig.code in protected_codes,
+            hard_stop_price=sig.risk.hard_stop_price,
+            trailing_stop_price=sig.risk.trailing_stop_price,
+            next_buy_trigger_price=sig.next_buy_trigger_price,
+            next_sell_trigger_price=sig.next_sell_trigger_price,
+            component_scores=dict(sig.breakdown.component_scores),
+            reasons=list(sig.breakdown.reasons),
+            block_reasons=list(sig.risk.block_reasons),
+            warnings=list(sig.risk.warnings),
+        )
