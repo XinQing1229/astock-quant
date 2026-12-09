@@ -31,6 +31,9 @@ def open_db(request: Request) -> QuantDB:
 
 
 def open_queue(request: Request) -> JobQueue:
+    existing = getattr(request.app.state, "job_queue", None)
+    if isinstance(existing, JobQueue):
+        return existing
     infra = request.app.state.infra_config
     return JobQueue(
         request.app.state.ops_db_path,
@@ -81,9 +84,17 @@ def resolve_backup_dir(request: Request) -> Path:
     return db_path.parent / "backups"
 
 
-def prevalidate_backup_file(backup_path_raw: str) -> Path:
+def prevalidate_backup_file(
+    backup_path_raw: str,
+    *,
+    allowed_dir: Path | None = None,
+) -> Path:
     try:
-        return validate_backup_file(backup_path_raw, require_schema_compatible=True)
+        return validate_backup_file(
+            backup_path_raw,
+            require_schema_compatible=True,
+            allowed_dir=allowed_dir,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (ValueError, sqlite3.Error) as exc:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -12,6 +13,9 @@ from astock_quant.jobs.registry import DEFAULT_JOB_LOCK_CLASS, get_default_lock_
 from astock_quant.models import AsyncJobRecord, JobLockClass, JobStatus
 from astock_quant.storage.maintenance import pid_is_alive
 from astock_quant.time_utils import CN_TZ, now_cn, now_cn_iso
+
+_OPS_INIT_LOCK = threading.Lock()
+_INITIALIZED_OPS_DBS: set[Path] = set()
 
 _OPS_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS async_jobs (
@@ -73,7 +77,11 @@ class JobQueue:
         self.ops_db_path = Path(ops_db_path)
         self.ops_db_path.parent.mkdir(parents=True, exist_ok=True)
         self.busy_timeout_ms = max(1000, int(busy_timeout_ms))
-        self._init_schema()
+        resolved = self.ops_db_path.resolve()
+        with _OPS_INIT_LOCK:
+            if resolved not in _INITIALIZED_OPS_DBS or not self.ops_db_path.exists():
+                self._init_schema()
+                _INITIALIZED_OPS_DBS.add(resolved)
 
     @contextmanager
     def _connect(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:

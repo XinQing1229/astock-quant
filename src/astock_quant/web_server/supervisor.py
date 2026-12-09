@@ -268,13 +268,15 @@ class ProcessSupervisor:
             logger.exception("Supervisor maintenance job %s (%s) failed: %s", job.job_id, job.job_type, exc)
             queue.fail_job(job.job_id, str(exc))
         finally:
-            queue.set_maintenance_mode(False, reason="")
-            if not self._stop_requested:
-                if self._api_proc is not None:
-                    self._terminate_proc_group(self._api_proc, timeout_sec=self.shutdown_timeout_sec)
-                    self._api_proc = self._spawn_api()
-                self._worker_proc = self._spawn_worker()
-                self._worker_restarts = 0
+            try:
+                if not self._stop_requested:
+                    if self._api_proc is not None:
+                        self._terminate_proc_group(self._api_proc, timeout_sec=self.shutdown_timeout_sec)
+                        self._api_proc = self._spawn_api()
+                    self._worker_proc = self._spawn_worker()
+                    self._worker_restarts = 0
+            finally:
+                queue.set_maintenance_mode(False, reason="")
 
         return queue.get_job(job.job_id) or job
 

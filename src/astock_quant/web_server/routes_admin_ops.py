@@ -87,8 +87,9 @@ def restore_admin_database(
     request: Request,
     body: DataRestoreRequest,
 ) -> DataRestoreResponse:
-    """Safely pre-validate backup integrity/schema and perform supervisor-orchestrated or inline cold restore."""
-    backup_path = prevalidate_backup_file(body.backup_path)
+    """Safely pre-validate backup integrity/schema/path and perform supervisor-orchestrated or inline cold restore."""
+    backup_dir = resolve_backup_dir(request)
+    backup_path = prevalidate_backup_file(body.backup_path, allowed_dir=backup_dir)
     queue = open_queue(request)
 
     if is_supervisor_running(request.app.state.db_path):
@@ -110,7 +111,7 @@ def restore_admin_database(
         res = restore_database_from_backup(
             request.app.state.db_path,
             backup_path,
-            safety_backup_dir=resolve_backup_dir(request),
+            safety_backup_dir=backup_dir,
             require_schema_compatible=True,
         )
         return DataRestoreResponse(**res, mode="inline")
@@ -139,19 +140,21 @@ def submit_admin_job(
     request: Request,
     body: AdminJobSubmitRequest,
 ) -> AdminJobSubmitResponse:
-    """Enqueue an async background job in ops.db (with pre-validation for restore jobs)."""
+    """Enqueue an async background job in ops.db with canonical lock_class enforcement and restore validation."""
     spec = resolve_job_spec(body.job_type)
-    if spec is not None and spec.canonical_type == JobType.DATA_RESTORE:
+    if spec is None:
+        raise HTTPException(status_code=400, detail=f"不支持的后台任务类型: {body.job_type!r}")
+    if spec.canonical_type == JobType.DATA_RESTORE:
         backup_path = str((body.payload or {}).get("backup_path") or "").strip()
         if not backup_path:
             raise HTTPException(status_code=400, detail="恢复任务缺少 backup_path 参数")
-        prevalidate_backup_file(backup_path)
+        prevalidate_backup_file(backup_path, allowed_dir=resolve_backup_dir(request))
 
     queue = open_queue(request)
     job, created = queue.enqueue(
         body.job_type,
         payload=body.payload,
-        lock_class=body.lock_class,
+        lock_class=spec.lock_class,
         dedupe_key=body.dedupe_key,
         cooldown_sec=body.cooldown_sec,
     )

@@ -268,6 +268,35 @@ def test_data_ops_and_corrupted_backup_rejection(admin_client, tmp_path: Path) -
     )
     assert r_corrupt_job.status_code == 400
 
+    # Empty SQLite DB (user_version=0) inside backups dir must also be rejected (400)
+    import sqlite3
+
+    empty_sqlite = Path(bk_info["path"]).parent / "empty_foreign.db"
+    with sqlite3.connect(str(empty_sqlite)) as c:
+        c.execute("CREATE TABLE foo (id INTEGER)")
+    r_empty = client.post(
+        "/api/admin/data/restore",
+        json={"backup_path": str(empty_sqlite)},
+    )
+    assert r_empty.status_code == 400
+
+    # Valid backup copied outside trusted backup dir must be rejected (400)
+    outside_copy = tmp_path / "outside_valid.db"
+    outside_copy.write_bytes(Path(bk_info["path"]).read_bytes())
+    r_outside = client.post(
+        "/api/admin/data/restore",
+        json={"backup_path": str(outside_copy)},
+    )
+    assert r_outside.status_code == 400
+
+    # Client cannot downgrade lock_class via POST /api/admin/jobs
+    r_vac_job = client.post(
+        "/api/admin/jobs",
+        json={"job_type": "data_vacuum", "lock_class": "CPU_READONLY", "payload": {}},
+    )
+    assert r_vac_job.status_code == 200
+    assert r_vac_job.json()["job"]["lock_class"] == "MAINTENANCE_EXCLUSIVE"
+
     # Valid backup restore succeeds and clears maintenance mode
     r_restore = client.post(
         "/api/admin/data/restore",

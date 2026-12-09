@@ -81,15 +81,18 @@ def _handle_preclose_refresh(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(10, "loading_bars")
     svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
     account = str(ctx.payload.get("account", "paper"))
+    mode = str(ctx.payload.get("mode", "preclose"))
+    if mode not in ("preclose", "review"):
+        mode = "preclose"
     profile_name = ctx.payload.get("profile_name")
     auto_sync_stale = bool(ctx.payload.get("auto_sync_stale", True))
     ctx.report(35, "fetching_quotes")
     report = svc.generate_decision(
         account=account,
-        mode="preclose",
+        mode=mode,
         profile_name=profile_name,
         save_report=True,
-        update_nav=False,
+        update_nav=(mode == "review"),
         notify=False,
         auto_sync_stale=auto_sync_stale,
         force_data_gate=bool(ctx.payload.get("force_data_gate", False)),

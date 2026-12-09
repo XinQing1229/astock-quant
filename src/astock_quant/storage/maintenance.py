@@ -36,32 +36,59 @@ def pid_is_alive(pid: int) -> bool:
 _pid_is_alive = pid_is_alive
 
 
+_REQUIRED_QUANT_TABLES = {"instruments", "daily_bars"}
+
+
 def validate_backup_file(
     backup_path: Path | str,
     *,
     require_schema_compatible: bool = True,
+    allowed_dir: Path | str | None = None,
 ) -> Path:
-    """Validate that `backup_path` exists, passes SQLite integrity_check, and is schema-compatible."""
+    """Validate that `backup_path` exists, lies within `allowed_dir` if given, passes integrity_check, and is a valid AStock Quant DB."""
     backup = Path(str(backup_path or "").strip())
     if not str(backup) or not backup.exists() or not backup.is_file():
         raise FileNotFoundError(f"备份文件不存在: {backup_path}")
 
-    ok, msg = verify_sqlite_file(backup, full_check=True)
+    resolved_backup = backup.resolve()
+    if allowed_dir is not None:
+        resolved_dir = Path(allowed_dir).resolve()
+        if not resolved_backup.is_relative_to(resolved_dir):
+            raise ValueError(
+                f"安全限制：恢复文件必须位于受信任的备份目录内 ({resolved_dir})，拒绝路径: {backup}"
+            )
+
+    ok, msg = verify_sqlite_file(resolved_backup, full_check=True)
     if not ok:
         raise ValueError(f"备份文件完整性校验失败 ({backup}): {msg}")
 
     if require_schema_compatible:
-        b_conn = sqlite3.connect(str(backup), timeout=15.0)
+        b_conn = sqlite3.connect(str(resolved_backup), timeout=15.0)
         try:
             ver_row = b_conn.execute("PRAGMA user_version").fetchone()
             b_ver = int(ver_row[0]) if ver_row else 0
+            if b_ver <= 0:
+                raise ValueError(
+                    "备份文件缺少有效的 AStock Quant Schema 版本（user_version=0），拒绝恢复。"
+                )
             if b_ver > LATEST_SCHEMA_VERSION:
                 raise ValueError(
                     f"备份 Schema 版本 (v{b_ver}) 高于当前程序支持上限 (v{LATEST_SCHEMA_VERSION})，拒绝恢复。"
                 )
+            tables = {
+                str(r[0])
+                for r in b_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            missing_tables = sorted(_REQUIRED_QUANT_TABLES - tables)
+            if missing_tables:
+                raise ValueError(
+                    f"备份文件缺少核心业务表（{', '.join(missing_tables)}），并非有效的 AStock Quant 数据库。"
+                )
         finally:
             b_conn.close()
-    return backup
+    return resolved_backup
 
 
 def _is_stale_lock_payload(lock_path: Path, default_ttl_sec: int) -> bool:

@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from astock_quant.config import PROJECT_ROOT, AppConfig, load_infra_config
 from astock_quant.jobs.queue import JobQueue
@@ -44,6 +45,10 @@ def create_app(
     app.state.db_path = eff_db_path
     app.state.ops_db_path = eff_ops_path
     app.state.frontend_dist_dir = eff_dist
+    app.state.job_queue = JobQueue(
+        eff_ops_path,
+        busy_timeout_ms=cfg.database.busy_timeout_ms,
+    )
 
     # Strict local-only CORS for Vite dev server
     app.add_middleware(
@@ -58,11 +63,7 @@ def create_app(
     async def maintenance_mode_guard(request: Request, call_next):
         path = request.url.path
         if path.startswith("/api/") and path not in _MAINTENANCE_BYPASS_PATHS:
-            queue = JobQueue(
-                request.app.state.ops_db_path,
-                busy_timeout_ms=request.app.state.infra_config.database.busy_timeout_ms,
-            )
-            maint = queue.get_maintenance_state()
+            maint = await run_in_threadpool(request.app.state.job_queue.get_maintenance_state)
             if maint.get("in_maintenance"):
                 return JSONResponse(
                     status_code=503,

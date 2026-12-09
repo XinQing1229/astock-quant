@@ -311,6 +311,14 @@ def add_draft_universe_symbol(
     ]
     new_items.append(item.model_dump(mode="json"))
 
+    try:
+        saved = repo.save_draft(
+            draft.model_copy(update={"resolved_universe_json": new_items}),
+            expected_revision=body.expected_revision,
+        )
+    except RevisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     db.upsert_instrument(
         build_instrument_meta(
             code=norm,
@@ -321,14 +329,7 @@ def add_draft_universe_symbol(
         ),
         overwrite_manual_fields=False,
     )
-
-    try:
-        return repo.save_draft(
-            draft.model_copy(update={"resolved_universe_json": new_items}),
-            expected_revision=body.expected_revision,
-        )
-    except RevisionConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return saved
 
 
 @router.post("/draft/universe/remove", response_model=ConfigDraft)
