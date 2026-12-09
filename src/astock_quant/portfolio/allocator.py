@@ -24,9 +24,9 @@ from astock_quant.portfolio.fees import calculate_fees, max_affordable_shares
 from astock_quant.portfolio.risk_model import (
     compute_correlated_cluster_weight,
     compute_correlation_discounts,
-    compute_vol_target_scale,
+    compute_effective_vol_cap,
 )
-from astock_quant.strategy.risk import compute_suggested_limit_price
+from astock_quant.strategy.execution import compute_suggested_limit_price
 
 _NO_AVG_DOWN_REASON = "触发浮亏禁补仓护栏，暂不加仓"
 _INSUFFICIENT_LOT_CASH_WARNING = "可用现金不足买入1手(100股)"
@@ -50,10 +50,10 @@ def _ref_price(signal: SignalResult, pos: Position | None) -> float:
 
 
 def _position_pnl_pct(pos: Position, ref_price: float) -> float:
-    if pos.unrealized_pnl_pct != 0.0:
-        return float(pos.unrealized_pnl_pct)
     if pos.avg_cost > 0 and ref_price > 0:
         return (ref_price - pos.avg_cost) / pos.avg_cost
+    if pos.unrealized_pnl_pct != 0.0:
+        return float(pos.unrealized_pnl_pct)
     return 0.0
 
 
@@ -854,6 +854,104 @@ def allocate_orders(
                 detail=reason_text,
             )
 
+    # ---------- Step 1.52: Active volatility-targeting de-leveraging for held equity ----------
+    if (
+        config.strategy.enable_vol_targeting
+        and cov_matrix is not None
+        and not cov_matrix.empty
+        and total_equity > 0.0
+    ):
+        held_eq_weights = {
+            c: w
+            for c, w in post_sell_weights.items()
+            if w > 1e-9 and post_sell_use_regime.get(c, True)
+        }
+        if held_eq_weights:
+            held_vol_scale, held_port_ann_vol = compute_effective_vol_cap(
+                weights=held_eq_weights,
+                cov_matrix=cov_matrix,
+                target_annual_vol=active_profile.target_annual_vol,
+                annual_days=252,
+                normalize_weights=False,
+            )
+            held_eq_total = sum(held_eq_weights.values())
+            held_vol_cap = held_eq_total * held_vol_scale
+            vol_excess = held_eq_total - held_vol_cap
+            eff_vol_deadband = (
+                config.strategy.deleverage_deadband
+                if is_rebalance_day
+                else max(config.strategy.deleverage_deadband, 0.15)
+            )
+            if held_vol_scale < 0.9999 and vol_excess > eff_vol_deadband and vol_excess > 1e-6:
+                vol_held = [
+                    pos
+                    for pos in summary.positions
+                    if pos.code not in handled_codes
+                    and pos.total_shares > 0
+                    and post_sell_use_regime.get(pos.code, True)
+                ]
+                vol_held.sort(
+                    key=lambda p: (sig_map[p.code].score if p.code in sig_map else 0.0, p.code)
+                )
+                for pos in vol_held:
+                    if vol_excess <= 1e-6:
+                        break
+                    sig = sig_map.get(pos.code)
+                    price = (
+                        _ref_price(sig, pos)
+                        if sig is not None
+                        else (pos.last_price if pos.last_price > 0 else pos.avg_cost)
+                    )
+                    current_weight = post_sell_weights.get(pos.code, 0.0)
+                    can_sell = (
+                        bool(sig.risk.can_sell_today) if sig is not None else True
+                    ) and pos.available_shares > 0
+                    reason_text = (
+                        f"持仓预期年化波动率 {held_port_ann_vol:.1%} > 目标 {active_profile.target_annual_vol:.1%}，"
+                        f"主动降仓至 {held_vol_cap:.1%}"
+                    )
+                    if not can_sell:
+                        _emit_deleverage_sell(
+                            pos=pos,
+                            sig=sig,
+                            sell_shares=0,
+                            can_sell=False,
+                            price=price,
+                            current_weight=current_weight,
+                            reason_text=reason_text,
+                        )
+                        continue
+                    if price <= 0.0:
+                        continue
+                    desired_sell_value = vol_excess * total_equity
+                    lots_needed = math.ceil(max(0.0, (desired_sell_value / price) - 1e-9) / 100.0)
+                    sell_shares = min(pos.available_shares, lots_needed * 100)
+                    if pos.total_shares - sell_shares < 100 and pos.available_shares == pos.total_shares:
+                        sell_shares = pos.available_shares
+                    if sell_shares <= 0:
+                        continue
+                    sold_weight = _emit_deleverage_sell(
+                        pos=pos,
+                        sig=sig,
+                        sell_shares=sell_shares,
+                        can_sell=True,
+                        price=price,
+                        current_weight=current_weight,
+                        reason_text=reason_text,
+                    )
+                    vol_excess = max(0.0, vol_excess - sold_weight)
+                    sell_weight_used += sold_weight
+                    _record_risk_event(
+                        risk_events,
+                        trade_date=(sig.trade_date if sig is not None else "") or event_trade_date,
+                        code=pos.code,
+                        rule_name="VOL_TARGET_DELEVERAGE",
+                        action_taken="DELEVERAGE",
+                        ref_price=price,
+                        notional_amount=round(sell_shares * price, 2),
+                        detail=reason_text,
+                    )
+
     # ---------- Step 1.55: Symmetric defensive sleeve rebalance trim ----------
     has_equity_signals = any(s.use_market_regime for s in signals)
     if (
@@ -1426,14 +1524,14 @@ def allocate_orders(
         for sig in vol_cands:
             vol_weights[sig.code] = max(vol_weights.get(sig.code, 0.0), cand_slot)
 
-        vol_scale, port_ann_vol = compute_vol_target_scale(
+        vol_scale, port_ann_vol = compute_effective_vol_cap(
             weights=vol_weights,
             cov_matrix=cov_matrix,
             target_annual_vol=active_profile.target_annual_vol,
             annual_days=252,
             normalize_weights=True,
         )
-        effective_overall_cap = min(1.0, max(0.0, float(vol_scale)))
+        effective_overall_cap = vol_scale
         if vol_scale < 0.9999:
             _record_risk_event(
                 risk_events,
@@ -1595,10 +1693,8 @@ def allocate_orders(
     remaining_regime_budget = min(regime_add_budget, overall_add_budget)
     remaining_defensive_budget = min(defensive_add_budget, overall_add_budget)
     max_daily_turnover = max(0.0, float(config.strategy.max_daily_turnover))
-    remaining_buy_turnover = max(
-        0.0,
-        min(max_daily_turnover, 2.0 * max_daily_turnover - sell_weight_used),
-    )
+    # Enforce strict two-sided daily turnover cap: sell_weight_used + buy_weight_used <= max_daily_turnover
+    remaining_buy_turnover = max(0.0, max_daily_turnover - sell_weight_used)
 
     active_weights: dict[str, float] = {
         code: w for code, w in post_sell_weights.items() if w > 1e-9

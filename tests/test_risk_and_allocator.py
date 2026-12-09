@@ -186,6 +186,7 @@ class TestAllocatorRiskAndRules:
 
     def test_executable_sell_credits_cash_to_new_buy(self) -> None:
         cfg = load_config()
+        cfg.strategy.max_daily_turnover = 2.0  # isolate cash-credit behavior from R0-6 two-sided turnover cap
         fee_cfg = FeeConfig()
         pos_sell = Position(
             account="paper",

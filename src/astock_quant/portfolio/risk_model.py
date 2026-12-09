@@ -362,6 +362,25 @@ def compute_vol_target_scale(
     return float(scale), float(sigma_annual)
 
 
+def compute_effective_vol_cap(
+    weights: dict[str, float],
+    cov_matrix: pd.DataFrame | None,
+    target_annual_vol: float,
+    *,
+    annual_days: int = 252,
+    normalize_weights: bool = False,
+) -> tuple[float, float]:
+    """Shared volatility-targeting helper returning (vol_scale_cap <= 1.0, expected_annual_vol)."""
+    scale, sigma_annual = compute_vol_target_scale(
+        weights=weights,
+        cov_matrix=cov_matrix,
+        target_annual_vol=target_annual_vol,
+        annual_days=annual_days,
+        normalize_weights=normalize_weights,
+    )
+    return min(1.0, max(0.0, float(scale))), float(sigma_annual)
+
+
 def compute_correlated_cluster_weight(
     code: str,
     active_weights: dict[str, float],
@@ -476,7 +495,7 @@ def build_portfolio_risk_snapshot(
                 lookback=lookback,
             )
 
-    vol_scale_factor, expected_annual_vol = compute_vol_target_scale(
+    vol_scale_factor, expected_annual_vol = compute_effective_vol_cap(
         weights=eq_weights,
         cov_matrix=eff_cov,
         target_annual_vol=target_annual_vol,
@@ -692,25 +711,43 @@ def evaluate_drawdown_guard(
         )
 
     if dd >= warn_pct or (prev_level in ("DOWNGRADED", "HALTED") and dd >= recover_pct):
+        from_halted = prev_level == "HALTED"
         eff_profile = (
             "defensive"
-            if prev_level == "HALTED"
+            if from_halted
             else _DOWNGRADE_LADDER.get(base_profile_name, "defensive")
+        )
+        preserved_anchor = (
+            (
+                float(probation_anchor_drawdown)
+                if probation_anchor_drawdown is not None
+                else round(dd, 6)
+            )
+            if from_halted
+            else None
+        )
+        msg = (
+            (
+                f"账户回撤 {dd:.1%} 从熔断回落进入防守试探期(defensive)，"
+                f"保留试探锚点 {preserved_anchor:.1%}"
+            )
+            if preserved_anchor is not None
+            else (
+                f"账户回撤 {dd:.1%} 触发警戒/滞回保护，"
+                f"风控档位由 {base_profile_name} 降档至 {eff_profile}"
+            )
         )
         return DrawdownGuardState(
             active_level="DOWNGRADED",
             peak_equity=pk_eq,
             current_equity=cur_eq,
             current_drawdown=round(dd, 6),
-            probation_anchor_drawdown=None,
+            probation_anchor_drawdown=preserved_anchor,
             base_profile=base_profile_name,
             effective_profile=eff_profile,
             halt_new_buys=False,
             cooldown_remaining=0,
-            message=(
-                f"账户回撤 {dd:.1%} 触发警戒/滞回保护，"
-                f"风控档位由 {base_profile_name} 降档至 {eff_profile}"
-            ),
+            message=msg,
         )
 
     return DrawdownGuardState(
@@ -725,3 +762,75 @@ def evaluate_drawdown_guard(
         cooldown_remaining=0,
         message="",
     )
+
+
+def prepare_correlation_context(
+    candidates: list[SignalResult],
+    held_codes: set[str],
+    corr_matrix: pd.DataFrame | None,
+    *,
+    active_weights: dict[str, float] | None = None,
+    threshold: float = 0.75,
+    min_discount: float = 0.35,
+) -> dict[str, object]:
+    """Unify correlation discount preprocessing and high-correlation cluster inspection.
+
+    Returns a dictionary containing:
+    - ``discounts``: per-candidate soft allocation multipliers from ``compute_correlation_discounts``
+    - ``notes``: human-readable correlation discount warnings
+    - ``clusters``: mapping from each tracked code to sorted high-correlation peers (corr > threshold)
+    - ``cluster_weights``: cumulative active weight per code when ``active_weights`` is supplied
+    """
+    discounts, notes = compute_correlation_discounts(
+        candidates=candidates,
+        held_codes=held_codes,
+        corr_matrix=corr_matrix,
+        threshold=threshold,
+        min_discount=min_discount,
+    )
+
+    tracked_codes = sorted(set(held_codes) | {c.code for c in candidates})
+    clusters: dict[str, list[str]] = {code: [] for code in tracked_codes}
+    has_corr = corr_matrix is not None and not corr_matrix.empty
+    if has_corr:
+        idx_map = {str(c): i for i, c in enumerate(corr_matrix.index)}
+        col_map = {str(c): j for j, c in enumerate(corr_matrix.columns)}
+        corr_arr = corr_matrix.to_numpy(dtype=float, copy=False)
+        thr = float(threshold)
+        for code in tracked_codes:
+            row_idx = idx_map.get(code)
+            if row_idx is None:
+                continue
+            row_vals = corr_arr[row_idx]
+            peers: list[str] = []
+            for peer in tracked_codes:
+                if peer == code:
+                    continue
+                col_idx = col_map.get(peer)
+                if col_idx is None:
+                    continue
+                fval = float(row_vals[col_idx])
+                if math.isfinite(fval) and fval > thr:
+                    peers.append(peer)
+            clusters[code] = peers
+
+    cluster_weights: dict[str, float] = {}
+    if active_weights is not None:
+        for code in tracked_codes:
+            cluster_weights[code] = round(
+                compute_correlated_cluster_weight(
+                    code=code,
+                    active_weights=active_weights,
+                    corr_matrix=corr_matrix,
+                    threshold=threshold,
+                ),
+                6,
+            )
+
+    return {
+        "discounts": discounts,
+        "notes": notes,
+        "clusters": clusters,
+        "cluster_weights": cluster_weights,
+    }
+

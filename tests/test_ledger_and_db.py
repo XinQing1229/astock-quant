@@ -105,7 +105,8 @@ class TestTPlusOneAndTrades:
         assert pos2 is not None
         assert pos2.total_shares == 300
         assert pos2.available_shares == 200
-        assert pos2.avg_cost == pytest.approx((200 * 250.0 + 100 * 280.0) / 300)
+        # R0-8: BUY fees (13.00 + 7.28) are capitalized into avg_cost
+        assert pos2.avg_cost == pytest.approx((200 * 250.0 + 13.0 + 100 * 280.0 + 7.28) / 300)
         assert pos2.peak_price == 280.0
 
         # Selling 200 unlocked shares on 03-03 succeeds; selling 300 fails

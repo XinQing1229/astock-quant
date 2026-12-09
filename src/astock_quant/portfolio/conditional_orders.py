@@ -18,16 +18,7 @@ from astock_quant.models import (
 )
 
 
-def _round_to_tick(
-    price: float,
-    asset_type: AssetType,
-    tick: float | None = None,
-    digits: int | None = None,
-) -> float:
-    eff_tick = tick if (tick is not None and tick > 0.0) else infer_price_tick(asset_type)
-    eff_digits = digits if digits is not None else (3 if asset_type == AssetType.ETF else 2)
-    rounded = round(round(float(price) / eff_tick) * eff_tick, eff_digits)
-    return max(eff_tick, rounded)
+from astock_quant.utils import round_to_tick as _round_to_tick
 
 
 def _next_trading_weekday(as_of_date: str) -> str:
@@ -73,7 +64,7 @@ def _sell_limit_price(
     floor_px = ref_down if (ref_down > 0.0 and ref_down <= trigger_price) else trig_down
     raw_limit = trigger_price * 0.99
     target_limit = max(floor_px, raw_limit) if floor_px > 0.0 else raw_limit
-    lim = _round_to_tick(target_limit, asset_type, tick, digits)
+    lim = _round_to_tick(target_limit, tick, digits)
     return min(lim, trigger_price)
 
 
@@ -92,7 +83,7 @@ def _buy_limit_price(
     )
     raw_limit = trigger_price * 1.01
     target_limit = min(ref_up, raw_limit) if (ref_up > 0.0 and ref_up >= trigger_price) else raw_limit
-    lim = _round_to_tick(target_limit, asset_type, tick, digits)
+    lim = _round_to_tick(target_limit, tick, digits)
     return max(lim, trigger_price)
 
 
@@ -125,11 +116,15 @@ def build_conditional_orders(
     effective_used_mv = max(0.0, float(summary.market_value))
     for ord_plan in orders:
         if ord_plan.executable and ord_plan.delta_shares != 0:
-            effective_cash = max(0.0, effective_cash + float(ord_plan.est_net_cash))
+            gross = abs(float(ord_plan.est_gross_amount)) or abs(float(ord_plan.delta_shares) * float(ord_plan.ref_price))
+            net_cf = float(ord_plan.est_net_cash)
+            if abs(net_cf) <= 1e-9 and gross > 0.0:
+                net_cf = -gross if ord_plan.delta_shares > 0 else gross
+            effective_cash = max(0.0, effective_cash + net_cf)
             if ord_plan.delta_shares > 0:
-                effective_used_mv += float(ord_plan.est_gross_amount)
+                effective_used_mv += gross
             else:
-                effective_used_mv = max(0.0, effective_used_mv - float(ord_plan.est_gross_amount))
+                effective_used_mv = max(0.0, effective_used_mv - gross)
 
     specs: list[ConditionalOrderSpec] = []
 
@@ -172,7 +167,7 @@ def build_conditional_orders(
                 continue
 
             if sig.risk.hard_stop_price is not None and sig.risk.hard_stop_price > 0.0:
-                trig = _round_to_tick(float(sig.risk.hard_stop_price), sig.asset_type, tick, digits)
+                trig = _round_to_tick(float(sig.risk.hard_stop_price), tick, digits)
                 lim = _sell_limit_price(trig, curr_px, limit_pct, sig.asset_type, tick, digits)
                 dist_pct = round((trig - curr_px) / curr_px, 6) if curr_px > 0.0 else 0.0
                 specs.append(
@@ -193,9 +188,7 @@ def build_conditional_orders(
                 )
 
             if sig.risk.trailing_stop_price is not None and sig.risk.trailing_stop_price > 0.0:
-                trig = _round_to_tick(
-                    float(sig.risk.trailing_stop_price), sig.asset_type, tick, digits
-                )
+                trig = _round_to_tick(float(sig.risk.trailing_stop_price), tick, digits)
                 lim = _sell_limit_price(trig, curr_px, limit_pct, sig.asset_type, tick, digits)
                 dist_pct = round((trig - curr_px) / curr_px, 6) if curr_px > 0.0 else 0.0
                 specs.append(
@@ -226,7 +219,7 @@ def build_conditional_orders(
             if ord_plan is not None and ord_plan.action == SignalAction.BUY and ord_plan.executable:
                 continue
 
-            trig = _round_to_tick(float(sig.next_buy_trigger_price), sig.asset_type, tick, digits)
+            trig = _round_to_tick(float(sig.next_buy_trigger_price), tick, digits)
             lim = _buy_limit_price(trig, curr_px, limit_pct, sig.asset_type, tick, digits)
             max_exposure = 1.0
             if sig.use_market_regime:
@@ -241,6 +234,9 @@ def build_conditional_orders(
             if lots < 1:
                 continue
             watch_shares = lots * 100
+            watch_notional = float(watch_shares) * float(lim)
+            effective_cash = max(0.0, effective_cash - watch_notional)
+            effective_used_mv += watch_notional
             dist_pct = round((trig - curr_px) / curr_px, 6) if curr_px > 0.0 else 0.0
             specs.append(
                 ConditionalOrderSpec(
@@ -319,6 +315,8 @@ def export_conditional_orders_markdown(
 
     lines.extend(
         [
+            "> 注意：条件单与当日指令合计不得超过可用资金与目标仓位上限。",
+            "",
             "| 代码 | 名称 | 类型 | 方向 | 触发价 | 限价 | 股数 | 现价 | 距触发 | 有效期 | 说明 |",
             "| :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |",
         ]

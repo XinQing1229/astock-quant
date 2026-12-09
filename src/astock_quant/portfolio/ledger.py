@@ -15,6 +15,7 @@ from astock_quant.models import (
     TradeRecord,
 )
 from astock_quant.portfolio.fees import calculate_fees
+from astock_quant.portfolio.fill_kernel import apply_fill
 from astock_quant.storage.db import QuantDB
 
 
@@ -279,96 +280,29 @@ class LedgerManager:
             pos = self.db.get_position(account, norm_code)
             current_cash = float(acct["cash"])
 
-            if side == OrderSide.BUY:
-                if shares % 100 != 0:
-                    raise ValueError(f"BUY shares must be a multiple of 100, got {shares}")
-                total_cost = round(gross_amount + total_fee, 2)
-                if current_cash + 1e-9 < total_cost:
-                    raise ValueError(
-                        f"Insufficient cash in account {account!r}: need {total_cost:.2f}, available {current_cash:.2f}"
-                    )
-                new_cash = max(0.0, round(current_cash - total_cost, 2))
-                net_cash_flow = -total_cost
-                display_name = name or (pos.name if pos else norm_code)
-
-                if pos is None:
-                    new_pos = Position(
-                        account=account,
-                        code=norm_code,
-                        name=display_name,
-                        asset_type=asset_type,
-                        total_shares=shares,
-                        available_shares=0,  # T+1 locked on purchase date
-                        avg_cost=float(price),
-                        entry_date=trade_date,
-                        entry_atr=float(entry_atr),
-                        peak_price=float(price),
-                        last_trade_date=trade_date,
-                    )
-                else:
-                    new_total = pos.total_shares + shares
-                    new_avg_cost = (pos.total_shares * pos.avg_cost + shares * price) / new_total
-                    if entry_atr > 0 and pos.entry_atr > 0:
-                        new_entry_atr = (
-                            pos.total_shares * pos.entry_atr + shares * float(entry_atr)
-                        ) / new_total
-                    elif entry_atr > 0:
-                        new_entry_atr = float(entry_atr)
-                    else:
-                        new_entry_atr = pos.entry_atr
-
-                    new_pos = Position(
-                        account=account,
-                        code=norm_code,
-                        name=display_name,
-                        asset_type=asset_type,
-                        total_shares=new_total,
-                        available_shares=pos.available_shares,  # Today's bought shares remain T+1 locked
-                        avg_cost=new_avg_cost,
-                        entry_date=pos.entry_date,
-                        entry_atr=new_entry_atr,
-                        peak_price=max(pos.peak_price, float(price)),
-                        trailing_activated=pos.trailing_activated,
-                        last_trade_date=trade_date,
-                    )
-
-                self.db.upsert_position(new_pos)
-                self.db.update_account_cash(account, new_cash)
-
-            elif side == OrderSide.SELL:
-                if pos is None or shares > pos.total_shares:
-                    held = pos.total_shares if pos else 0
-                    raise ValueError(
-                        f"Insufficient shares for {norm_code} in {account!r}: requested {shares}, held {held}"
-                    )
-                if not override_t1 and shares > pos.available_shares:
-                    raise ValueError(
-                        f"T+1 lock prevents selling {shares} shares of {norm_code} (available: {pos.available_shares})"
-                    )
-
-                net_proceeds = round(gross_amount - total_fee, 2)
-                new_cash = round(current_cash + net_proceeds, 2)
-                net_cash_flow = net_proceeds
-                display_name = name or pos.name
-
-                remaining_total = pos.total_shares - shares
-                if remaining_total <= 0:
-                    self.db.delete_position(account, norm_code)
-                else:
-                    remaining_avail = max(0, min(remaining_total, pos.available_shares - shares))
-                    updated_pos = pos.model_copy(
-                        update={
-                            "name": display_name,
-                            "total_shares": remaining_total,
-                            "available_shares": remaining_avail,
-                            "last_trade_date": max(pos.last_trade_date, trade_date),
-                        }
-                    )
-                    self.db.upsert_position(updated_pos)
-
-                self.db.update_account_cash(account, new_cash)
+            outcome = apply_fill(
+                current_cash,
+                pos,
+                account=account,
+                trade_date=trade_date,
+                code=norm_code,
+                name=name,
+                asset_type=asset_type,
+                side=side,
+                shares=shares,
+                price=price,
+                total_fee=total_fee,
+                entry_atr=entry_atr,
+                override_t1=override_t1,
+                enforce_lot_100=True,
+            )
+            net_cash_flow = outcome.net_cash_flow
+            display_name = outcome.new_position.name if outcome.new_position is not None else (name or (pos.name if pos else norm_code))
+            if outcome.new_position is None:
+                self.db.delete_position(account, norm_code)
             else:
-                raise ValueError(f"Unsupported order side: {side!r}")
+                self.db.upsert_position(outcome.new_position)
+            self.db.update_account_cash(account, outcome.new_cash)
 
             record = TradeRecord(
                 account=account,
@@ -604,6 +538,15 @@ class LedgerManager:
         est_prev_mv = 0.0
         total_fees_today = 0.0
 
+        # Compute cash dividends received on ex-date today for held positions
+        dividend_cash_today = 0.0
+        if all_codes:
+            ca_map = self.db.list_corporate_actions_batch(all_codes)
+            applied_ca = self.db.list_applied_corporate_actions(account)
+        else:
+            ca_map = {}
+            applied_ca = set()
+
         # Resolve preliminary previous equity first so contribution_bps has exact denominator
         for code in all_codes:
             pos = pos_by_code.get(code)
@@ -614,6 +557,14 @@ class LedgerManager:
             prev_shares = max(0, curr_shares - bought_shares + sold_shares)
             if prev_report_positions and code in prev_report_positions and prev_shares == 0:
                 prev_shares = max(0, int(prev_report_positions[code][0]))
+
+            for ca in ca_map.get(code, []):
+                if str(ca.ex_date) == str(trade_date) and float(ca.cash_dividend_per_share) > 0.0:
+                    div_shares = float(prev_shares)
+                    if (code, str(trade_date)) in applied_ca and float(ca.bonus_shares_ratio) > 0.0:
+                        div_shares = div_shares / (1.0 + float(ca.bonus_shares_ratio))
+                    if div_shares > 0.0:
+                        dividend_cash_today += round(div_shares * float(ca.cash_dividend_per_share), 2)
 
             curr_close = curr_price_map.get(
                 code,
@@ -630,8 +581,11 @@ class LedgerManager:
                 )
             est_prev_mv += prev_shares * prev_close
 
+        dividend_cash_today = round(dividend_cash_today, 2)
         trade_cash_flow = round(sum(t.net_cash_flow for t in trades_today), 2)
-        inferred_prev_cash = round(summary.cash - cash_flow_total - trade_cash_flow, 2)
+        inferred_prev_cash = round(
+            summary.cash - cash_flow_total - trade_cash_flow - dividend_cash_today, 2
+        )
         inferred_prev_equity = round(inferred_prev_cash + est_prev_mv, 2)
 
         if not prev_nav_df.empty:
@@ -709,7 +663,7 @@ class LedgerManager:
 
         pos_pnls.sort(key=lambda r: abs(r.net_pnl), reverse=True)
         sum_net_pnl = round(sum(p.net_pnl for p in pos_pnls), 2)
-        residual_pnl = round(total_daily_pnl - sum_net_pnl, 2)
+        residual_pnl = round(total_daily_pnl - sum_net_pnl - dividend_cash_today, 2)
 
         return DailyPnlBreakdown(
             trade_date=trade_date,
@@ -717,7 +671,7 @@ class LedgerManager:
             prev_equity=round(prev_equity, 2),
             curr_equity=round(curr_equity, 2),
             cash_flow_today=cash_flow_total,
-            dividend_cash_today=0.0,
+            dividend_cash_today=dividend_cash_today,
             total_daily_pnl=total_daily_pnl,
             total_daily_return=round(total_daily_return, 6),
             benchmark_code=benchmark_code,
