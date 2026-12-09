@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from datetime import date
 from pathlib import Path
 from typing import Any, Optional
@@ -85,21 +82,16 @@ _ACTION_STYLE: dict[SignalAction, tuple[str, str]] = {
 def _get_service(use_draft: bool = False) -> QuantService:
     from astock_quant.config import load_infra_config
     from astock_quant.storage.db import QuantDB
-    from astock_quant.storage.releases import ReleaseRepository
 
-    try:
-        infra = load_infra_config()
-        db = QuantDB(infra.db_path)
-        repo = ReleaseRepository(db)
-        if use_draft:
-            if repo.get_draft() is not None or repo.get_active_release() is not None:
-                return QuantService.for_draft(db=db, infra_config=infra)
-        elif repo.get_active_release() is not None:
-            return QuantService.for_release(db=db, infra_config=infra)
-    except Exception:
-        if use_draft:
-            raise
-    return QuantService()
+    infra = load_infra_config()
+    db = QuantDB(
+        infra.resolve_db_path(),
+        busy_timeout_ms=infra.database.busy_timeout_ms,
+        synchronous=infra.database.synchronous,
+    )
+    if use_draft:
+        return QuantService.for_draft(db=db, infra_config=infra)
+    return QuantService.for_release(db=db, infra_config=infra)
 
 
 def _fmt_price(val: float | None) -> str:
@@ -747,9 +739,20 @@ def _render_sensitivity_table(rows: list[dict[str, Any]]) -> None:
 def cmd_init(
     no_seed: bool = typer.Option(False, "--no-seed", help="不写入默认自选池，仅初始化数据库与双账本"),
 ) -> None:
-    """初始化本地 SQLite 数据库、双账本（模拟盘 20万 / 实盘 10万）及默认自选池。"""
-    service = _get_service()
+    """初始化本地 SQLite 数据库、双账本（模拟盘 20万 / 实盘 10万）、默认自选池及初始生产发布 v1。"""
+    from astock_quant.config import load_infra_config
+    from astock_quant.storage.db import QuantDB
+    from astock_quant.storage.migrations import bootstrap_initial_release
+
+    infra = load_infra_config()
+    db = QuantDB(
+        infra.resolve_db_path(),
+        busy_timeout_ms=infra.database.busy_timeout_ms,
+        synchronous=infra.database.synchronous,
+    )
+    service = QuantService(config=infra, db=db)
     info = service.init_workspace(seed_watchlist=not no_seed)
+    bootstrap_initial_release(service.db)
     accounts = service.db.list_accounts()
 
     lines = [
@@ -1416,32 +1419,22 @@ def cmd_conditional_orders(
 
 @app.command("ui")
 def cmd_ui(
-    port: int = typer.Option(8501, "--port", help="Web 看板端口号"),
-    host: str = typer.Option("localhost", "--host", help="监听主机地址"),
+    port: int = typer.Option(8000, "--port", help="Web 服务端口号（默认 8000）"),
+    host: str = typer.Option("127.0.0.1", "--host", help="监听主机地址（仅允许本机回环地址）"),
 ) -> None:
-    """启动 Streamlit 可视化量化决策看板。"""
-    dashboard_path = Path(__file__).resolve().parents[1] / "web" / "dashboard.py"
-    if not dashboard_path.exists():
-        console.print(f"[bold red]未找到看板入口文件：{dashboard_path}[/bold red]")
-        raise typer.Exit(code=1)
-    console.print(f"[bold cyan]正在启动 AStock Quant 看板：http://{host}:{port}[/bold cyan]")
-    cmd = [
-        sys.executable,
-        "-m",
-        "streamlit",
-        "run",
-        str(dashboard_path),
-        "--server.port",
-        str(port),
-        "--server.address",
-        host,
-    ]
-    src_dir = str(Path(__file__).resolve().parents[2])
-    env = os.environ.copy()
-    existing_pypath = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
-    if src_dir not in existing_pypath:
-        env["PYTHONPATH"] = os.pathsep.join([src_dir, *existing_pypath])
-    subprocess.run(cmd, env=env, check=False)
+    """启动 AStock Quant 本地 Web 前后台与异步 Worker 托管器。"""
+    from astock_quant.web_server.supervisor import SupervisorLockError, run_supervisor
+
+    console.print(
+        f"[bold cyan]正在启动 AStock Quant 双子进程托管器（API + Worker）：http://{host}:{port}/front[/bold cyan]"
+    )
+    try:
+        rc = run_supervisor(host=host, port=port)
+    except (SupervisorLockError, ValueError) as exc:
+        console.print(f"[bold red]启动失败：{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+    if rc != 0:
+        raise typer.Exit(code=rc)
 
 
 # ============================================================

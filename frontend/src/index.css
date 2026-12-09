@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+:root {
+  --color-buy: #dc2626;
+  --color-sell: #16a34a;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+}

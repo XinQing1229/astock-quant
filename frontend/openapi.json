@@ -1,0 +1,5766 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AStock Quant Local API",
+    "description": "AStock Quant 本地前后台双端 REST + SSE API（仅限 127.0.0.1 本机访问）",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/front/decision": {
+      "get": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Get Front Decision",
+        "description": "Return slim FrontDecisionDTO (< 100 KB) for the active release.",
+        "operationId": "get_front_decision_api_front_decision_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "paper",
+                "live"
+              ],
+              "type": "string",
+              "default": "paper",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "preclose",
+                "review"
+              ],
+              "type": "string",
+              "default": "preclose",
+              "title": "Mode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontDecisionDTO"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/front/decision/symbol/{code}": {
+      "get": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Get Front Symbol Detail",
+        "description": "Return on-demand single-symbol stop levels, trigger prices, factor scores, and reasons.",
+        "operationId": "get_front_symbol_detail_api_front_decision_symbol__code__get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "paper",
+                "live"
+              ],
+              "type": "string",
+              "default": "paper",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "preclose",
+                "review"
+              ],
+              "type": "string",
+              "default": "preclose",
+              "title": "Mode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontSymbolDetailDTO"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/front/decision/refresh": {
+      "post": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Refresh Front Decision",
+        "description": "Trigger single-flight async 14:30 preclose refresh bound to active_release_id.",
+        "operationId": "refresh_front_decision_api_front_decision_refresh_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/front/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Get Front Job",
+        "description": "Poll single async job status.",
+        "operationId": "get_front_job_api_front_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsyncJobRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/front/jobs/{job_id}/events": {
+      "get": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Stream Front Job Events",
+        "description": "Stream SSE progress events for a front-desk refresh job until terminal status.",
+        "operationId": "stream_front_job_events_api_front_jobs__job_id__events_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/front/trades/confirm": {
+      "post": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Confirm Front Trades",
+        "description": "Atomically confirm filled trades with release guard, preview lock, lot/overfill checks, and idempotency.",
+        "operationId": "confirm_front_trades_api_front_trades_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmTradesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmTradesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/front/orders/skip": {
+      "post": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Skip Front Order",
+        "description": "Idempotently mark an actionable preclose order as skipped.",
+        "operationId": "skip_front_order_api_front_orders_skip_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderConfirmationRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/health": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Health",
+        "description": "Return SQLite health, active release metadata, maintenance state, and job counts.",
+        "operationId": "get_admin_health_api_admin_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/config/schema": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Config Schema",
+        "description": "Export JSON Schema + UI grouping metadata for Strategy, RiskProfile, and Universe.",
+        "operationId": "get_admin_config_schema_api_admin_config_schema_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Admin Config Schema Api Admin Config Schema Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/draft": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Draft",
+        "operationId": "get_admin_draft_api_admin_draft_get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Update Admin Draft",
+        "operationId": "update_admin_draft_api_admin_draft_put",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/draft/reset": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reset Admin Draft",
+        "operationId": "reset_admin_draft_api_admin_draft_reset_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/draft/diff": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Draft Diff",
+        "operationId": "get_admin_draft_diff_api_admin_draft_diff_get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftDiffResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/releases": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Releases",
+        "description": "List immutable configuration releases ordered newest-first.",
+        "operationId": "list_admin_releases_api_admin_releases_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReleaseMeta"
+                  },
+                  "title": "Response List Admin Releases Api Admin Releases Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/releases/audit": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Release Audit",
+        "operationId": "list_admin_release_audit_api_admin_releases_audit_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReleaseAuditEntry"
+                  },
+                  "title": "Response List Admin Release Audit Api Admin Releases Audit Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/releases/publish": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Publish Admin Release",
+        "operationId": "publish_admin_release_api_admin_releases_publish_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishReleaseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigRelease"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/releases/{release_id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Release",
+        "operationId": "get_admin_release_api_admin_releases__release_id__get",
+        "parameters": [
+          {
+            "name": "release_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigRelease"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/releases/{release_id}/rollback": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Rollback Admin Release",
+        "operationId": "rollback_admin_release_api_admin_releases__release_id__rollback_post",
+        "parameters": [
+          {
+            "name": "release_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Release Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackReleaseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigRelease"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/draft/universe/add": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Add Draft Universe Symbol",
+        "operationId": "add_draft_universe_symbol_api_admin_draft_universe_add_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUniverseAddRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/draft/universe/remove": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove Draft Universe Symbol",
+        "operationId": "remove_draft_universe_symbol_api_admin_draft_universe_remove_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUniverseRemoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/draft/universe/toggle-regime": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Toggle Draft Universe Regime",
+        "operationId": "toggle_draft_universe_regime_api_admin_draft_universe_toggle_regime_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUniverseToggleRegimeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/draft/universe/decouple-etfs": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Decouple Draft Universe Etfs",
+        "operationId": "decouple_draft_universe_etfs_api_admin_draft_universe_decouple_etfs_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUniverseDecoupleEtfsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftUniverseDecoupleResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/data/health": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Data Health",
+        "operationId": "get_admin_data_health_api_admin_data_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataHealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/data/audit": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Data Audit",
+        "operationId": "get_admin_data_audit_api_admin_data_audit_get",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "database",
+                "preclose"
+              ],
+              "type": "string",
+              "default": "database",
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "reference_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reference Date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataQualityReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/data/backups": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Backups",
+        "operationId": "list_admin_backups_api_admin_data_backups_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BackupFileEntry"
+                  },
+                  "type": "array",
+                  "title": "Response List Admin Backups Api Admin Data Backups Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/data/backup": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create Admin Backup",
+        "operationId": "create_admin_backup_api_admin_data_backup_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupFileEntry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/data/restore": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore Admin Database",
+        "description": "Safely pre-validate backup integrity/schema and perform maintenance-mode cold restore.",
+        "operationId": "restore_admin_database_api_admin_data_restore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataRestoreResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/summary": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Account Summary",
+        "operationId": "get_admin_account_summary_api_admin_accounts__account__summary_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAccountSummaryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/trades": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Account Trades",
+        "operationId": "list_admin_account_trades_api_admin_accounts__account__trades_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TradeRecord"
+                  },
+                  "title": "Response List Admin Account Trades Api Admin Accounts  Account  Trades Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/nav": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Account Nav",
+        "operationId": "list_admin_account_nav_api_admin_accounts__account__nav_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NavPointDTO"
+                  },
+                  "title": "Response List Admin Account Nav Api Admin Accounts  Account  Nav Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/cashflows": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Account Cashflows",
+        "operationId": "list_admin_account_cashflows_api_admin_accounts__account__cashflows_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CashFlowRecord"
+                  },
+                  "title": "Response List Admin Account Cashflows Api Admin Accounts  Account  Cashflows Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/pending-ca": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Account Pending Ca",
+        "operationId": "list_admin_account_pending_ca_api_admin_accounts__account__pending_ca_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CorporateAction"
+                  },
+                  "title": "Response List Admin Account Pending Ca Api Admin Accounts  Account  Pending Ca Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/import-pos": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Import Admin Account Position",
+        "operationId": "import_admin_account_position_api_admin_accounts__account__import_pos_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPositionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Position"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/adjust-cash": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Adjust Admin Account Cash",
+        "operationId": "adjust_admin_account_cash_api_admin_accounts__account__adjust_cash_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdjustCashRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/cashflow": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Record Admin Account Cashflow",
+        "operationId": "record_admin_account_cashflow_api_admin_accounts__account__cashflow_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordCashFlowRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashFlowRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/trade": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Record Admin Account Trade",
+        "operationId": "record_admin_account_trade_api_admin_accounts__account__trade_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordTradeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TradeRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/apply-ca": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Apply Admin Pending Ca",
+        "operationId": "apply_admin_pending_ca_api_admin_accounts__account__apply_ca_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyPendingCARequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Position"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Apply Admin Pending Ca Api Admin Accounts  Account  Apply Ca Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/corporate-action": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Apply Admin Manual Ca",
+        "operationId": "apply_admin_manual_ca_api_admin_accounts__account__corporate_action_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualCARequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Position"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Apply Admin Manual Ca Api Admin Accounts  Account  Corporate Action Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/fees": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Update Admin Account Fees",
+        "operationId": "update_admin_account_fees_api_admin_accounts__account__fees_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeeConfig"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeeConfig"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}/reset": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reset Admin Account",
+        "operationId": "reset_admin_account_api_admin_accounts__account__reset_post",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetAccountRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/jobs": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Jobs",
+        "description": "List async jobs from isolated ops.db.",
+        "operationId": "list_admin_jobs_api_admin_jobs_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/JobStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "job_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Type"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AsyncJobRecord"
+                  },
+                  "title": "Response List Admin Jobs Api Admin Jobs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Submit Admin Job",
+        "description": "Enqueue an async background job in ops.db (with pre-validation for restore jobs).",
+        "operationId": "submit_admin_job_api_admin_jobs_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminJobSubmitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJobSubmitResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Job",
+        "operationId": "get_admin_job_api_admin_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsyncJobRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/jobs/{job_id}/events": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Stream Admin Job Events",
+        "operationId": "stream_admin_job_events_api_admin_jobs__job_id__events_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Cancel Admin Job",
+        "operationId": "cancel_admin_job_api_admin_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJobCancelResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/alpha-models": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Alpha Models",
+        "description": "Return registered alpha models for the Research Lab selector.",
+        "operationId": "list_admin_alpha_models_api_admin_alpha_models_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlphaModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/diagnostics/{code}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Symbol Diagnostics",
+        "description": "Return OHLCV + MA/BOLL/MACD/RSI + signal/factor breakdown + position for a single symbol.",
+        "operationId": "get_admin_symbol_diagnostics_api_admin_diagnostics__code__get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code"
+            }
+          },
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "120d",
+                "250d",
+                "all"
+              ],
+              "type": "string",
+              "default": "120d",
+              "title": "Range"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "release",
+                "draft"
+              ],
+              "type": "string",
+              "default": "release",
+              "title": "Source"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "paper",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "profile_name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/experiments": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Experiments",
+        "description": "List research experiments grouped by dataset_hash with DSR tracking.",
+        "operationId": "list_admin_experiments_api_admin_experiments_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "split_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Split Type"
+            }
+          },
+          {
+            "name": "current_dataset_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Current Dataset Only"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/experiments/{exp_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete Admin Experiment",
+        "operationId": "delete_admin_experiment_api_admin_experiments__exp_id__delete",
+        "parameters": [
+          {
+            "name": "exp_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Exp Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteExperimentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccountSummary": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "initial_capital": {
+            "type": "number",
+            "title": "Initial Capital"
+          },
+          "cash": {
+            "type": "number",
+            "title": "Cash"
+          },
+          "market_value": {
+            "type": "number",
+            "title": "Market Value"
+          },
+          "total_equity": {
+            "type": "number",
+            "title": "Total Equity"
+          },
+          "total_pnl": {
+            "type": "number",
+            "title": "Total Pnl"
+          },
+          "total_pnl_pct": {
+            "type": "number",
+            "title": "Total Pnl Pct"
+          },
+          "position_ratio": {
+            "type": "number",
+            "title": "Position Ratio"
+          },
+          "total_shares": {
+            "type": "number",
+            "title": "Total Shares",
+            "default": 0.0
+          },
+          "unit_nav": {
+            "type": "number",
+            "title": "Unit Nav",
+            "default": 1.0
+          },
+          "net_cash_flow": {
+            "type": "number",
+            "title": "Net Cash Flow",
+            "default": 0.0
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/Position"
+            },
+            "type": "array",
+            "title": "Positions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "label",
+          "initial_capital",
+          "cash",
+          "market_value",
+          "total_equity",
+          "total_pnl",
+          "total_pnl_pct",
+          "position_ratio"
+        ],
+        "title": "AccountSummary"
+      },
+      "AdjustCashRequest": {
+        "properties": {
+          "new_cash": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "New Cash"
+          },
+          "new_initial_capital": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Initial Capital"
+          }
+        },
+        "type": "object",
+        "required": [
+          "new_cash"
+        ],
+        "title": "AdjustCashRequest"
+      },
+      "AdminAccountSummaryResponse": {
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/AccountSummary"
+          },
+          "fees": {
+            "$ref": "#/components/schemas/FeeConfig"
+          },
+          "hard_stops": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Hard Stops"
+          }
+        },
+        "type": "object",
+        "required": [
+          "summary",
+          "fees"
+        ],
+        "title": "AdminAccountSummaryResponse"
+      },
+      "AdminHealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "db_path": {
+            "type": "string",
+            "title": "Db Path"
+          },
+          "ops_db_path": {
+            "type": "string",
+            "title": "Ops Db Path"
+          },
+          "quick_check_ok": {
+            "type": "boolean",
+            "title": "Quick Check Ok"
+          },
+          "schema_version": {
+            "type": "integer",
+            "title": "Schema Version"
+          },
+          "active_release": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maintenance": {
+            "$ref": "#/components/schemas/MaintenanceStateDTO"
+          },
+          "queued_jobs": {
+            "type": "integer",
+            "title": "Queued Jobs",
+            "default": 0
+          },
+          "running_jobs": {
+            "type": "integer",
+            "title": "Running Jobs",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "db_path",
+          "ops_db_path",
+          "quick_check_ok",
+          "schema_version",
+          "maintenance"
+        ],
+        "title": "AdminHealthResponse"
+      },
+      "AdminJobCancelResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "cancelled": {
+            "type": "boolean",
+            "title": "Cancelled"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "cancelled"
+        ],
+        "title": "AdminJobCancelResponse"
+      },
+      "AdminJobSubmitRequest": {
+        "properties": {
+          "job_type": {
+            "type": "string",
+            "title": "Job Type"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload"
+          },
+          "lock_class": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobLockClass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dedupe_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dedupe Key"
+          },
+          "cooldown_sec": {
+            "type": "number",
+            "title": "Cooldown Sec",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_type"
+        ],
+        "title": "AdminJobSubmitRequest"
+      },
+      "AdminJobSubmitResponse": {
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/AsyncJobRecord"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job",
+          "created"
+        ],
+        "title": "AdminJobSubmitResponse"
+      },
+      "AlphaModelItemDTO": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "factor_lab_supported": {
+            "type": "boolean",
+            "title": "Factor Lab Supported",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label"
+        ],
+        "title": "AlphaModelItemDTO"
+      },
+      "AlphaModelsResponse": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AlphaModelItemDTO"
+            },
+            "type": "array",
+            "title": "Models"
+          }
+        },
+        "type": "object",
+        "title": "AlphaModelsResponse"
+      },
+      "ApplyPendingCARequest": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Code"
+          },
+          "ex_date": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 10,
+            "title": "Ex Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "ex_date"
+        ],
+        "title": "ApplyPendingCARequest"
+      },
+      "AssetType": {
+        "type": "string",
+        "enum": [
+          "STOCK",
+          "ETF",
+          "INDEX"
+        ],
+        "title": "AssetType"
+      },
+      "AsyncJobRecord": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "job_type": {
+            "type": "string",
+            "title": "Job Type"
+          },
+          "lock_class": {
+            "$ref": "#/components/schemas/JobLockClass",
+            "default": "CPU_READONLY"
+          },
+          "dedupe_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dedupe Key"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus",
+            "default": "queued"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload"
+          },
+          "progress_pct": {
+            "type": "integer",
+            "title": "Progress Pct",
+            "default": 0
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage",
+            "default": ""
+          },
+          "result_ref": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Ref"
+          },
+          "error_message": {
+            "type": "string",
+            "title": "Error Message",
+            "default": ""
+          },
+          "worker_pid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Pid"
+          },
+          "heartbeat_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heartbeat At"
+          },
+          "not_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Before"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "default": ""
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "job_type"
+        ],
+        "title": "AsyncJobRecord"
+      },
+      "BackupFileEntry": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "modified_at": {
+            "type": "string",
+            "title": "Modified At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "filename",
+          "path",
+          "size_bytes",
+          "modified_at"
+        ],
+        "title": "BackupFileEntry"
+      },
+      "CashFlowRecord": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "flow_date": {
+            "type": "string",
+            "title": "Flow Date"
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount"
+          },
+          "shares_delta": {
+            "type": "number",
+            "title": "Shares Delta",
+            "default": 0.0
+          },
+          "unit_nav": {
+            "type": "number",
+            "title": "Unit Nav",
+            "default": 1.0
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "flow_date",
+          "amount"
+        ],
+        "title": "CashFlowRecord"
+      },
+      "ConditionalOrderSpec": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "asset_type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "order_kind": {
+            "type": "string",
+            "title": "Order Kind"
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide"
+          },
+          "trigger_price": {
+            "type": "number",
+            "title": "Trigger Price"
+          },
+          "limit_price": {
+            "type": "number",
+            "title": "Limit Price"
+          },
+          "shares": {
+            "type": "integer",
+            "title": "Shares"
+          },
+          "current_price": {
+            "type": "number",
+            "title": "Current Price",
+            "default": 0.0
+          },
+          "distance_pct": {
+            "type": "number",
+            "title": "Distance Pct",
+            "default": 0.0
+          },
+          "valid_until": {
+            "type": "string",
+            "title": "Valid Until",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "asset_type",
+          "order_kind",
+          "side",
+          "trigger_price",
+          "limit_price",
+          "shares"
+        ],
+        "title": "ConditionalOrderSpec"
+      },
+      "ConfigDraft": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id",
+            "default": "default"
+          },
+          "base_release_id": {
+            "type": "integer",
+            "title": "Base Release Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision",
+            "default": 1
+          },
+          "strategy_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Strategy Json"
+          },
+          "profiles_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Profiles Json"
+          },
+          "universe_spec_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Universe Spec Json"
+          },
+          "resolved_universe_json": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Resolved Universe Json"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "base_release_id"
+        ],
+        "title": "ConfigDraft"
+      },
+      "ConfigRelease": {
+        "properties": {
+          "release_id": {
+            "type": "integer",
+            "title": "Release Id"
+          },
+          "version_tag": {
+            "type": "string",
+            "title": "Version Tag"
+          },
+          "parent_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Release Id"
+          },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash"
+          },
+          "strategy_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Strategy Json"
+          },
+          "profiles_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Profiles Json"
+          },
+          "universe_spec_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Universe Spec Json"
+          },
+          "resolved_universe_json": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Resolved Universe Json"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "release_id",
+          "version_tag",
+          "content_hash"
+        ],
+        "title": "ConfigRelease"
+      },
+      "ConfirmOrderEntry": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide"
+          },
+          "shares": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Shares"
+          },
+          "price": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "asset_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssetType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entry_atr": {
+            "type": "number",
+            "title": "Entry Atr",
+            "default": 0.0
+          },
+          "custom_fee": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Fee"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "side",
+          "shares",
+          "price"
+        ],
+        "title": "ConfirmOrderEntry"
+      },
+      "ConfirmTradesRequest": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "expected_active_release_id": {
+            "type": "integer",
+            "title": "Expected Active Release Id"
+          },
+          "submission_batch_uuid": {
+            "type": "string",
+            "title": "Submission Batch Uuid"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ConfirmOrderEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "trade_date",
+          "expected_active_release_id",
+          "submission_batch_uuid"
+        ],
+        "title": "ConfirmTradesRequest"
+      },
+      "ConfirmTradesResponse": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "trades": {
+            "items": {
+              "$ref": "#/components/schemas/TradeRecord"
+            },
+            "type": "array",
+            "title": "Trades"
+          },
+          "confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/OrderConfirmationRecord"
+            },
+            "type": "array",
+            "title": "Confirmations"
+          },
+          "idempotent_reused_count": {
+            "type": "integer",
+            "title": "Idempotent Reused Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "trade_date"
+        ],
+        "title": "ConfirmTradesResponse"
+      },
+      "CorporateAction": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "ex_date": {
+            "type": "string",
+            "title": "Ex Date"
+          },
+          "cash_dividend_per_share": {
+            "type": "number",
+            "title": "Cash Dividend Per Share",
+            "default": 0.0
+          },
+          "bonus_shares_ratio": {
+            "type": "number",
+            "title": "Bonus Shares Ratio",
+            "default": 0.0
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "inferred"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "ex_date"
+        ],
+        "title": "CorporateAction"
+      },
+      "DataHealthResponse": {
+        "properties": {
+          "db_path": {
+            "type": "string",
+            "title": "Db Path"
+          },
+          "quick_check_ok": {
+            "type": "boolean",
+            "title": "Quick Check Ok"
+          },
+          "quick_check": {
+            "type": "string",
+            "title": "Quick Check"
+          },
+          "schema_version": {
+            "type": "integer",
+            "title": "Schema Version"
+          },
+          "db_size_bytes": {
+            "type": "integer",
+            "title": "Db Size Bytes"
+          },
+          "wal_size_bytes": {
+            "type": "integer",
+            "title": "Wal Size Bytes"
+          },
+          "latest_trading_date": {
+            "type": "string",
+            "title": "Latest Trading Date",
+            "default": ""
+          },
+          "table_stats": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Table Stats"
+          }
+        },
+        "type": "object",
+        "required": [
+          "db_path",
+          "quick_check_ok",
+          "quick_check",
+          "schema_version",
+          "db_size_bytes",
+          "wal_size_bytes"
+        ],
+        "title": "DataHealthResponse"
+      },
+      "DataQualityIssue": {
+        "properties": {
+          "severity": {
+            "type": "string",
+            "title": "Severity"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": ""
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "severity",
+          "category",
+          "message"
+        ],
+        "title": "DataQualityIssue",
+        "description": "Single data quality finding from ingestion validation or database audit."
+      },
+      "DataQualityReport": {
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "title": "Checked At"
+          },
+          "schema_version": {
+            "type": "integer",
+            "title": "Schema Version"
+          },
+          "total_symbols": {
+            "type": "integer",
+            "title": "Total Symbols"
+          },
+          "total_bars": {
+            "type": "integer",
+            "title": "Total Bars"
+          },
+          "latest_trade_date": {
+            "type": "string",
+            "title": "Latest Trade Date",
+            "default": ""
+          },
+          "null_turnover_count": {
+            "type": "integer",
+            "title": "Null Turnover Count",
+            "default": 0
+          },
+          "zero_amount_count": {
+            "type": "integer",
+            "title": "Zero Amount Count",
+            "default": 0
+          },
+          "bad_ohlc_count": {
+            "type": "integer",
+            "title": "Bad Ohlc Count",
+            "default": 0
+          },
+          "suspended_count": {
+            "type": "integer",
+            "title": "Suspended Count",
+            "default": 0
+          },
+          "corporate_actions_count": {
+            "type": "integer",
+            "title": "Corporate Actions Count",
+            "default": 0
+          },
+          "calendar_days_count": {
+            "type": "integer",
+            "title": "Calendar Days Count",
+            "default": 0
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/DataQualityIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "type": "object",
+        "required": [
+          "checked_at",
+          "schema_version",
+          "total_symbols",
+          "total_bars"
+        ],
+        "title": "DataQualityReport",
+        "description": "Aggregated storage & market data quality audit report."
+      },
+      "DataRestoreRequest": {
+        "properties": {
+          "backup_path": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Backup Path"
+          }
+        },
+        "type": "object",
+        "required": [
+          "backup_path"
+        ],
+        "title": "DataRestoreRequest"
+      },
+      "DataRestoreResponse": {
+        "properties": {
+          "restored_from": {
+            "type": "string",
+            "title": "Restored From"
+          },
+          "target_db": {
+            "type": "string",
+            "title": "Target Db"
+          },
+          "safety_backup": {
+            "type": "string",
+            "title": "Safety Backup",
+            "default": ""
+          },
+          "quick_check": {
+            "type": "string",
+            "title": "Quick Check",
+            "default": "ok"
+          }
+        },
+        "type": "object",
+        "required": [
+          "restored_from",
+          "target_db"
+        ],
+        "title": "DataRestoreResponse"
+      },
+      "DeleteExperimentResponse": {
+        "properties": {
+          "exp_id": {
+            "type": "integer",
+            "title": "Exp Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "exp_id",
+          "deleted"
+        ],
+        "title": "DeleteExperimentResponse"
+      },
+      "DiagnosticBarDTO": {
+        "properties": {
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "open": {
+            "type": "number",
+            "title": "Open"
+          },
+          "high": {
+            "type": "number",
+            "title": "High"
+          },
+          "low": {
+            "type": "number",
+            "title": "Low"
+          },
+          "close": {
+            "type": "number",
+            "title": "Close"
+          },
+          "volume": {
+            "type": "number",
+            "title": "Volume",
+            "default": 0.0
+          },
+          "ma5": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ma5"
+          },
+          "ma10": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ma10"
+          },
+          "ma20": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ma20"
+          },
+          "ma60": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ma60"
+          },
+          "boll_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Boll Upper"
+          },
+          "boll_mid": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Boll Mid"
+          },
+          "boll_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Boll Lower"
+          },
+          "macd_dif": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Macd Dif"
+          },
+          "macd_dea": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Macd Dea"
+          },
+          "macd_hist": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Macd Hist"
+          },
+          "rsi14": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rsi14"
+          }
+        },
+        "type": "object",
+        "required": [
+          "trade_date",
+          "open",
+          "high",
+          "low",
+          "close"
+        ],
+        "title": "DiagnosticBarDTO"
+      },
+      "DiagnosticsResponse": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "asset_type": {
+            "type": "string",
+            "title": "Asset Type"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "release",
+              "draft"
+            ],
+            "title": "Source",
+            "default": "release"
+          },
+          "version_tag": {
+            "type": "string",
+            "title": "Version Tag",
+            "default": ""
+          },
+          "account": {
+            "type": "string",
+            "title": "Account",
+            "default": "paper"
+          },
+          "range": {
+            "type": "string",
+            "enum": [
+              "120d",
+              "250d",
+              "all"
+            ],
+            "title": "Range",
+            "default": "120d"
+          },
+          "total_bars": {
+            "type": "integer",
+            "title": "Total Bars",
+            "default": 0
+          },
+          "bars": {
+            "items": {
+              "$ref": "#/components/schemas/DiagnosticBarDTO"
+            },
+            "type": "array",
+            "title": "Bars"
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignalResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Position"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "asset_type"
+        ],
+        "title": "DiagnosticsResponse"
+      },
+      "DraftDiffItem": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "change_type": {
+            "type": "string",
+            "title": "Change Type"
+          },
+          "old_value": {
+            "title": "Old Value"
+          },
+          "new_value": {
+            "title": "New Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "section",
+          "path",
+          "change_type"
+        ],
+        "title": "DraftDiffItem"
+      },
+      "DraftDiffResponse": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id",
+            "default": "default"
+          },
+          "draft_revision": {
+            "type": "integer",
+            "title": "Draft Revision"
+          },
+          "base_release_id": {
+            "type": "integer",
+            "title": "Base Release Id"
+          },
+          "active_release_id": {
+            "type": "integer",
+            "title": "Active Release Id"
+          },
+          "active_version_tag": {
+            "type": "string",
+            "title": "Active Version Tag"
+          },
+          "total_changes": {
+            "type": "integer",
+            "title": "Total Changes"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DraftDiffItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "universe_added": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Universe Added"
+          },
+          "universe_removed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Universe Removed"
+          },
+          "protected_holdings_warning": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Protected Holdings Warning"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft_revision",
+          "base_release_id",
+          "active_release_id",
+          "active_version_tag",
+          "total_changes"
+        ],
+        "title": "DraftDiffResponse"
+      },
+      "DraftUniverseAddRequest": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "use_market_regime": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Market Regime"
+          },
+          "limit_pct": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.5,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Pct"
+          },
+          "benchmark_code": {
+            "type": "string",
+            "title": "Benchmark Code",
+            "default": ""
+          },
+          "notes": {
+            "type": "string",
+            "title": "Notes",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "code"
+        ],
+        "title": "DraftUniverseAddRequest"
+      },
+      "DraftUniverseDecoupleEtfsRequest": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "keep_defensive_only": {
+            "type": "boolean",
+            "title": "Keep Defensive Only",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "title": "DraftUniverseDecoupleEtfsRequest"
+      },
+      "DraftUniverseDecoupleResponse": {
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/ConfigDraft"
+          },
+          "removed_count": {
+            "type": "integer",
+            "title": "Removed Count"
+          },
+          "kept_defensive_count": {
+            "type": "integer",
+            "title": "Kept Defensive Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft",
+          "removed_count",
+          "kept_defensive_count"
+        ],
+        "title": "DraftUniverseDecoupleResponse"
+      },
+      "DraftUniverseRemoveRequest": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "code"
+        ],
+        "title": "DraftUniverseRemoveRequest"
+      },
+      "DraftUniverseToggleRegimeRequest": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Code"
+          },
+          "use_market_regime": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Market Regime"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "code"
+        ],
+        "title": "DraftUniverseToggleRegimeRequest"
+      },
+      "DraftUpdateRequest": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "strategy_json": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Json"
+          },
+          "profiles_json": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profiles Json"
+          },
+          "universe_spec_json": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Universe Spec Json"
+          },
+          "resolved_universe_json": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Universe Json"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "title": "DraftUpdateRequest"
+      },
+      "ExperimentDatasetGroupDTO": {
+        "properties": {
+          "dataset_hash": {
+            "type": "string",
+            "title": "Dataset Hash"
+          },
+          "is_current_dataset": {
+            "type": "boolean",
+            "title": "Is Current Dataset",
+            "default": false
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          },
+          "best_dsr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Dsr"
+          },
+          "best_sharpe": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Sharpe"
+          },
+          "experiments": {
+            "items": {
+              "$ref": "#/components/schemas/ExperimentRecord"
+            },
+            "type": "array",
+            "title": "Experiments"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset_hash"
+        ],
+        "title": "ExperimentDatasetGroupDTO"
+      },
+      "ExperimentListResponse": {
+        "properties": {
+          "current_dataset_hash": {
+            "type": "string",
+            "title": "Current Dataset Hash",
+            "default": ""
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          },
+          "experiments": {
+            "items": {
+              "$ref": "#/components/schemas/ExperimentRecord"
+            },
+            "type": "array",
+            "title": "Experiments"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ExperimentDatasetGroupDTO"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "type": "object",
+        "title": "ExperimentListResponse"
+      },
+      "ExperimentRecord": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "run_at": {
+            "type": "string",
+            "title": "Run At",
+            "default": ""
+          },
+          "tag": {
+            "type": "string",
+            "title": "Tag",
+            "default": ""
+          },
+          "scoring_mode": {
+            "type": "string",
+            "title": "Scoring Mode",
+            "default": "alpha_static"
+          },
+          "profile_name": {
+            "type": "string",
+            "title": "Profile Name",
+            "default": "aggressive"
+          },
+          "fill_mode": {
+            "type": "string",
+            "title": "Fill Mode",
+            "default": "close"
+          },
+          "start_date": {
+            "type": "string",
+            "title": "Start Date",
+            "default": ""
+          },
+          "end_date": {
+            "type": "string",
+            "title": "End Date",
+            "default": ""
+          },
+          "split_type": {
+            "type": "string",
+            "title": "Split Type",
+            "default": "full"
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metrics"
+          },
+          "dsr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dsr"
+          },
+          "trial_count": {
+            "type": "integer",
+            "title": "Trial Count",
+            "default": 1
+          },
+          "notes": {
+            "type": "string",
+            "title": "Notes",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ExperimentRecord"
+      },
+      "FactorBreakdown": {
+        "properties": {
+          "total_score": {
+            "type": "number",
+            "title": "Total Score"
+          },
+          "component_scores": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Component Scores"
+          },
+          "component_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Component Labels"
+          },
+          "raw_signal": {
+            "type": "number",
+            "title": "Raw Signal",
+            "default": 0.0
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "family_weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Family Weights"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_score"
+        ],
+        "title": "FactorBreakdown"
+      },
+      "FeeConfig": {
+        "properties": {
+          "stock_commission_rate": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Stock Commission Rate",
+            "default": 0.00025
+          },
+          "stock_min_commission": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Stock Min Commission",
+            "default": 5.0
+          },
+          "stock_stamp_duty_rate": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Stock Stamp Duty Rate",
+            "default": 0.0005
+          },
+          "stock_transfer_fee_rate": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Stock Transfer Fee Rate",
+            "default": 1e-05
+          },
+          "etf_commission_rate": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Etf Commission Rate",
+            "default": 0.0001
+          },
+          "etf_min_commission": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Etf Min Commission",
+            "default": 5.0
+          },
+          "etf_exempt_min5": {
+            "type": "boolean",
+            "title": "Etf Exempt Min5",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "FeeConfig"
+      },
+      "FrontDecisionDTO": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "profile_name": {
+            "type": "string",
+            "title": "Profile Name",
+            "default": ""
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "version_tag": {
+            "type": "string",
+            "title": "Version Tag",
+            "default": ""
+          },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash",
+            "default": ""
+          },
+          "has_newer_release": {
+            "type": "boolean",
+            "title": "Has Newer Release",
+            "default": false
+          },
+          "as_of_date": {
+            "type": "string",
+            "title": "As Of Date",
+            "default": ""
+          },
+          "generated_at": {
+            "type": "string",
+            "title": "Generated At",
+            "default": ""
+          },
+          "age_seconds": {
+            "type": "integer",
+            "title": "Age Seconds",
+            "default": 0
+          },
+          "is_intraday_preview": {
+            "type": "boolean",
+            "title": "Is Intraday Preview",
+            "default": false
+          },
+          "account_summary": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Account Summary"
+          },
+          "market_regime": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Market Regime"
+          },
+          "dd_guard": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dd Guard"
+          },
+          "pending_corporate_actions": {
+            "items": {
+              "$ref": "#/components/schemas/CorporateAction"
+            },
+            "type": "array",
+            "title": "Pending Corporate Actions"
+          },
+          "actionable_orders": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Actionable Orders"
+          },
+          "holdings": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Holdings"
+          },
+          "top_candidates": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Top Candidates"
+          },
+          "review_delta": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Delta"
+          },
+          "daily_pnl_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Pnl Breakdown"
+          },
+          "conditional_orders": {
+            "items": {
+              "$ref": "#/components/schemas/ConditionalOrderSpec"
+            },
+            "type": "array",
+            "title": "Conditional Orders"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "mode"
+        ],
+        "title": "FrontDecisionDTO"
+      },
+      "FrontSymbolDetailDTO": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "asset_type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "action": {
+            "$ref": "#/components/schemas/SignalAction"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "change_pct": {
+            "type": "number",
+            "title": "Change Pct"
+          },
+          "protected_holding": {
+            "type": "boolean",
+            "title": "Protected Holding",
+            "default": false
+          },
+          "hard_stop_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hard Stop Price"
+          },
+          "trailing_stop_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trailing Stop Price"
+          },
+          "next_buy_trigger_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Buy Trigger Price"
+          },
+          "next_sell_trigger_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Sell Trigger Price"
+          },
+          "component_scores": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Component Scores"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "block_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Block Reasons"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "asset_type",
+          "action",
+          "score",
+          "price",
+          "change_pct"
+        ],
+        "title": "FrontSymbolDetailDTO"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ImportPositionRequest": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "asset_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssetType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shares": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Shares"
+          },
+          "avg_cost": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Avg Cost"
+          },
+          "entry_date": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 10,
+            "title": "Entry Date"
+          },
+          "set_cash": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set Cash"
+          },
+          "entry_atr": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Entry Atr",
+            "default": 0.0
+          },
+          "peak_price": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Price"
+          },
+          "available_shares": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Shares"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "shares",
+          "avg_cost",
+          "entry_date"
+        ],
+        "title": "ImportPositionRequest"
+      },
+      "JobLockClass": {
+        "type": "string",
+        "enum": [
+          "CPU_READONLY",
+          "DATA_WRITE",
+          "MAINTENANCE_EXCLUSIVE"
+        ],
+        "title": "JobLockClass"
+      },
+      "JobStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ],
+        "title": "JobStatus"
+      },
+      "MaintenanceStateDTO": {
+        "properties": {
+          "in_maintenance": {
+            "type": "boolean",
+            "title": "In Maintenance",
+            "default": false
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "MaintenanceStateDTO"
+      },
+      "ManualCARequest": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Code"
+          },
+          "cash_dividend_per_share": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Cash Dividend Per Share",
+            "default": 0.0
+          },
+          "bonus_shares_ratio": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Bonus Shares Ratio",
+            "default": 0.0
+          },
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date",
+            "default": ""
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "ManualCARequest"
+      },
+      "NavPointDTO": {
+        "properties": {
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "cash": {
+            "type": "number",
+            "title": "Cash",
+            "default": 0.0
+          },
+          "market_value": {
+            "type": "number",
+            "title": "Market Value",
+            "default": 0.0
+          },
+          "total_equity": {
+            "type": "number",
+            "title": "Total Equity",
+            "default": 0.0
+          },
+          "daily_return": {
+            "type": "number",
+            "title": "Daily Return",
+            "default": 0.0
+          },
+          "cum_return": {
+            "type": "number",
+            "title": "Cum Return",
+            "default": 0.0
+          },
+          "total_shares": {
+            "type": "number",
+            "title": "Total Shares",
+            "default": 0.0
+          },
+          "unit_nav": {
+            "type": "number",
+            "title": "Unit Nav",
+            "default": 1.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "trade_date"
+        ],
+        "title": "NavPointDTO"
+      },
+      "OrderConfirmationRecord": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "release_id": {
+            "type": "integer",
+            "title": "Release Id"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide"
+          },
+          "suggested_shares": {
+            "type": "integer",
+            "title": "Suggested Shares"
+          },
+          "confirmed_shares": {
+            "type": "integer",
+            "title": "Confirmed Shares",
+            "default": 0
+          },
+          "remaining_shares": {
+            "type": "integer",
+            "title": "Remaining Shares",
+            "default": 0
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "pending"
+          },
+          "trade_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Trade Ids"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "trade_date",
+          "release_id",
+          "code",
+          "side",
+          "suggested_shares"
+        ],
+        "title": "OrderConfirmationRecord"
+      },
+      "OrderSide": {
+        "type": "string",
+        "enum": [
+          "BUY",
+          "SELL"
+        ],
+        "title": "OrderSide"
+      },
+      "Position": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "asset_type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "total_shares": {
+            "type": "integer",
+            "title": "Total Shares"
+          },
+          "available_shares": {
+            "type": "integer",
+            "title": "Available Shares"
+          },
+          "avg_cost": {
+            "type": "number",
+            "title": "Avg Cost"
+          },
+          "entry_date": {
+            "type": "string",
+            "title": "Entry Date"
+          },
+          "entry_atr": {
+            "type": "number",
+            "title": "Entry Atr",
+            "default": 0.0
+          },
+          "peak_price": {
+            "type": "number",
+            "title": "Peak Price",
+            "default": 0.0
+          },
+          "trailing_activated": {
+            "type": "boolean",
+            "title": "Trailing Activated",
+            "default": false
+          },
+          "last_trade_date": {
+            "type": "string",
+            "title": "Last Trade Date",
+            "default": ""
+          },
+          "last_price": {
+            "type": "number",
+            "title": "Last Price",
+            "default": 0.0
+          },
+          "market_value": {
+            "type": "number",
+            "title": "Market Value",
+            "default": 0.0
+          },
+          "unrealized_pnl": {
+            "type": "number",
+            "title": "Unrealized Pnl",
+            "default": 0.0
+          },
+          "unrealized_pnl_pct": {
+            "type": "number",
+            "title": "Unrealized Pnl Pct",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "code",
+          "name",
+          "asset_type",
+          "total_shares",
+          "available_shares",
+          "avg_cost",
+          "entry_date"
+        ],
+        "title": "Position"
+      },
+      "PublishReleaseRequest": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Note"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "expected_active_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Active Release Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "note",
+          "expected_revision"
+        ],
+        "title": "PublishReleaseRequest"
+      },
+      "RecordCashFlowRequest": {
+        "properties": {
+          "flow_date": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 10,
+            "title": "Flow Date"
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "flow_date",
+          "amount"
+        ],
+        "title": "RecordCashFlowRequest"
+      },
+      "RecordTradeRequest": {
+        "properties": {
+          "trade_date": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 10,
+            "title": "Trade Date"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Code"
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide"
+          },
+          "shares": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Shares"
+          },
+          "price": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "entry_atr": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Entry Atr",
+            "default": 0.0
+          },
+          "custom_fee": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Fee"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "override_t1": {
+            "type": "boolean",
+            "title": "Override T1",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "trade_date",
+          "code",
+          "side",
+          "shares",
+          "price"
+        ],
+        "title": "RecordTradeRequest"
+      },
+      "RefreshDecisionRequest": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "enum": [
+              "paper",
+              "live"
+            ],
+            "title": "Account",
+            "default": "paper"
+          },
+          "mode": {
+            "type": "string",
+            "const": "preclose",
+            "title": "Mode",
+            "default": "preclose"
+          },
+          "auto_sync_stale": {
+            "type": "boolean",
+            "title": "Auto Sync Stale",
+            "default": true
+          },
+          "force_data_gate": {
+            "type": "boolean",
+            "title": "Force Data Gate",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RefreshDecisionRequest"
+      },
+      "RefreshDecisionResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused"
+          },
+          "dedupe_key": {
+            "type": "string",
+            "title": "Dedupe Key"
+          },
+          "release_id": {
+            "type": "integer",
+            "title": "Release Id"
+          },
+          "version_tag": {
+            "type": "string",
+            "title": "Version Tag"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "status",
+          "reused",
+          "dedupe_key",
+          "release_id",
+          "version_tag"
+        ],
+        "title": "RefreshDecisionResponse"
+      },
+      "ReleaseAuditEntry": {
+        "properties": {
+          "audit_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Id"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "from_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Release Id"
+          },
+          "to_release_id": {
+            "type": "integer",
+            "title": "To Release Id"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "to_release_id"
+        ],
+        "title": "ReleaseAuditEntry"
+      },
+      "ReleaseMeta": {
+        "properties": {
+          "release_id": {
+            "type": "integer",
+            "title": "Release Id"
+          },
+          "version_tag": {
+            "type": "string",
+            "title": "Version Tag"
+          },
+          "parent_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Release Id"
+          },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "default": ""
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active",
+            "default": false
+          },
+          "universe_count": {
+            "type": "integer",
+            "title": "Universe Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "release_id",
+          "version_tag",
+          "content_hash"
+        ],
+        "title": "ReleaseMeta"
+      },
+      "ResetAccountRequest": {
+        "properties": {
+          "initial_capital": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Capital"
+          }
+        },
+        "type": "object",
+        "title": "ResetAccountRequest"
+      },
+      "RiskEvaluation": {
+        "properties": {
+          "hard_stop_triggered": {
+            "type": "boolean",
+            "title": "Hard Stop Triggered",
+            "default": false
+          },
+          "trailing_stop_triggered": {
+            "type": "boolean",
+            "title": "Trailing Stop Triggered",
+            "default": false
+          },
+          "time_stop_triggered": {
+            "type": "boolean",
+            "title": "Time Stop Triggered",
+            "default": false
+          },
+          "trailing_activated": {
+            "type": "boolean",
+            "title": "Trailing Activated",
+            "default": false
+          },
+          "pending_ex_adjusted": {
+            "type": "boolean",
+            "title": "Pending Ex Adjusted",
+            "default": false
+          },
+          "pretrade_blocked": {
+            "type": "boolean",
+            "title": "Pretrade Blocked",
+            "default": false
+          },
+          "hard_stop_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hard Stop Price"
+          },
+          "trailing_stop_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trailing Stop Price"
+          },
+          "can_buy_today": {
+            "type": "boolean",
+            "title": "Can Buy Today",
+            "default": true
+          },
+          "can_sell_today": {
+            "type": "boolean",
+            "title": "Can Sell Today",
+            "default": true
+          },
+          "block_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Block Reasons"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "title": "RiskEvaluation"
+      },
+      "RollbackReleaseRequest": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "expected_active_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Active Release Id"
+          }
+        },
+        "type": "object",
+        "title": "RollbackReleaseRequest"
+      },
+      "SignalAction": {
+        "type": "string",
+        "enum": [
+          "BUY",
+          "HOLD",
+          "SELL",
+          "WAIT"
+        ],
+        "title": "SignalAction"
+      },
+      "SignalResult": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "asset_type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "prev_close": {
+            "type": "number",
+            "title": "Prev Close"
+          },
+          "change_pct": {
+            "type": "number",
+            "title": "Change Pct"
+          },
+          "action": {
+            "$ref": "#/components/schemas/SignalAction"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/FactorBreakdown"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/RiskEvaluation"
+          },
+          "atr_raw": {
+            "type": "number",
+            "title": "Atr Raw"
+          },
+          "use_market_regime": {
+            "type": "boolean",
+            "title": "Use Market Regime",
+            "default": true
+          },
+          "benchmark_code": {
+            "type": "string",
+            "title": "Benchmark Code",
+            "default": ""
+          },
+          "scoring_mode": {
+            "type": "string",
+            "title": "Scoring Mode",
+            "default": "alpha_static"
+          },
+          "etf_premium_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etf Premium Rate"
+          },
+          "next_buy_trigger_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Buy Trigger Price"
+          },
+          "next_sell_trigger_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Sell Trigger Price"
+          },
+          "is_intraday_preview": {
+            "type": "boolean",
+            "title": "Is Intraday Preview",
+            "default": false
+          },
+          "volume_scale_factor": {
+            "type": "number",
+            "title": "Volume Scale Factor",
+            "default": 1.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "asset_type",
+          "trade_date",
+          "mode",
+          "price",
+          "prev_close",
+          "change_pct",
+          "action",
+          "score",
+          "breakdown",
+          "risk",
+          "atr_raw"
+        ],
+        "title": "SignalResult"
+      },
+      "SkipOrderRequest": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "expected_active_release_id": {
+            "type": "integer",
+            "title": "Expected Active Release Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "title": "Idempotency Key"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "trade_date",
+          "expected_active_release_id",
+          "idempotency_key",
+          "code",
+          "side"
+        ],
+        "title": "SkipOrderRequest"
+      },
+      "TradeRecord": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "trade_date": {
+            "type": "string",
+            "title": "Trade Date"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "asset_type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide"
+          },
+          "shares": {
+            "type": "integer",
+            "title": "Shares"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "gross_amount": {
+            "type": "number",
+            "title": "Gross Amount"
+          },
+          "commission": {
+            "type": "number",
+            "title": "Commission"
+          },
+          "stamp_duty": {
+            "type": "number",
+            "title": "Stamp Duty"
+          },
+          "transfer_fee": {
+            "type": "number",
+            "title": "Transfer Fee"
+          },
+          "total_fee": {
+            "type": "number",
+            "title": "Total Fee"
+          },
+          "net_cash_flow": {
+            "type": "number",
+            "title": "Net Cash Flow"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "default": ""
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "trade_date",
+          "code",
+          "name",
+          "asset_type",
+          "side",
+          "shares",
+          "price",
+          "gross_amount",
+          "commission",
+          "stamp_duty",
+          "transfer_fee",
+          "total_fee",
+          "net_cash_flow"
+        ],
+        "title": "TradeRecord"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

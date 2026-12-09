@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from typing import Any, Literal, Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from astock_quant.web_server.common import open_admin_service, validate_account
+from astock_quant.web_server.schemas import (
+    AlphaModelItemDTO,
+    AlphaModelsResponse,
+    DeleteExperimentResponse,
+    DiagnosticsResponse,
+    ExperimentDatasetGroupDTO,
+    ExperimentListResponse,
+)
+
+router = APIRouter()
+
+
+@router.get("/alpha-models", response_model=AlphaModelsResponse)
+def list_admin_alpha_models(request: Request) -> AlphaModelsResponse:
+    """Return registered alpha models for the Research Lab selector."""
+    svc = open_admin_service(request)
+    all_names, all_labels = svc.list_alpha_models(factor_lab_only=False)
+    fl_names, _ = svc.list_alpha_models(factor_lab_only=True)
+    fl_set = set(fl_names)
+    return AlphaModelsResponse(
+        models=[
+            AlphaModelItemDTO(
+                name=name,
+                label=all_labels.get(name, name),
+                factor_lab_supported=(name in fl_set),
+            )
+            for name in all_names
+        ]
+    )
+
+
+@router.get("/diagnostics/{code}", response_model=DiagnosticsResponse)
+def get_admin_symbol_diagnostics(
+    request: Request,
+    code: str,
+    range: Literal["120d", "250d", "all"] = Query("120d"),
+    source: Literal["release", "draft"] = Query("release"),
+    account: str = Query("paper"),
+    profile_name: Optional[str] = Query(None),
+) -> DiagnosticsResponse:
+    """Return OHLCV + MA/BOLL/MACD/RSI + signal/factor breakdown + position for a single symbol."""
+    acct = validate_account(account)
+    svc = open_admin_service(request, source=source)
+    try:
+        payload = svc.build_symbol_diagnostics_payload(
+            code,
+            range_key=range,
+            account=acct,
+            profile_name=profile_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"无效标的编码: {exc}") from exc
+
+    if payload is None:
+        raise HTTPException(status_code=404, detail=f"未找到标的 {code.strip().upper()} 的本地日线数据")
+    payload["source"] = source
+    return DiagnosticsResponse(**payload)
+
+
+@router.get("/experiments", response_model=ExperimentListResponse)
+def list_admin_experiments(
+    request: Request,
+    limit: int = Query(50, ge=1, le=200),
+    split_type: Optional[str] = Query(None),
+    current_dataset_only: bool = Query(False),
+) -> ExperimentListResponse:
+    """List research experiments grouped by dataset_hash with DSR tracking."""
+    svc = open_admin_service(request)
+    cur_ver = svc.db.compute_current_data_version()
+    cur_hash = str(cur_ver.get("dataset_hash") or "")
+    exps = svc.list_experiments(
+        limit=limit,
+        split_type=split_type,
+        current_dataset_only=current_dataset_only,
+    )
+    grouped: dict[str, list[Any]] = {}
+    for exp in exps:
+        dhash = str((exp.params or {}).get("dataset_hash") or "unknown")
+        grouped.setdefault(dhash, []).append(exp)
+
+    groups: list[ExperimentDatasetGroupDTO] = []
+    for dhash, items in grouped.items():
+        dsrs = [float(e.dsr) for e in items if e.dsr is not None]
+        sharpes = [
+            float(e.metrics["sharpe_ratio"])
+            for e in items
+            if isinstance(e.metrics, dict) and e.metrics.get("sharpe_ratio") is not None
+        ]
+        groups.append(
+            ExperimentDatasetGroupDTO(
+                dataset_hash=dhash,
+                is_current_dataset=bool(cur_hash and dhash == cur_hash),
+                count=len(items),
+                best_dsr=max(dsrs) if dsrs else None,
+                best_sharpe=max(sharpes) if sharpes else None,
+                experiments=items,
+            )
+        )
+    groups.sort(key=lambda g: (0 if g.is_current_dataset else 1, -g.count, g.dataset_hash))
+    return ExperimentListResponse(
+        current_dataset_hash=cur_hash,
+        total=len(exps),
+        experiments=exps,
+        groups=groups,
+    )
+
+
+@router.delete("/experiments/{exp_id}", response_model=DeleteExperimentResponse)
+def delete_admin_experiment(request: Request, exp_id: int) -> DeleteExperimentResponse:
+    svc = open_admin_service(request)
+    deleted = svc.delete_experiment(exp_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"实验记录不存在: #{exp_id}")
+    return DeleteExperimentResponse(exp_id=exp_id, deleted=True)

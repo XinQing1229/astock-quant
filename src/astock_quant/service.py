@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import time
 from bisect import bisect_right
 from datetime import date, datetime, timedelta
@@ -101,7 +102,7 @@ logger = logging.getLogger(__name__)
 
 
 class QuantService:
-    """High-level application facade shared by CLI and Streamlit Web dashboard."""
+    """High-level application facade shared by CLI and Web API."""
 
     def __init__(
         self,
@@ -238,11 +239,15 @@ class QuantService:
                     overwrite_manual_fields=False,
                 )
                 seeded += 1
+        from astock_quant.storage.migrations import bootstrap_initial_release
+
+        initial_release = bootstrap_initial_release(self.db)
         return {
             "db_path": str(self.db.db_path),
             "accounts": [a["account"] for a in self.db.list_accounts()],
             "watchlist_count": len(self.db.list_watchlist(enabled_only=False)),
             "seeded": seeded,
+            "release_version_tag": initial_release.version_tag,
         }
 
     # ---------- Watchlist ----------
@@ -3518,13 +3523,63 @@ class QuantService:
             "table_stats": stats,
         }
 
+    def skip_preclose_order(
+        self,
+        *,
+        account: str,
+        trade_date: str,
+        code: str,
+        side: OrderSide,
+        expected_active_release_id: int | None = None,
+        reason: str = "",
+    ) -> OrderConfirmationRecord:
+        """Idempotently mark an actionable preclose order as skipped with release version guard."""
+        from astock_quant.storage.releases import ReleaseRepository, RevisionConflictError
+
+        if expected_active_release_id is not None:
+            actual = ReleaseRepository(self.db).get_active_release_id()
+            if actual is None or int(actual) != int(expected_active_release_id):
+                raise RevisionConflictError(
+                    f"活跃发布版本已变更（期望 release #{expected_active_release_id}，当前 #{actual}），请刷新后重试。"
+                )
+
+        norm = normalize_code(code)
+        eff_rel = int(
+            expected_active_release_id
+            if expected_active_release_id is not None
+            else (self.release_id or 0)
+        )
+        with self.db.transaction():
+            self.mark_preclose_order_skipped(
+                account=account,
+                trade_date=trade_date,
+                code=norm,
+                side=side,
+                release_id=eff_rel,
+            )
+        rec = self.db.get_order_confirmation(account, trade_date, eff_rel, norm, side)
+        if rec is None:
+            rec = OrderConfirmationRecord(
+                account=account,
+                trade_date=trade_date,
+                release_id=eff_rel,
+                code=norm,
+                side=side,
+                suggested_shares=0,
+                confirmed_shares=0,
+                remaining_shares=0,
+                status="skipped",
+                trade_ids=[],
+            )
+        return rec
+
     # ---------- Front-Desk Slim DTO Projections ----------
 
     def build_front_decision_dto(
         self,
         report: DecisionReport,
         *,
-        top_n: int = 10,
+        top_n: int = 15,
     ) -> FrontDecisionDTO:
         """Project a full DecisionReport into a slim FrontDecisionDTO for front-desk consumption."""
         from astock_quant.storage.releases import ReleaseRepository
@@ -3552,17 +3607,53 @@ class QuantService:
         sig_map = {s.code: s for s in report.signals}
         pos_codes = {p.code for p in report.summary.positions if p.total_shares > 0}
 
-        actionable = [
-            o.model_dump()
-            for o in report.orders
-            if o.executable and o.delta_shares != 0 and o.side is not None
-        ]
+        eff_rel = int(report.release_id or self.release_id or 0)
+        conf_map = {
+            (c.code, c.side): c
+            for c in self.db.list_order_confirmations(
+                report.account, report.as_of_date, release_id=eff_rel
+            )
+        }
+        trades_today = self.db.list_trades_on_date(report.account, report.as_of_date)
+        filled_by_key: dict[tuple[str, OrderSide], int] = {}
+        for tr in trades_today:
+            filled_by_key[(tr.code, tr.side)] = filled_by_key.get((tr.code, tr.side), 0) + int(tr.shares)
+
+        actionable: list[dict[str, Any]] = []
+        for o in report.orders:
+            if not (o.executable and o.delta_shares != 0 and o.side is not None):
+                continue
+            suggested = abs(int(o.delta_shares))
+            conf = conf_map.get((o.code, o.side))
+            if conf is not None:
+                confirmed = int(conf.confirmed_shares)
+                remaining = int(conf.remaining_shares)
+                status = str(conf.status)
+            else:
+                confirmed = filled_by_key.get((o.code, o.side), 0)
+                remaining = max(0, suggested - confirmed)
+                status = "filled" if remaining == 0 else ("partial" if confirmed > 0 else "pending")
+            actionable.append(
+                {
+                    **o.model_dump(),
+                    "suggested_shares": suggested,
+                    "confirmed_shares": confirmed,
+                    "remaining_shares": remaining,
+                    "status": status,
+                    "protected_holding": o.code in protected_codes,
+                }
+            )
+        # Sells before buys for clear operator execution sequence
+        actionable.sort(key=lambda x: (0 if x.get("side") == "SELL" else 1, -float(x.get("score", 0.0))))
+
         holdings = [
             {
                 **p.model_dump(),
                 "protected_holding": p.code in protected_codes,
                 "signal_action": sig_map[p.code].action.value if p.code in sig_map else "",
                 "signal_score": sig_map[p.code].score if p.code in sig_map else 0.0,
+                "hard_stop_price": sig_map[p.code].risk.hard_stop_price if p.code in sig_map else None,
+                "trailing_stop_price": sig_map[p.code].risk.trailing_stop_price if p.code in sig_map else None,
             }
             for p in report.summary.positions
         ]
@@ -3641,3 +3732,110 @@ class QuantService:
             block_reasons=list(sig.risk.block_reasons),
             warnings=list(sig.risk.warnings),
         )
+
+    @staticmethod
+    def _safe_opt_float(val: Any, digits: int = 4) -> float | None:
+        if val is None:
+            return None
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
+        if math.isnan(f) or math.isinf(f):
+            return None
+        return round(f, digits)
+
+    def build_symbol_diagnostics_payload(
+        self,
+        code: str,
+        *,
+        range_key: str = "120d",
+        account: str = "paper",
+        profile_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Compute OHLCV + MA/BOLL/MACD/RSI bars, signal, and position payload for diagnostics API."""
+        norm_code = normalize_code(code.strip())
+        df, sig, pos = self.diagnose_symbol(norm_code, account=account, profile_name=profile_name)
+        if df.empty:
+            return None
+
+        work = df.copy()
+        last_adj_factor = 1.0
+        if "adj_factor" in work.columns:
+            try:
+                lf = float(work.iloc[-1]["adj_factor"])
+                if not math.isnan(lf) and lf > 0.0:
+                    last_adj_factor = lf
+            except (TypeError, ValueError):
+                last_adj_factor = 1.0
+
+        adj_close = work["adj_close"].astype(float)
+        std20 = adj_close.rolling(window=20, min_periods=20).std()
+        work["boll_mid"] = work["ma20"]
+        work["boll_upper"] = work["ma20"] + 2.0 * std20
+        work["boll_lower"] = work["ma20"] - 2.0 * std20
+
+        total_bars = len(work)
+        if range_key == "120d":
+            sliced = work.tail(120)
+        elif range_key == "250d":
+            sliced = work.tail(250)
+        else:
+            sliced = work
+
+        scale = last_adj_factor
+        bars: list[dict[str, Any]] = []
+        for _, row in sliced.iterrows():
+            o = self._safe_opt_float(float(row["adj_open"]) / scale, 4)
+            h = self._safe_opt_float(float(row["adj_high"]) / scale, 4)
+            l = self._safe_opt_float(float(row["adj_low"]) / scale, 4)
+            c = self._safe_opt_float(float(row["adj_close"]) / scale, 4)
+            if o is None or h is None or l is None or c is None:
+                continue
+            bars.append(
+                {
+                    "trade_date": str(row["trade_date"])[:10],
+                    "open": o,
+                    "high": h,
+                    "low": l,
+                    "close": c,
+                    "volume": float(self._safe_opt_float(row.get("volume"), 2) or 0.0),
+                    "ma5": self._safe_opt_float(row.get("ma5") / scale if row.get("ma5") is not None else None, 4),
+                    "ma10": self._safe_opt_float(row.get("ma10") / scale if row.get("ma10") is not None else None, 4),
+                    "ma20": self._safe_opt_float(row.get("ma20") / scale if row.get("ma20") is not None else None, 4),
+                    "ma60": self._safe_opt_float(row.get("ma60") / scale if row.get("ma60") is not None else None, 4),
+                    "boll_upper": self._safe_opt_float(row.get("boll_upper") / scale if row.get("boll_upper") is not None else None, 4),
+                    "boll_mid": self._safe_opt_float(row.get("boll_mid") / scale if row.get("boll_mid") is not None else None, 4),
+                    "boll_lower": self._safe_opt_float(row.get("boll_lower") / scale if row.get("boll_lower") is not None else None, 4),
+                    "macd_dif": self._safe_opt_float(row.get("macd_dif") / scale if row.get("macd_dif") is not None else None, 4),
+                    "macd_dea": self._safe_opt_float(row.get("macd_dea") / scale if row.get("macd_dea") is not None else None, 4),
+                    "macd_hist": self._safe_opt_float(row.get("macd_hist") / scale if row.get("macd_hist") is not None else None, 4),
+                    "rsi14": self._safe_opt_float(row.get("rsi14"), 2),
+                }
+            )
+
+        inst = self.get_instrument(norm_code)
+        resolved_name = (
+            sig.name
+            if sig is not None
+            else (pos.name if pos is not None else (inst.name if inst and inst.name else norm_code))
+        )
+        resolved_type = (
+            sig.asset_type.value
+            if sig is not None
+            else (pos.asset_type.value if pos is not None else detect_asset_type(norm_code).value)
+        )
+
+        return {
+            "code": norm_code,
+            "name": resolved_name,
+            "asset_type": resolved_type,
+            "source": "draft" if self.is_draft else "release",
+            "version_tag": self.release_version_tag,
+            "account": account,
+            "range": range_key,
+            "total_bars": total_bars,
+            "bars": bars,
+            "signal": sig,
+            "position": pos,
+        }

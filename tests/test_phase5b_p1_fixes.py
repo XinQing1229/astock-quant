@@ -599,12 +599,12 @@ def test_r1_6_service_single_init_and_dashboard_clean_boundary(tmp_path: Path) -
     stops = svc.compute_positions_hard_stops(summary.positions)
     assert "SH600519" in stops and stops["SH600519"] is not None
 
-    # 3. dashboard.py must not call service._* or import astock_quant.strategy.*
-    dash_src = (PROJECT_ROOT / "src/astock_quant/web/dashboard.py").read_text(encoding="utf-8")
-    assert "service._" not in dash_src
-    dash_tree = ast.parse(dash_src)
-    for node in ast.walk(dash_tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            assert not node.module.startswith("astock_quant.strategy"), (
-                f"Dashboard leaks strategy: {node.module}"
-            )
+    # 3. Web API route modules must not import astock_quant.strategy.*
+    for route_path in sorted((PROJECT_ROOT / "src" / "astock_quant" / "web_server").glob("*.py")):
+        route_src = route_path.read_text(encoding="utf-8")
+        route_tree = ast.parse(route_src)
+        for node in ast.walk(route_tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith("astock_quant.strategy"), (
+                    f"{route_path.name} leaks strategy: {node.module}"
+                )

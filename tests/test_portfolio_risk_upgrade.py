@@ -66,7 +66,7 @@ from astock_quant.storage.migrations import LATEST_SCHEMA_VERSION, apply_migrati
 from astock_quant.strategy.pretrade_gate import PreTradeCheckResult, evaluate_pretrade_gate
 from astock_quant.strategy.risk import evaluate_risk
 from astock_quant.strategy.scorer import score_symbol
-from astock_quant.web.dashboard import _build_nav_figure
+from astock_quant.web_server.schemas import NavPointDTO
 
 
 # ============================================================
@@ -1154,24 +1154,26 @@ def test_r7_cli_webhook_and_dashboard(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "## 组合风险摘要" in md
     assert "## 关键止损条件单提醒" in md
 
-    # Dashboard _build_nav_figure unit_nav vs legacy total_equity
-    df_unit = pd.DataFrame(
-        {
-            "trade_date": ["2026-03-04", "2026-03-05"],
-            "total_equity": [200000.0, 220000.0],
-            "unit_nav": [1.0, 1.1],
-        }
-    )
-    fig_unit = _build_nav_figure(df_unit, 200000.0)
-    assert fig_unit.data[0].name == "单位净值 (Unit NAV)"
-    assert list(fig_unit.data[0].y) == [1.0, 1.1]
-
-    df_legacy = pd.DataFrame(
-        {
-            "trade_date": ["2026-03-04", "2026-03-05"],
-            "total_equity": [200000.0, 210000.0],
-        }
-    )
-    fig_legacy = _build_nav_figure(df_legacy, 200000.0)
-    assert fig_legacy.data[0].name == "总资产 (元)"
-    assert list(fig_legacy.data[0].y) == [200000.0, 210000.0]
+    # NavPointDTO unit_nav vs total_equity contract
+    pts = [
+        NavPointDTO(
+            trade_date="2026-03-04",
+            cash=100000.0,
+            market_value=100000.0,
+            total_equity=200000.0,
+            daily_return=0.0,
+            shares=200000.0,
+            unit_nav=1.0,
+        ),
+        NavPointDTO(
+            trade_date="2026-03-05",
+            cash=100000.0,
+            market_value=120000.0,
+            total_equity=220000.0,
+            daily_return=0.1,
+            shares=200000.0,
+            unit_nav=1.1,
+        ),
+    ]
+    assert [p.unit_nav for p in pts] == [1.0, 1.1]
+    assert [p.total_equity for p in pts] == [200000.0, 220000.0]

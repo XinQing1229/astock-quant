@@ -479,13 +479,18 @@ def test_security_status_history_pit_governs_alpha_and_backtest(tmp_path: Path) 
 
 
 def test_facade_isolation_and_config_defaults() -> None:
-    dash_src = (REPO_ROOT / "src" / "astock_quant" / "web" / "dashboard.py").read_text(encoding="utf-8")
+    from astock_quant.models import BacktestMetrics
+
+    web_server_files = sorted((REPO_ROOT / "src" / "astock_quant" / "web_server").glob("*.py"))
     cli_src = (REPO_ROOT / "src" / "astock_quant" / "cli" / "app.py").read_text(encoding="utf-8")
 
-    for src, forbidden_attrs in (
-        (dash_src, {"db", "ledger"}),
-        (cli_src, {"ledger"}),
-    ):
+    checks: list[tuple[str, set[str]]] = [
+        (p.read_text(encoding="utf-8"), {"db", "ledger"} if p.name == "routes_front.py" else set())
+        for p in web_server_files
+    ]
+    checks.append((cli_src, {"ledger"}))
+
+    for src, forbidden_attrs in checks:
         tree = ast.parse(src)
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
@@ -494,9 +499,10 @@ def test_facade_isolation_and_config_defaults() -> None:
             if isinstance(node, ast.ImportFrom) and node.module:
                 assert not node.module.startswith("astock_quant.strategy"), f"Forbidden strategy import: {node.module}"
 
-    assert "price_excess_return" in dash_src
-    assert "estimated_dividend_gap" in dash_src
-    assert "estimated_tr_excess_return" in dash_src
+    fields = set(BacktestMetrics.model_fields.keys())
+    assert "price_excess_return" in fields
+    assert "estimated_dividend_gap" in fields
+    assert "estimated_tr_excess_return" in fields
 
     cfg = load_config(REPO_ROOT / "config" / "default.yaml")
     assert cfg.market.reconcile_max_pool_symbols is None
