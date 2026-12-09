@@ -25,24 +25,8 @@ class PreTradeCheckResult(BaseModel):
     max_order_notional: float | None = None
 
 
-def _parse_iso_date(raw: str) -> date | None:
-    s = str(raw or "").strip()
-    if len(s) < 10:
-        return None
-    try:
-        return date.fromisoformat(s[:10])
-    except ValueError:
-        return None
-
-
-def _safe_float(val: object, default: float = 0.0) -> float:
-    if val is None:
-        return default
-    try:
-        f = float(val)
-    except (TypeError, ValueError):
-        return default
-    return f if math.isfinite(f) else default
+from astock_quant.utils import parse_iso_date as _parse_iso_date
+from astock_quant.utils import safe_float as _safe_float
 
 
 def evaluate_pretrade_gate(

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import math
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -8,8 +10,36 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+_FACTOR_MATRIX_CACHE: OrderedDict[tuple[str, str], Any] = OrderedDict()
+_FACTOR_MATRIX_CACHE_MAX = 8
+
+
+def get_cached_factor_matrix(dataset_hash: str, config_sig: str) -> Any | None:
+    """Return cached factor matrix keyed by (dataset_hash, config_sig) without extra storage engines (R2-2)."""
+    key = (str(dataset_hash or ""), str(config_sig or ""))
+    if not key[0] or key not in _FACTOR_MATRIX_CACHE:
+        return None
+    _FACTOR_MATRIX_CACHE.move_to_end(key)
+    return _FACTOR_MATRIX_CACHE[key]
+
+
+def set_cached_factor_matrix(dataset_hash: str, config_sig: str, value: Any) -> None:
+    """Store factor matrix in bounded process-level LRU cache keyed by (dataset_hash, config_sig)."""
+    key = (str(dataset_hash or ""), str(config_sig or ""))
+    if not key[0]:
+        return
+    _FACTOR_MATRIX_CACHE[key] = value
+    _FACTOR_MATRIX_CACHE.move_to_end(key)
+    while len(_FACTOR_MATRIX_CACHE) > _FACTOR_MATRIX_CACHE_MAX:
+        _FACTOR_MATRIX_CACHE.popitem(last=False)
+
+
+def clear_factor_matrix_cache() -> None:
+    """Clear the process-level factor matrix cache."""
+    _FACTOR_MATRIX_CACHE.clear()
+
 from astock_quant.config import AppConfig
-from astock_quant.models import FactorBreakdown, InstrumentMeta, UniverseSnapshotRow, WatchlistItem
+from astock_quant.models import FactorBreakdown, InstrumentMeta, SecurityStatusRecord, UniverseSnapshotRow, WatchlistItem
 from astock_quant.strategy.factors import (
     FACTOR_REGISTRY,
     FactorInputs,
@@ -71,6 +101,69 @@ def _parse_iso_dt(raw: str) -> date | None:
         return None
 
 
+@dataclass
+class PanelSpec:
+    """Public specification for constructing aligned (T x N) alpha/research panels."""
+
+    items: list[WatchlistItem]
+    bars_by_code: dict[str, pd.DataFrame]
+    benchmark_df: pd.DataFrame | None = None
+    instruments_by_code: dict[str, InstrumentMeta] | None = None
+    config: AppConfig | None = None
+    pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None
+    security_status_history: list[SecurityStatusRecord] | None = None
+
+
+@dataclass
+class PanelBuildResult:
+    """Result of `build_panel(spec)`, including explicit degraded-mode disclosures."""
+
+    inputs: FactorInputs
+    valid_mask: pd.DataFrame
+    log_adv20: pd.DataFrame
+    log_float_mv: pd.DataFrame | None
+    is_suspended: pd.DataFrame
+    bar_count_per_sym: pd.DataFrame
+    degraded_warnings: list[str] = field(default_factory=list)
+
+
+def build_panel(spec: PanelSpec) -> PanelBuildResult:
+    """Public single-source panel builder shared by AlphaEngine and FactorLab."""
+    degraded_warnings: list[str] = []
+    has_equity = any(it.use_market_regime for it in spec.items)
+    if has_equity:
+        if not spec.instruments_by_code:
+            degraded_warnings.append(
+                "面板构建降级：未提供 instruments_by_code，ST/基本面/上市天数/市值中性化过滤未启用"
+            )
+        if spec.config is None:
+            degraded_warnings.append(
+                "面板构建降级：未提供 config，流动性尾部过滤未启用"
+            )
+        if not spec.pit_snapshots:
+            degraded_warnings.append(
+                "面板构建提示：未提供 pit_snapshots，使用当前静态元数据代替历史 PIT 成分快照"
+            )
+    inputs, valid_mask, log_adv20, log_float_mv, susp, bar_count_per_sym = _build_panel_matrices(
+        items=spec.items,
+        bars_by_code=spec.bars_by_code,
+        benchmark_df=spec.benchmark_df,
+        instruments_by_code=spec.instruments_by_code,
+        config=spec.config,
+        pit_snapshots=spec.pit_snapshots,
+        security_status_history=spec.security_status_history,
+    )
+    return PanelBuildResult(
+        inputs=inputs,
+        valid_mask=valid_mask,
+        log_adv20=log_adv20,
+        log_float_mv=log_float_mv,
+        is_suspended=susp,
+        bar_count_per_sym=bar_count_per_sym,
+        degraded_warnings=degraded_warnings,
+    )
+
+
 def _build_panel_matrices(
     items: list[WatchlistItem],
     bars_by_code: dict[str, pd.DataFrame],
@@ -79,6 +172,7 @@ def _build_panel_matrices(
     instruments_by_code: dict[str, InstrumentMeta] | None = None,
     config: AppConfig | None = None,
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+    security_status_history: list[SecurityStatusRecord] | None = None,
 ) -> tuple[FactorInputs, pd.DataFrame, pd.DataFrame, pd.DataFrame | None, pd.DataFrame, pd.DataFrame]:
     """Assemble aligned (T x N) panels and strictly causal pre-scoring tradability mask."""
     codes = [it.code for it in items]
@@ -154,6 +248,13 @@ def _build_panel_matrices(
     mv_panel = pd.DataFrame(np.nan, index=close.index, columns=codes, dtype=float)
     has_any_mv = False
 
+    status_records_by_code: dict[str, list[SecurityStatusRecord]] = {}
+    if security_status_history:
+        for rec in security_status_history:
+            status_records_by_code.setdefault(rec.code, []).append(rec)
+        for recs in status_records_by_code.values():
+            recs.sort(key=lambda r: (str(r.effective_from), str(r.updated_at)))
+
     if instruments_by_code:
         enable_fund_filter = bool(
             getattr(getattr(config, "universe", None), "enable_fundamental_filter", True)
@@ -170,7 +271,7 @@ def _build_panel_matrices(
             if use_meta_mv and meta.float_mv > 0.0:
                 mv_panel[code] = math.log(max(1.0, float(meta.float_mv)))
                 has_any_mv = True
-            if block_st and meta.is_st:
+            if block_st and meta.is_st and code not in status_records_by_code:
                 valid_mask[code] = False
             if enable_fund_filter and meta.fundamental_risk:
                 valid_mask[code] = False
@@ -182,6 +283,26 @@ def _build_panel_matrices(
                 if ldt is not None:
                     ok_from = (ldt + timedelta(days=min_list_days)).isoformat()
                     valid_mask.loc[valid_mask.index < ok_from, code] = False
+
+    if status_records_by_code and equity_codes:
+        block_st = bool(getattr(getattr(config, "strategy", None), "block_st_buy", True))
+        idx_str = valid_mask.index.astype(str)
+        for code in equity_codes:
+            recs = status_records_by_code.get(code)
+            if not recs:
+                continue
+            blocked = pd.Series(False, index=valid_mask.index, dtype=bool)
+            for rec in recs:
+                st_type = str(rec.status_type or "").upper()
+                eff_from = str(rec.effective_from or "")[:10]
+                eff_to = str(rec.effective_to or "9999-12-31")[:10]
+                in_win = (idx_str >= eff_from) & (idx_str <= eff_to)
+                if st_type in ("DELISTED", "SUSPENDED") or (st_type == "ST" and block_st):
+                    blocked.loc[in_win] = True
+                elif st_type == "NORMAL":
+                    blocked.loc[in_win] = False
+            if blocked.any():
+                valid_mask.loc[blocked, code] = False
 
     # Apply Point-in-Time universe snapshots if provided
     if pit_snapshots and equity_codes:
@@ -341,6 +462,8 @@ class AlphaEngine:
         scoring_mode: str | None = None,
         compute_barra: bool = False,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        security_status_history: list[SecurityStatusRecord] | None = None,
+        dataset_hash: str | None = None,
     ) -> AlphaPanelOutput:
         requested_mode = scoring_mode or self.config.strategy.scoring_mode
         eff_mode = requested_mode if ALPHA_MODEL_REGISTRY.has(requested_mode) else "alpha_static"
@@ -355,6 +478,7 @@ class AlphaEngine:
             instruments_by_code=instruments_by_code,
             config=eff_config,
             pit_snapshots=pit_snapshots,
+            security_status_history=security_status_history,
         )
         dates = [str(d) for d in inputs.close.index]
         codes = [it.code for it in items]
@@ -392,7 +516,27 @@ class AlphaEngine:
                 if b_name not in needed_names:
                     needed_names.append(b_name)
 
-        atomic_raw = compute_factor_panels(inputs, names=needed_names)
+        atomic_raw: dict[str, pd.DataFrame] | None = None
+        cache_sig = ""
+        if dataset_hash:
+            sig_payload = "|".join(
+                [
+                    ",".join(sorted(needed_names)),
+                    dates[0],
+                    dates[-1],
+                    str(len(dates)),
+                    ",".join(codes),
+                    "1" if (benchmark_df is not None and not benchmark_df.empty) else "0",
+                ]
+            )
+            cache_sig = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:24]
+            cached_panels = get_cached_factor_matrix(dataset_hash, cache_sig)
+            if isinstance(cached_panels, dict) and all(name in cached_panels for name in needed_names):
+                atomic_raw = {name: cached_panels[name] for name in needed_names}
+        if atomic_raw is None:
+            atomic_raw = compute_factor_panels(inputs, names=needed_names)
+            if dataset_hash and cache_sig:
+                set_cached_factor_matrix(dataset_hash, cache_sig, dict(atomic_raw))
 
         equity_codes = [it.code for it in items if it.use_market_regime]
         defensive_codes = [it.code for it in items if not it.use_market_regime]
@@ -596,6 +740,8 @@ class AlphaEngine:
         benchmark_df: pd.DataFrame | None = None,
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         scoring_mode: str | None = None,
+        security_status_history: list[SecurityStatusRecord] | None = None,
+        dataset_hash: str | None = None,
     ) -> dict[str, FactorBreakdown]:
         """Score the latest (or `as_of_date`) cross-section for live/preclose/review decisions."""
         panel = self.compute_panel_scores(
@@ -605,6 +751,8 @@ class AlphaEngine:
             instruments_by_code=instruments_by_code,
             scoring_mode=scoring_mode,
             compute_barra=False,
+            security_status_history=security_status_history,
+            dataset_hash=dataset_hash,
         )
         if not panel.dates:
             return {}

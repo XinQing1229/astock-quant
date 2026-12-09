@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from astock_quant.strategy.bootstrap import bootstrap_strategies
 from astock_quant.strategy.models.base import (
     ALPHA_MODEL_REGISTRY,
     AlphaContext,
@@ -11,8 +12,8 @@ from astock_quant.strategy.models.base import (
     register_alpha_model,
 )
 
-# Import built-in strategy plugins to trigger automatic registration
-from astock_quant.strategy.models import icir_alpha, ml_alpha_model, static_alpha  # noqa: F401
+# Register built-in strategy plugins via explicit bootstrap with visible failure warnings.
+bootstrap_strategies()
 
 __all__ = [
     "ALPHA_MODEL_REGISTRY",
@@ -22,5 +23,6 @@ __all__ = [
     "BaseAlphaModel",
     "EquityAlphaResult",
     "ScoreCalibrator",
+    "bootstrap_strategies",
     "register_alpha_model",
 ]

@@ -170,7 +170,16 @@ def test_factor_breakdown_legacy_json_backward_compatibility() -> None:
     }
     bd = FactorBreakdown.model_validate(legacy_payload)
     assert bd.total_score == 66.2
-    assert bd.component_scores == {}
+    assert bd.trend_quality_score == 68.5
+    assert bd.tail_stability_score == 55.0
+    assert bd.volume_price_score == 72.1
+    assert bd.pullback_score == 49.0
+    assert bd.component_scores == {
+        "trend_quality": 68.5,
+        "tail_stability": 55.0,
+        "volume_price_alpha": 72.1,
+        "pullback_control": 49.0,
+    }
     assert bd.component_labels == {}
     assert bd.raw_signal == 0.0
 

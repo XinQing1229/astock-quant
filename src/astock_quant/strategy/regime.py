@@ -8,18 +8,9 @@ import pandas as pd
 from astock_quant.config import RiskProfile
 from astock_quant.models import MarketRegime, RegimeStatus
 from astock_quant.strategy.indicators import compute_indicators
+from astock_quant.utils import safe_float as _safe_float
 
 _REQUIRED_BENCH_COLS = ("ma20", "ma60", "ma20_slope5", "ret_10d", "ret_20d")
-
-
-def _safe_float(value: object, default: float = 0.0) -> float:
-    if value is None:
-        return default
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return default
-    return f if math.isfinite(f) else default
 
 
 def _clamp(val: float, lo: float = 0.0, hi: float = 1.0) -> float:
