@@ -71,10 +71,17 @@ export const OpsJobsPage: React.FC = () => {
     mutationFn: (path: string) => restoreAdminDatabase(path),
     onSuccess: (res) => {
       setCustomRestorePath("");
-      setFeedback({
-        kind: "ok",
-        text: `安全冷恢复成功（校验: ${res.quick_check}），已自动保留恢复前副本 ${res.safety_backup || "-"}。`,
-      });
+      if (res.mode === "supervisor") {
+        setFeedback({
+          kind: "ok",
+          text: `已排期父进程冷恢复任务（作业 ID: ${res.job_id || "-"}），系统将短暂进入 503 维护态并自动重启服务与 Worker。`,
+        });
+      } else {
+        setFeedback({
+          kind: "ok",
+          text: `安全冷恢复成功（校验: ${res.quick_check}），已自动保留恢复前副本 ${res.safety_backup || "-"}。`,
+        });
+      }
       refreshAll();
     },
     onError: (err) => {
@@ -110,6 +117,16 @@ export const OpsJobsPage: React.FC = () => {
 
   const dh = healthQuery.data;
   const audit = auditQuery.data;
+
+  const handleRequestRestore = (targetPath: string) => {
+    const trimmed = targetPath.trim();
+    if (!trimmed) return;
+    const confirmed = window.confirm(
+      `确认要从以下备份执行数据库冷恢复吗？\n\n${trimmed}\n\n恢复前系统会自动备份当前主库，并在恢复期间短暂进入 503 维护态。`
+    );
+    if (!confirmed) return;
+    restoreMut.mutate(trimmed);
+  };
 
   return (
     <div className="space-y-6">
@@ -299,7 +316,7 @@ export const OpsJobsPage: React.FC = () => {
             <button
               type="button"
               disabled={restoreMut.isPending || !customRestorePath.trim()}
-              onClick={() => restoreMut.mutate(customRestorePath.trim())}
+              onClick={() => handleRequestRestore(customRestorePath)}
               className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-40"
             >
               安全恢复
@@ -326,7 +343,7 @@ export const OpsJobsPage: React.FC = () => {
                       <button
                         type="button"
                         disabled={restoreMut.isPending}
-                        onClick={() => restoreMut.mutate(bk.path)}
+                        onClick={() => handleRequestRestore(bk.path)}
                         className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100"
                       >
                         恢复此备份

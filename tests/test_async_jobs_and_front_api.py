@@ -219,19 +219,27 @@ def test_front_decision_dto_symbol_detail_and_refresh_single_flight(front_env) -
     assert "component_scores" in sym
     assert "reasons" in sym
 
-    # 3. POST /api/front/decision/refresh single-flight dedupe bound to active_release_id
+    # 3. POST /api/front/decision/refresh single-flight dedupe bound to mode + account + active_release_id
     r1 = client.post("/api/front/decision/refresh", json={"account": "paper", "mode": "preclose"})
     assert r1.status_code == 200, r1.text
     d1 = r1.json()
     assert d1["reused"] is False
     assert d1["release_id"] == 1
-    assert d1["dedupe_key"] == f"preclose:{today_cn_str()}:1"
+    assert d1["dedupe_key"] == f"preclose:paper:{today_cn_str()}:1"
 
     r2 = client.post("/api/front/decision/refresh", json={"account": "paper", "mode": "preclose"})
     assert r2.status_code == 200
     d2 = r2.json()
     assert d2["reused"] is True
     assert d2["job_id"] == d1["job_id"]
+
+    # Switching account (live vs paper) must NOT reuse the other account's refresh job
+    r_live = client.post("/api/front/decision/refresh", json={"account": "live", "mode": "preclose"})
+    assert r_live.status_code == 200
+    d_live = r_live.json()
+    assert d_live["reused"] is False
+    assert d_live["job_id"] != d1["job_id"]
+    assert d_live["dedupe_key"] == f"preclose:live:{today_cn_str()}:1"
 
     # Poll job endpoint
     jr = client.get(f"/api/front/jobs/{d1['job_id']}")

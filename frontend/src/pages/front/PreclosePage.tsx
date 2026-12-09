@@ -47,6 +47,13 @@ export const PreclosePage: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    unsubRef.current?.();
+    unsubRef.current = null;
+    setActiveJob(null);
+    setRefreshError("");
+  }, [account]);
+
   const handleAccountChange = (next: AccountType) => {
     setSearchParams({ account: next });
   };

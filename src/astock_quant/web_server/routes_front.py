@@ -124,7 +124,7 @@ def refresh_front_decision(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     trade_date = today_cn_str()
-    dedupe_key = f"preclose:{trade_date}:{active.release_id}"
+    dedupe_key = f"{body.mode}:{body.account}:{trade_date}:{active.release_id}"
     queue = open_queue(request)
     job, created = queue.enqueue(
         "preclose_refresh",
