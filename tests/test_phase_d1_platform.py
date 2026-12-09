@@ -91,7 +91,7 @@ def test_d1_1_vol_rank60_unified_ignoring_turnover_rate() -> None:
 def test_d1_2_pit_limit_rules_and_db_seed(tmp_path: Path) -> None:
     """D1-2: ChiNext is 10% before 2020-08-24 and 20% from 2020-08-24; DB v6 seeds limit_rules."""
     db = QuantDB(tmp_path / "d1_2.db")
-    assert db.get_schema_version() == 6
+    assert db.get_schema_version() >= 6
     rules = db.list_limit_rules()
     assert len(rules) >= 10
 

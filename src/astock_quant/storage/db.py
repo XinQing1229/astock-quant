@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import sqlite3
 import threading
+import time
+import zlib
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterator
 
 import pandas as pd
 
 from astock_quant.config import FeeConfig
+from astock_quant.time_utils import now_cn, now_cn_iso, today_cn, today_cn_str
 from astock_quant.models import (
     AssetType,
     CashFlowRecord,
@@ -22,6 +26,7 @@ from astock_quant.models import (
     IntradaySnapshot,
     OrderSide,
     Position,
+    SecurityStatusRecord,
     StopLossCooldown,
     SyncState,
     TradeRecord,
@@ -34,10 +39,34 @@ _VALID_SYNCHRONOUS = {"OFF", "NORMAL", "FULL", "EXTRA"}
 _SCHEMA_CACHE_LOCK = threading.Lock()
 # Maps resolved db path -> inode (st_dev, st_ino) verified at LATEST_SCHEMA_VERSION.
 _VERIFIED_SCHEMAS: dict[str, tuple[int, int]] = {}
+_SIGNAL_ZLIB_PREFIX = "zlib:"
+LEDGER_BACKUP_TABLES: tuple[str, ...] = (
+    "accounts",
+    "positions",
+    "trades",
+    "cash_flows",
+    "nav_history",
+    "watchlist",
+    "applied_corporate_actions",
+    "stop_loss_cooldowns",
+    "app_meta",
+)
 
 
 def _now_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return now_cn_iso()
+
+
+def _encode_signal_payload(payload: dict) -> str:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return _SIGNAL_ZLIB_PREFIX + base64.b64encode(zlib.compress(raw, level=6)).decode("ascii")
+
+
+def _decode_signal_payload(raw_text: str) -> dict:
+    if raw_text.startswith(_SIGNAL_ZLIB_PREFIX):
+        compressed = base64.b64decode(raw_text[len(_SIGNAL_ZLIB_PREFIX) :].encode("ascii"))
+        return json.loads(zlib.decompress(compressed).decode("utf-8"))
+    return json.loads(raw_text)
 
 
 class QuantDB:
@@ -46,7 +75,7 @@ class QuantDB:
     def __init__(
         self,
         db_path: Path | str,
-        busy_timeout_ms: int = 5000,
+        busy_timeout_ms: int = 15000,
         synchronous: str = "NORMAL",
     ) -> None:
         self.db_path = Path(db_path)
@@ -92,7 +121,18 @@ class QuantDB:
             return
 
         conn = self._open_raw_connection(isolation_level=None)
-        conn.execute("BEGIN IMMEDIATE;")
+        max_retries = 4
+        for attempt in range(max_retries + 1):
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                break
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < max_retries:
+                    time.sleep(0.05 * (2**attempt))
+                    continue
+                conn.close()
+                raise
         self._tx_local.conn = conn
         self._tx_local.depth = 1
         try:
@@ -135,14 +175,10 @@ class QuantDB:
                 if _VERIFIED_SCHEMAS.get(resolved) == sig:
                     return
 
-            conn = self._open_raw_connection(isolation_level="")
+            conn = self._open_raw_connection(isolation_level=None)
             try:
                 conn.execute("PRAGMA journal_mode=WAL;")
-                version = apply_migrations(conn)
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+                version = apply_migrations(conn, db_path=self.db_path)
             finally:
                 conn.close()
 
@@ -432,17 +468,32 @@ class QuantDB:
             df["is_suspended"] = df["is_suspended"].astype(bool)
         return df
 
-    def get_tail_bars_df(self, code: str, limit: int = 5) -> pd.DataFrame:
+    def get_tail_bars_df(
+        self,
+        code: str,
+        limit: int = 5,
+        columns: list[str] | tuple[str, ...] | None = None,
+    ) -> pd.DataFrame:
         """Fetch only the last `limit` bars ordered ascending by trade_date."""
         n = max(1, int(limit))
+        if columns is None:
+            col_sql = "*"
+        else:
+            allowed = set(self._ALL_BAR_COLUMNS)
+            sel_cols = [c for c in columns if c in allowed]
+            if "code" not in sel_cols:
+                sel_cols.insert(0, "code")
+            if "trade_date" not in sel_cols:
+                sel_cols.insert(1, "trade_date")
+            col_sql = ", ".join(sel_cols)
         sql = (
-            "SELECT * FROM ("
-            "  SELECT * FROM daily_bars WHERE code = ? ORDER BY trade_date DESC LIMIT ?"
+            f"SELECT {col_sql} FROM ("
+            f"  SELECT {col_sql} FROM daily_bars WHERE code = ? ORDER BY trade_date DESC LIMIT ?"
             ") sub ORDER BY trade_date ASC"
         )
         with self._conn() as conn:
             df = pd.read_sql_query(sql, conn, params=[code, n])
-        if not df.empty:
+        if not df.empty and "is_suspended" in df.columns:
             df["is_suspended"] = df["is_suspended"].astype(bool)
         return df
 
@@ -554,7 +605,7 @@ class QuantDB:
         with self._conn() as conn:
             cal_rows = conn.execute(
                 "SELECT trade_date FROM trading_calendar WHERE is_open = 1 AND trade_date <= ? ORDER BY trade_date DESC LIMIT ?",
-                (datetime.now().strftime("%Y-%m-%d"), probe_window),
+                (today_cn_str(), probe_window),
             ).fetchall()
             if len(cal_rows) >= n:
                 cutoff_date = str(cal_rows[-1]["trade_date"])
@@ -567,13 +618,13 @@ class QuantDB:
                     cutoff_date = str(bar_rows[-1]["trade_date"])
 
         if cutoff_date is None:
-            raw_map = self.get_bars_batch_df(unique_codes)
+            raw_map = self.get_bars_batch_df(unique_codes, columns=columns)
             return {
                 c: (df.tail(n).reset_index(drop=True) if len(df) > n else df)
                 for c, df in raw_map.items()
             }
 
-        raw_map = self.get_bars_batch_df(unique_codes, start_date=cutoff_date)
+        raw_map = self.get_bars_batch_df(unique_codes, start_date=cutoff_date, columns=columns)
         short_codes = [c for c in unique_codes if len(raw_map.get(c, pd.DataFrame())) < n]
         if short_codes:
             need_full: list[str] = []
@@ -588,7 +639,7 @@ class QuantDB:
                     ).fetchall()
                     need_full.extend(str(r["code"]) for r in rows if r["code"])
             for c in need_full:
-                raw_map[c] = self.get_tail_bars_df(c, limit=n)
+                raw_map[c] = self.get_tail_bars_df(c, limit=n, columns=columns)
 
         return {
             c: (df.tail(n).reset_index(drop=True) if len(df) > n else df)
@@ -1052,6 +1103,7 @@ class QuantDB:
         profile_name: str | None = None,
     ) -> None:
         prof = profile_name if profile_name is not None else str(payload.get("profile_name", ""))
+        encoded = _encode_signal_payload(payload)
         with self._conn() as conn:
             conn.execute(
                 """
@@ -1061,7 +1113,7 @@ class QuantDB:
                     payload_json = excluded.payload_json,
                     created_at = excluded.created_at
                 """,
-                (account, trade_date, mode, prof, json.dumps(payload, ensure_ascii=False), _now_iso()),
+                (account, trade_date, mode, prof, encoded, _now_iso()),
             )
 
     def get_latest_signal_report(
@@ -1082,7 +1134,7 @@ class QuantDB:
 
         with self._conn() as conn:
             r = conn.execute(sql, params).fetchone()
-        return json.loads(r["payload_json"]) if r else None
+        return _decode_signal_payload(str(r["payload_json"])) if r else None
 
     def get_signal_report_for_date(
         self,
@@ -1101,7 +1153,7 @@ class QuantDB:
 
         with self._conn() as conn:
             r = conn.execute(sql, params).fetchone()
-        return json.loads(r["payload_json"]) if r else None
+        return _decode_signal_payload(str(r["payload_json"])) if r else None
 
     def get_previous_signal_report(
         self,
@@ -1123,7 +1175,26 @@ class QuantDB:
                     "SELECT payload_json FROM daily_signals WHERE account = ? AND mode = ? AND trade_date < ? ORDER BY trade_date DESC, created_at DESC LIMIT 1",
                     (account, mode, before_date),
                 ).fetchone()
-        return json.loads(r["payload_json"]) if r else None
+        return _decode_signal_payload(str(r["payload_json"])) if r else None
+
+    def prune_old_signal_reports(
+        self,
+        keep_days: int = 90,
+        reference_date: str | None = None,
+    ) -> int:
+        """Delete daily_signals rows strictly older than `keep_days` from `reference_date` (R0-10)."""
+        days = max(1, int(keep_days))
+        try:
+            ref_d = date.fromisoformat(str(reference_date)[:10]) if reference_date else today_cn()
+        except ValueError:
+            ref_d = today_cn()
+        cutoff_date = (ref_d - timedelta(days=days)).isoformat()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM daily_signals WHERE trade_date < ?",
+                (cutoff_date,),
+            )
+            return int(cur.rowcount)
 
     # ---------- Corporate Actions & App Meta ----------
 
@@ -1248,6 +1319,14 @@ class QuantDB:
             else:
                 row = conn.execute("SELECT COUNT(*) AS cnt FROM corporate_actions").fetchone()
         return int(row["cnt"]) if row else 0
+
+    def get_corporate_actions_version(self) -> tuple[int, str]:
+        """Return (row_count, max_updated_at) of corporate_actions for cache fingerprinting."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_upd FROM corporate_actions"
+            ).fetchone()
+        return (int(row["cnt"]), str(row["max_upd"])) if row else (0, "")
 
     def has_corporate_actions(self, code: str | None = None) -> bool:
         return self.count_corporate_actions(code=code) > 0
@@ -1761,6 +1840,7 @@ class QuantDB:
                 r.universe_name,
                 r.code,
                 float(r.float_mv),
+                str(r.float_mv_status or ("ok" if float(r.float_mv) > 0 else "data_missing")),
                 int(r.is_st),
                 int(r.fundamental_risk),
                 r.industry,
@@ -1772,12 +1852,17 @@ class QuantDB:
             conn.executemany(
                 """
                 INSERT INTO universe_snapshots (
-                    as_of_date, universe_name, code, float_mv, is_st,
+                    as_of_date, universe_name, code, float_mv, float_mv_status, is_st,
                     fundamental_risk, industry, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(as_of_date, universe_name, code) DO UPDATE SET
                     float_mv = CASE WHEN excluded.float_mv > 0 THEN excluded.float_mv ELSE universe_snapshots.float_mv END,
+                    float_mv_status = CASE
+                        WHEN excluded.float_mv > 0 THEN 'ok'
+                        WHEN universe_snapshots.float_mv > 0 THEN universe_snapshots.float_mv_status
+                        ELSE excluded.float_mv_status
+                    END,
                     is_st = excluded.is_st,
                     fundamental_risk = excluded.fundamental_risk,
                     industry = CASE WHEN excluded.industry != '' THEN excluded.industry ELSE universe_snapshots.industry END,
@@ -1799,6 +1884,27 @@ class QuantDB:
                     "SELECT DISTINCT as_of_date FROM universe_snapshots ORDER BY as_of_date ASC"
                 ).fetchall()
         return [str(r["as_of_date"]) for r in rows]
+
+    @staticmethod
+    def _row_to_universe_snapshot(r: sqlite3.Row) -> UniverseSnapshotRow:
+        keys = r.keys()
+        mv = float(r["float_mv"])
+        mv_status = (
+            str(r["float_mv_status"])
+            if "float_mv_status" in keys and r["float_mv_status"]
+            else ("ok" if mv > 0 else "data_missing")
+        )
+        return UniverseSnapshotRow(
+            as_of_date=str(r["as_of_date"]),
+            universe_name=str(r["universe_name"]),
+            code=str(r["code"]),
+            float_mv=mv,
+            float_mv_status=mv_status,
+            is_st=bool(r["is_st"]),
+            fundamental_risk=bool(r["fundamental_risk"]),
+            industry=str(r["industry"]),
+            updated_at=str(r["updated_at"]),
+        )
 
     def get_universe_snapshot(
         self,
@@ -1824,19 +1930,7 @@ class QuantDB:
                 "SELECT * FROM universe_snapshots WHERE universe_name = ? AND as_of_date = ? ORDER BY code ASC",
                 (universe_name, target_dt),
             ).fetchall()
-        return [
-            UniverseSnapshotRow(
-                as_of_date=str(r["as_of_date"]),
-                universe_name=str(r["universe_name"]),
-                code=str(r["code"]),
-                float_mv=float(r["float_mv"]),
-                is_st=bool(r["is_st"]),
-                fundamental_risk=bool(r["fundamental_risk"]),
-                industry=str(r["industry"]),
-                updated_at=str(r["updated_at"]),
-            )
-            for r in rows
-        ]
+        return [self._row_to_universe_snapshot(r) for r in rows]
 
     def list_universe_snapshots_range(
         self,
@@ -1857,20 +1951,116 @@ class QuantDB:
             rows = conn.execute(sql, params).fetchall()
         out: dict[str, dict[str, UniverseSnapshotRow]] = {}
         for r in rows:
-            item = UniverseSnapshotRow(
-                as_of_date=str(r["as_of_date"]),
-                universe_name=str(r["universe_name"]),
-                code=str(r["code"]),
-                float_mv=float(r["float_mv"]),
-                is_st=bool(r["is_st"]),
-                fundamental_risk=bool(r["fundamental_risk"]),
-                industry=str(r["industry"]),
-                updated_at=str(r["updated_at"]),
-            )
+            item = self._row_to_universe_snapshot(r)
             out.setdefault(item.as_of_date, {})[item.code] = item
         return out
 
+    # ---------- Security Status History (R1-1 PIT ST/Delist) ----------
+
+    def upsert_security_status_history(self, records: list[SecurityStatusRecord]) -> int:
+        """Upsert PIT security status transitions (ST / DELISTED / NORMAL)."""
+        if not records:
+            return 0
+        now = _now_iso()
+        payload = [
+            (
+                r.code,
+                str(r.status_type or "NORMAL").upper(),
+                r.effective_from,
+                r.effective_to or "9999-12-31",
+                r.detail or "",
+                r.source or "system",
+                r.updated_at or now,
+            )
+            for r in records
+        ]
+        with self.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT INTO security_status_history (
+                    code, status_type, effective_from, effective_to, detail, source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, status_type, effective_from) DO UPDATE SET
+                    effective_to = excluded.effective_to,
+                    detail = CASE WHEN excluded.detail != '' THEN excluded.detail ELSE security_status_history.detail END,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                payload,
+            )
+        return len(payload)
+
+    def list_security_status_history(
+        self,
+        code: str | None = None,
+        as_of_date: str | None = None,
+    ) -> list[SecurityStatusRecord]:
+        sql = "SELECT * FROM security_status_history WHERE 1=1"
+        params: list[object] = []
+        if code:
+            sql += " AND code = ?"
+            params.append(code)
+        if as_of_date:
+            sql += " AND effective_from <= ? AND effective_to >= ?"
+            params.extend([as_of_date, as_of_date])
+        sql += " ORDER BY code ASC, effective_from ASC"
+        with self._conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [
+            SecurityStatusRecord(
+                code=str(r["code"]),
+                status_type=str(r["status_type"]),
+                effective_from=str(r["effective_from"]),
+                effective_to=str(r["effective_to"]),
+                detail=str(r["detail"]),
+                source=str(r["source"]),
+                updated_at=str(r["updated_at"]),
+            )
+            for r in rows
+        ]
+
+    def get_security_status_as_of(self, code: str, as_of_date: str) -> SecurityStatusRecord | None:
+        """Return latest active SecurityStatusRecord for `code` on `as_of_date`, or None."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM security_status_history
+                WHERE code = ? AND effective_from <= ? AND effective_to >= ?
+                ORDER BY effective_from DESC, updated_at DESC
+                LIMIT 1
+                """,
+                (code, as_of_date, as_of_date),
+            ).fetchone()
+        if not row:
+            return None
+        return SecurityStatusRecord(
+            code=str(row["code"]),
+            status_type=str(row["status_type"]),
+            effective_from=str(row["effective_from"]),
+            effective_to=str(row["effective_to"]),
+            detail=str(row["detail"]),
+            source=str(row["source"]),
+            updated_at=str(row["updated_at"]),
+        )
+
     # ---------- Sync State ----------
+
+    @staticmethod
+    def _row_to_sync_state(r: sqlite3.Row) -> SyncState:
+        keys = r.keys()
+        return SyncState(
+            code=r["code"],
+            asset_type=AssetType(r["asset_type"]),
+            last_source=r["last_source"],
+            earliest_trade_date=r["earliest_trade_date"],
+            last_trade_date=r["last_trade_date"],
+            bar_count=int(r["bar_count"]),
+            status=r["status"],
+            last_error=r["last_error"],
+            last_synced_at=r["last_synced_at"],
+            ca_checked_date=str(r["ca_checked_date"]) if "ca_checked_date" in keys and r["ca_checked_date"] else "",
+        )
 
     def upsert_sync_state(self, state: SyncState) -> None:
         synced_at = state.last_synced_at or _now_iso()
@@ -1879,9 +2069,9 @@ class QuantDB:
                 """
                 INSERT INTO sync_state (
                     code, asset_type, last_source, earliest_trade_date, last_trade_date,
-                    bar_count, status, last_error, last_synced_at
+                    bar_count, status, last_error, last_synced_at, ca_checked_date
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(code) DO UPDATE SET
                     asset_type = excluded.asset_type,
                     last_source = CASE
@@ -1902,7 +2092,11 @@ class QuantDB:
                     END,
                     status = excluded.status,
                     last_error = excluded.last_error,
-                    last_synced_at = excluded.last_synced_at
+                    last_synced_at = excluded.last_synced_at,
+                    ca_checked_date = CASE
+                        WHEN excluded.ca_checked_date != '' THEN excluded.ca_checked_date
+                        ELSE sync_state.ca_checked_date
+                    END
                 """,
                 (
                     state.code,
@@ -1914,8 +2108,45 @@ class QuantDB:
                     state.status,
                     state.last_error,
                     synced_at,
+                    state.ca_checked_date,
                 ),
             )
+
+    def get_ca_checked_date(self, code: str) -> str | None:
+        """Read per-symbol corporate-action check date from sync_state (fallback to legacy app_meta)."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT ca_checked_date FROM sync_state WHERE code = ?",
+                (code,),
+            ).fetchone()
+            if row and row["ca_checked_date"]:
+                return str(row["ca_checked_date"])
+            meta_row = conn.execute(
+                "SELECT value FROM app_meta WHERE key = ?",
+                (f"ca_checked:{code}",),
+            ).fetchone()
+        return str(meta_row["value"]) if meta_row and meta_row["value"] else None
+
+    def set_ca_checked_date(self, code: str, checked_date: str) -> None:
+        """Persist per-symbol corporate-action check date into sync_state (R1-5)."""
+        now = _now_iso()
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE sync_state SET ca_checked_date = ? WHERE code = ?",
+                (str(checked_date), code),
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    """
+                    INSERT INTO sync_state (
+                        code, asset_type, last_source, earliest_trade_date, last_trade_date,
+                        bar_count, status, last_error, last_synced_at, ca_checked_date
+                    )
+                    VALUES (?, 'stock', '', '', '', 0, 'pending', '', ?, ?)
+                    ON CONFLICT(code) DO UPDATE SET ca_checked_date = excluded.ca_checked_date
+                    """,
+                    (code, now, str(checked_date)),
+                )
 
     def get_sync_states_batch(self, codes: list[str]) -> dict[str, SyncState]:
         """Batch-load SyncState rows keyed by code."""
@@ -1933,17 +2164,7 @@ class QuantDB:
                     chunk,
                 ).fetchall()
                 for r in rows:
-                    st = SyncState(
-                        code=r["code"],
-                        asset_type=AssetType(r["asset_type"]),
-                        last_source=r["last_source"],
-                        earliest_trade_date=r["earliest_trade_date"],
-                        last_trade_date=r["last_trade_date"],
-                        bar_count=int(r["bar_count"]),
-                        status=r["status"],
-                        last_error=r["last_error"],
-                        last_synced_at=r["last_synced_at"],
-                    )
+                    st = self._row_to_sync_state(r)
                     out[st.code] = st
         return out
 
@@ -1952,35 +2173,12 @@ class QuantDB:
             r = conn.execute("SELECT * FROM sync_state WHERE code = ?", (code,)).fetchone()
         if not r:
             return None
-        return SyncState(
-            code=r["code"],
-            asset_type=AssetType(r["asset_type"]),
-            last_source=r["last_source"],
-            earliest_trade_date=r["earliest_trade_date"],
-            last_trade_date=r["last_trade_date"],
-            bar_count=int(r["bar_count"]),
-            status=r["status"],
-            last_error=r["last_error"],
-            last_synced_at=r["last_synced_at"],
-        )
+        return self._row_to_sync_state(r)
 
     def list_sync_states(self) -> list[SyncState]:
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM sync_state ORDER BY code ASC").fetchall()
-        return [
-            SyncState(
-                code=r["code"],
-                asset_type=AssetType(r["asset_type"]),
-                last_source=r["last_source"],
-                earliest_trade_date=r["earliest_trade_date"],
-                last_trade_date=r["last_trade_date"],
-                bar_count=int(r["bar_count"]),
-                status=r["status"],
-                last_error=r["last_error"],
-                last_synced_at=r["last_synced_at"],
-            )
-            for r in rows
-        ]
+        return [self._row_to_sync_state(r) for r in rows]
 
     # ---------- Intraday Snapshots ----------
 
@@ -2108,12 +2306,20 @@ class QuantDB:
             exp_id = int(cur.lastrowid)
         return exp.model_copy(update={"id": exp_id, "run_at": run_at})
 
-    def list_experiments(self, limit: int = 50, split_type: str | None = None) -> list[ExperimentRecord]:
-        sql = "SELECT * FROM research_experiments"
+    def list_experiments(
+        self,
+        limit: int = 50,
+        split_type: str | None = None,
+        dataset_hash: str | None = None,
+    ) -> list[ExperimentRecord]:
+        sql = "SELECT * FROM research_experiments WHERE 1=1"
         params: list[object] = []
         if split_type:
-            sql += " WHERE split_type = ?"
+            sql += " AND split_type = ?"
             params.append(split_type)
+        if dataset_hash:
+            sql += " AND json_extract(params_json, '$.data_version.dataset_hash') = ?"
+            params.append(str(dataset_hash))
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(max(1, int(limit)))
         with self._conn() as conn:
@@ -2140,9 +2346,22 @@ class QuantDB:
             )
         return out
 
-    def count_experiments(self) -> int:
+    def count_experiments(
+        self,
+        *,
+        dataset_hash: str | None = None,
+        split_type: str | None = None,
+    ) -> int:
+        sql = "SELECT COUNT(*) AS cnt FROM research_experiments WHERE 1=1"
+        params: list[object] = []
+        if split_type:
+            sql += " AND split_type = ?"
+            params.append(split_type)
+        if dataset_hash:
+            sql += " AND json_extract(params_json, '$.data_version.dataset_hash') = ?"
+            params.append(str(dataset_hash))
         with self._conn() as conn:
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM research_experiments").fetchone()
+            row = conn.execute(sql, params).fetchone()
         return int(row["cnt"]) if row else 0
 
     def delete_experiment(self, exp_id: int) -> bool:
@@ -2310,6 +2529,89 @@ class QuantDB:
             for r in rows
         ]
 
+    def _stream_export_bars(
+        self,
+        sql: str,
+        params: list[object],
+        out_dir: Path,
+        *,
+        per_symbol: bool = False,
+        chunksize: int = 50_000,
+    ) -> tuple[dict[str, str], int, str]:
+        """Stream-export daily_bars in chunks to bound peak memory (R1-5)."""
+        out_dir.mkdir(parents=True, exist_ok=True)
+        use_parquet = True
+        pa = None
+        pq = None
+        try:
+            import pyarrow as _pa
+            import pyarrow.parquet as _pq
+
+            pa = _pa
+            pq = _pq
+        except ImportError:
+            use_parquet = False
+
+        ext = "parquet" if use_parquet else "csv"
+        written: dict[str, str] = {}
+        total_rows = 0
+        csize = max(1_000, int(chunksize))
+
+        pq_writers: dict[str, object] = {}
+        csv_initialized: set[str] = set()
+        single_key = "daily_bars"
+        single_path = out_dir / f"daily_bars.{ext}"
+
+        def _append_chunk(key: str, target: Path, frame: pd.DataFrame) -> None:
+            if use_parquet and pa is not None and pq is not None:
+                table = pa.Table.from_pandas(frame, preserve_index=False)
+                writer = pq_writers.get(key)
+                if writer is None:
+                    writer = pq.ParquetWriter(target, table.schema, compression="snappy")
+                    pq_writers[key] = writer
+                writer.write_table(table)  # type: ignore[union-attr]
+            else:
+                first_write = key not in csv_initialized
+                frame.to_csv(
+                    target,
+                    mode="w" if first_write else "a",
+                    header=first_write,
+                    index=False,
+                )
+                csv_initialized.add(key)
+            written[key] = str(target)
+
+        try:
+            with self._conn() as conn:
+                for chunk in pd.read_sql_query(sql, conn, params=params, chunksize=csize):
+                    if chunk.empty:
+                        continue
+                    if "is_suspended" in chunk.columns:
+                        chunk["is_suspended"] = chunk["is_suspended"].astype(bool)
+                    total_rows += len(chunk)
+                    if per_symbol:
+                        for code_val, grp in chunk.groupby("code", sort=False):
+                            key = str(code_val)
+                            _append_chunk(key, out_dir / f"{key}.{ext}", grp.reset_index(drop=True))
+                    else:
+                        _append_chunk(single_key, single_path, chunk.reset_index(drop=True))
+        finally:
+            for writer in pq_writers.values():
+                try:
+                    writer.close()  # type: ignore[union-attr]
+                except Exception:
+                    pass
+
+        if total_rows == 0 and not per_symbol:
+            empty_df = pd.DataFrame(columns=list(self._ALL_BAR_COLUMNS))
+            if use_parquet:
+                empty_df.to_parquet(single_path, index=False, compression="snappy")
+            else:
+                empty_df.to_csv(single_path, index=False)
+            written[single_key] = str(single_path)
+
+        return written, total_rows, ext
+
     def export_data_snapshot(
         self,
         dest_dir: Path | str,
@@ -2317,10 +2619,10 @@ class QuantDB:
         as_of_date: str | None = None,
         codes: list[str] | None = None,
         per_symbol: bool = False,
+        chunksize: int = 50_000,
     ) -> dict[str, object]:
-        """Export a reproducible point-in-time Parquet/CSV snapshot plus manifest.json (D1-4)."""
+        """Export a reproducible point-in-time Parquet/CSV snapshot plus manifest.json (D1-4 / R1-5)."""
         out_dir = Path(dest_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
         sql = "SELECT * FROM daily_bars WHERE 1=1"
         params: list[object] = []
         if as_of_date:
@@ -2333,39 +2635,18 @@ class QuantDB:
             params.extend(unique_codes)
         sql += " ORDER BY code ASC, trade_date ASC"
 
-        with self._conn() as conn:
-            df = pd.read_sql_query(sql, conn, params=params)
-        if not df.empty and "is_suspended" in df.columns:
-            df["is_suspended"] = df["is_suspended"].astype(bool)
-
-        use_parquet = True
-        try:
-            import pyarrow  # noqa: F401
-        except ImportError:
-            use_parquet = False
-        ext = "parquet" if use_parquet else "csv"
-        written: dict[str, str] = {}
-
-        def _write_frame(frame: pd.DataFrame, target: Path) -> None:
-            if use_parquet:
-                frame.to_parquet(target, index=False, compression="snappy")
-            else:
-                frame.to_csv(target, index=False)
-
-        if per_symbol and not df.empty:
-            for code_val, grp in df.groupby("code", sort=True):
-                fpath = out_dir / f"{code_val}.{ext}"
-                _write_frame(grp.reset_index(drop=True), fpath)
-                written[str(code_val)] = str(fpath)
-        else:
-            fpath = out_dir / f"daily_bars.{ext}"
-            _write_frame(df, fpath)
-            written["daily_bars"] = str(fpath)
+        written, total_rows, ext = self._stream_export_bars(
+            sql,
+            params,
+            out_dir,
+            per_symbol=per_symbol,
+            chunksize=chunksize,
+        )
 
         ver = self.save_data_version(
             {
                 "as_of_date": as_of_date or "",
-                "exported_rows": len(df),
+                "exported_rows": total_rows,
                 "format": ext,
                 "files": written,
             }
@@ -2374,7 +2655,7 @@ class QuantDB:
         manifest_payload = {
             **ver,
             "as_of_date": as_of_date or ver["bars_max_date"],
-            "exported_rows": len(df),
+            "exported_rows": total_rows,
             "format": ext,
             "files": written,
         }
@@ -2406,6 +2687,7 @@ class QuantDB:
             "applied_corporate_actions",
             "research_experiments",
             "universe_snapshots",
+            "security_status_history",
             "limit_rules",
             "data_quarantine",
             "data_versions",
@@ -2443,9 +2725,63 @@ class QuantDB:
         """Write a timestamped backup and prune older backups beyond `keep_count`."""
         bdir = Path(backup_dir)
         bdir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        stamp = now_cn().strftime("%Y%m%d_%H%M%S_%f")
         dest = bdir / f"{prefix}_{stamp}.db"
         self.backup_to(dest)
+
+        keep = max(1, int(keep_count))
+        pattern = f"{prefix}_*.db"
+        existing = sorted(
+            bdir.glob(pattern),
+            key=lambda p: (p.stat().st_mtime_ns, p.name),
+            reverse=True,
+        )
+        for old in existing[keep:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return dest
+
+    def create_ledger_backup(
+        self,
+        backup_dir: Path | str,
+        keep_count: int = 7,
+        prefix: str = "ledger",
+    ) -> Path:
+        """Write a lightweight SQLite backup containing only core ledger/config tables (R0-10)."""
+        bdir = Path(backup_dir)
+        bdir.mkdir(parents=True, exist_ok=True)
+        stamp = now_cn().strftime("%Y%m%d_%H%M%S_%f")
+        dest = bdir / f"{prefix}_{stamp}.db"
+
+        src_conn = self._open_raw_connection(isolation_level=None)
+        dst_conn = sqlite3.connect(dest)
+        try:
+            ver_row = src_conn.execute("PRAGMA user_version").fetchone()
+            if ver_row is not None:
+                dst_conn.execute(f"PRAGMA user_version = {int(ver_row[0])}")
+            for tbl in LEDGER_BACKUP_TABLES:
+                ddl_row = src_conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    (tbl,),
+                ).fetchone()
+                if ddl_row is None or not ddl_row["sql"]:
+                    continue
+                dst_conn.execute(str(ddl_row["sql"]))
+                cur = src_conn.execute(f"SELECT * FROM {tbl}")
+                rows = cur.fetchall()
+                if rows:
+                    col_count = len(cur.description or [])
+                    placeholders = ",".join("?" for _ in range(col_count))
+                    dst_conn.executemany(
+                        f"INSERT INTO {tbl} VALUES ({placeholders})",
+                        [tuple(r) for r in rows],
+                    )
+            dst_conn.commit()
+        finally:
+            dst_conn.close()
+            src_conn.close()
 
         keep = max(1, int(keep_count))
         pattern = f"{prefix}_*.db"
@@ -2466,11 +2802,10 @@ class QuantDB:
         dest_dir: Path | str,
         codes: list[str] | None = None,
         per_symbol: bool = False,
+        chunksize: int = 50_000,
     ) -> dict[str, str]:
-        """Export daily_bars to Parquet (falling back to CSV if pyarrow is unavailable)."""
+        """Stream-export daily_bars to Parquet (falling back to CSV if pyarrow is unavailable)."""
         out_dir = Path(dest_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-
         sql = "SELECT * FROM daily_bars"
         params: list[object] = []
         if codes:
@@ -2480,37 +2815,11 @@ class QuantDB:
             params.extend(unique_codes)
         sql += " ORDER BY code ASC, trade_date ASC"
 
-        with self._conn() as conn:
-            df = pd.read_sql_query(sql, conn, params=params)
-
-        if not df.empty and "is_suspended" in df.columns:
-            df["is_suspended"] = df["is_suspended"].astype(bool)
-
-        use_parquet = True
-        try:
-            import pyarrow  # noqa: F401
-        except ImportError:
-            use_parquet = False
-
-        ext = "parquet" if use_parquet else "csv"
-        written: dict[str, str] = {}
-
-        def _write_frame(frame: pd.DataFrame, target: Path) -> None:
-            if use_parquet:
-                frame.to_parquet(target, index=False, compression="snappy")
-            else:
-                frame.to_csv(target, index=False)
-
-        if per_symbol:
-            if df.empty:
-                return written
-            for code_val, grp in df.groupby("code", sort=True):
-                fpath = out_dir / f"{code_val}.{ext}"
-                _write_frame(grp.reset_index(drop=True), fpath)
-                written[str(code_val)] = str(fpath)
-        else:
-            fpath = out_dir / f"daily_bars.{ext}"
-            _write_frame(df, fpath)
-            written["daily_bars"] = str(fpath)
-
+        written, _total_rows, _ext = self._stream_export_bars(
+            sql,
+            params,
+            out_dir,
+            per_symbol=per_symbol,
+            chunksize=chunksize,
+        )
         return written
