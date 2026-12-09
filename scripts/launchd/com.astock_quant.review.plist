@@ -12,6 +12,11 @@
     </array>
     <key>WorkingDirectory</key>
     <string>/path/to/astock_quant</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TZ</key>
+        <string>Asia/Shanghai</string>
+    </dict>
     <key>StartCalendarInterval</key>
     <array>
         <dict>

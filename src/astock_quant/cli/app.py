@@ -35,8 +35,8 @@ from astock_quant.portfolio.conditional_orders import (
     export_conditional_orders_csv,
     export_conditional_orders_markdown,
 )
+from astock_quant.logging_config import setup_logging
 from astock_quant.service import QuantService
-from astock_quant.strategy.models import ALPHA_MODEL_REGISTRY
 
 console = Console()
 
@@ -53,6 +53,18 @@ app.add_typer(watchlist_app, name="watchlist")
 app.add_typer(account_app, name="account")
 app.add_typer(trade_app, name="trade")
 app.add_typer(data_app, name="data")
+
+
+@app.callback()
+def _cli_callback(
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="启用详细调试日志 (DEBUG 级别)",
+    ),
+) -> None:
+    setup_logging(verbose=verbose)
 
 
 _REGIME_STYLE: dict[MarketRegime, tuple[str, str]] = {
@@ -960,12 +972,12 @@ def cmd_backtest(
     if fill not in ("close", "next_open"):
         console.print("[bold red]--fill 仅支持 close 或 next_open[/bold red]")
         raise typer.Exit(code=1)
-    valid_modes = [*ALPHA_MODEL_REGISTRY.all_names(), "compare"]
+
+    service = _get_service()
+    valid_modes = [*service.list_alpha_models()[0], "compare"]
     if scoring_mode not in valid_modes:
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_modes)}[/bold red]")
         raise typer.Exit(code=1)
-
-    service = _get_service()
     primary_res: BacktestResult | None = None
     try:
         if scoring_mode == "compare":
@@ -1228,11 +1240,11 @@ def cmd_factor_lab(
     zoo: bool = typer.Option(False, "--zoo", help="全量扫描经典因子储备库 (Qlib158/WQ101/GTJA191/BarraCNE5)"),
 ) -> None:
     """运行因子研究实验室：计算 5/10/20 日 RankIC、相关性、Barra暴露及可选经典因子储备库全量体检。"""
-    valid_fl_modes = [*ALPHA_MODEL_REGISTRY.all_names(factor_lab_only=True), "compare"]
+    service = _get_service()
+    valid_fl_modes = [*service.list_alpha_models(factor_lab_only=True)[0], "compare"]
     if scoring_mode not in valid_fl_modes:
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_fl_modes)}[/bold red]")
         raise typer.Exit(code=1)
-    service = _get_service()
     try:
         modes = ["alpha_static", "alpha_icir"] if scoring_mode == "compare" else [scoring_mode]
         for idx, m in enumerate(modes):
@@ -1648,7 +1660,7 @@ def account_status(
     service = _get_service()
     try:
         summary = service.get_account_summary(account)
-        fees = service.ledger.get_account_fees(account)
+        fees = service.get_account_fees(account)
     except Exception as exc:
         console.print(f"[bold red]查询账本失败：{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
@@ -1737,7 +1749,7 @@ def account_import_pos(
                 entry_atr = float(last_atr)
 
         entry_dt = trade_date or date.today().isoformat()
-        pos = service.ledger.import_position(
+        pos = service.import_position(
             account=account,
             code=norm,
             name=resolved_name,
@@ -1770,7 +1782,7 @@ def account_adjust_cash(
     """校准账本可用现金及可选初始本金。"""
     service = _get_service()
     try:
-        service.ledger.adjust_cash(account=account, new_cash=cash, new_initial_capital=initial)
+        service.adjust_cash(account=account, new_cash=cash, new_initial_capital=initial)
     except Exception as exc:
         console.print(f"[bold red]调整现金失败：{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
@@ -1887,7 +1899,7 @@ def account_reset(
     """清空指定账本的持仓、流水与净值历史并重置初始本金。"""
     service = _get_service()
     try:
-        service.ledger.reset_account(account=account, initial_capital=capital)
+        service.reset_account(account=account, initial_capital=capital)
         summary = service.get_account_summary(account)
     except Exception as exc:
         console.print(f"[bold red]重置账本失败：{exc}[/bold red]")
@@ -2233,6 +2245,79 @@ def data_snapshot(
         f"[bold green]数据快照已导出[/bold green]：hash={res['dataset_hash']} | "
         f"rows={res['exported_rows']:,} | manifest={res['manifest_path']}"
     )
+
+
+@data_app.command("restore")
+def data_restore(
+    backup_file: Path = typer.Argument(..., help="待恢复的 SQLite 备份文件路径"),
+) -> None:
+    """校验备份完整性并原子恢复 SQLite 数据库（恢复前自动留存安全副本）。"""
+    service = _get_service()
+    try:
+        res = service.restore_database(backup_file)
+    except Exception as exc:
+        console.print(f"[bold red]数据库恢复失败[/bold red]：{exc}")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[bold green]数据库恢复成功[/bold green]：目标={res['target_db']} | "
+        f"安全副本={res['safety_backup'] or '-'} | quick_check={res['quick_check']}"
+    )
+
+
+@data_app.command("prune")
+def data_prune(
+    keep_signal_days: int = typer.Option(90, "--keep-signal-days", help="daily_signals 保留天数"),
+    keep_intraday_days: int = typer.Option(30, "--keep-intraday-days", help="intraday_snapshots 保留天数"),
+) -> None:
+    """清理过期的每日决策报告缓存与盘中快照以控制数据库体积。"""
+    service = _get_service()
+    res = service.prune_database(
+        keep_signal_days=keep_signal_days,
+        keep_intraday_days=keep_intraday_days,
+    )
+    console.print(
+        f"[bold green]历史数据清理完成[/bold green]："
+        f"daily_signals 删除 {res['deleted_daily_signals']} 行 | "
+        f"intraday_snapshots 删除 {res['deleted_intraday_snapshots']} 行"
+    )
+
+
+@data_app.command("vacuum")
+def data_vacuum() -> None:
+    """执行 WAL 截断检查点 + VACUUM + ANALYZE 回收数据库碎片空间。"""
+    service = _get_service()
+    res = service.vacuum_database()
+    before_mb = res["size_before_bytes"] / (1024 * 1024)
+    after_mb = res["size_after_bytes"] / (1024 * 1024)
+    reclaimed_mb = res["reclaimed_bytes"] / (1024 * 1024)
+    console.print(
+        f"[bold green]数据库压缩完成[/bold green]："
+        f"{before_mb:.2f} MB -> {after_mb:.2f} MB（回收 {reclaimed_mb:.2f} MB）"
+    )
+
+
+@data_app.command("health")
+def data_health() -> None:
+    """运行数据库健康体检（quick_check、Schema 版本、体积与核心表统计）。"""
+    service = _get_service()
+    res = service.check_database_health()
+    status_str = "[bold green]OK[/bold green]" if res["quick_check_ok"] else f"[bold red]{res['quick_check']}[/bold red]"
+    db_mb = res["db_size_bytes"] / (1024 * 1024)
+    wal_mb = res["wal_size_bytes"] / (1024 * 1024)
+    tbl = Table(title="AStock Quant 数据库健康体检", box=box.ROUNDED)
+    tbl.add_column("检查项", style="cyan")
+    tbl.add_column("状态 / 数值", style="white")
+    tbl.add_row("数据库路径", res["db_path"])
+    tbl.add_row("quick_check", status_str)
+    tbl.add_row("Schema 版本", str(res["schema_version"]))
+    tbl.add_row("主库 / WAL 体积", f"{db_mb:.2f} MB / {wal_mb:.2f} MB")
+    tbl.add_row("最新交易日历", res["latest_trading_date"] or "-")
+    stats = res.get("table_stats") or {}
+    tbl.add_row("daily_bars / daily_signals", f"{stats.get('daily_bars', 0):,} / {stats.get('daily_signals', 0):,}")
+    tbl.add_row("data_quarantine", str(stats.get("data_quarantine", 0)))
+    console.print(tbl)
+    if not res["quick_check_ok"]:
+        raise typer.Exit(code=1)
 
 
 def main() -> None:

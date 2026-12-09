@@ -44,11 +44,10 @@ from astock_quant.portfolio.conditional_orders import (  # noqa: E402
     export_conditional_orders_markdown,
 )
 from astock_quant.portfolio.risk_model import compute_return_correlation_matrix  # noqa: E402
+from astock_quant.logging_config import setup_logging  # noqa: E402
 from astock_quant.service import QuantService  # noqa: E402
-from astock_quant.strategy.models import ALPHA_MODEL_REGISTRY  # noqa: E402
-from astock_quant.strategy.regime import evaluate_market_regime  # noqa: E402
-from astock_quant.strategy.risk import evaluate_risk  # noqa: E402
-from astock_quant.strategy.scorer import score_symbol  # noqa: E402
+
+setup_logging()
 
 
 # ============================================================
@@ -276,7 +275,7 @@ def _load_or_build_report(
                 st.session_state[state_key] = cached_rep
         if force_refresh or state_key not in st.session_state:
             wl = service.list_watchlist(enabled_only=True)
-            positions = service.db.list_positions(account)
+            positions = service.list_positions(account)
             if not wl and not positions:
                 return None
             rep = service.generate_decision(
@@ -1069,7 +1068,7 @@ def _build_factor_bar_chart(sig: SignalResult) -> go.Figure:
 
 
 def _render_tab_diagnostics(service: QuantService, account: str, profile_name: str) -> None:
-    items = service._collect_tracked_items(account=account)
+    items = service.list_tracked_items(account=account)
     if not items:
         st.info("暂无可诊断标的，请先添加自选股并同步日线数据。")
         return
@@ -1090,43 +1089,23 @@ def _render_tab_diagnostics(service: QuantService, account: str, profile_name: s
             key="diag_lookback",
         )
 
-    df = service.get_symbol_bars(selected_item.code, include_indicators=True)
-    if df.empty:
+    resolved_profile = service.resolve_profile_name(profile_name)
+    fp = service.compute_decision_fingerprint(account, resolved_profile)
+    diag_cache_key = f"diag_symbol_cache::{account}::{resolved_profile}::{selected_item.code}::{fp}"
+    cached_diag = st.session_state.get(diag_cache_key)
+    if cached_diag is not None:
+        df, sig, pos = cached_diag
+    else:
+        df, sig, pos = service.diagnose_symbol(
+            selected_item.code,
+            account=account,
+            profile_name=resolved_profile,
+        )
+        st.session_state[diag_cache_key] = (df, sig, pos)
+
+    if df.empty or sig is None:
         st.warning(f"本地尚无 {selected_item.name} ({selected_item.code}) 的历史日线，请点击侧边栏「🔄 同步收盘日线」。")
         return
-
-    profile: RiskProfile = service.config.profiles.get(profile_name, service.config.active_risk_profile)
-    bench_code = service._resolve_item_benchmark(selected_item)
-    bench_df = service.market_data.get_bars(bench_code)
-    if bench_df.empty:
-        bench_code = normalize_code(service.config.market.benchmark_code, is_index=True)
-        bench_df = service.market_data.get_bars(bench_code)
-    regime = evaluate_market_regime(bench_df, profile, benchmark_code=bench_code)
-
-    summary = service.get_account_summary(account)
-    pos_map = {p.code: p for p in summary.positions}
-    pos = pos_map.get(selected_item.code)
-
-    tail_limit = max(220, int(getattr(service.config.strategy, "preclose_tail_bars", 260)))
-    cross_bars = service.db.get_tail_bars_batch_df([it.code for it in items], limit=tail_limit)
-    cross_bars[selected_item.code] = df
-    inst_map = service.db.get_instruments_batch([it.code for it in items])
-
-    sig = score_symbol(
-        item=selected_item,
-        bars_df=df,
-        benchmark_df=bench_df if not bench_df.empty else None,
-        regime=regime,
-        position=pos,
-        config=service.config,
-        profile=profile,
-        mode="review",
-        compute_triggers=True,
-        scoring_mode=service.config.strategy.scoring_mode,
-        cross_section_bars=cross_bars,
-        cross_section_items=items,
-        instruments_by_code=inst_map,
-    )
 
     # Top quick metrics
     m1, m2, m3, m4, m5 = st.columns(5)
@@ -1290,24 +1269,13 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
 
     st.subheader(f"当前持仓明细 · {summary.label}")
     if summary.positions:
+        hard_stop_map = service.compute_positions_hard_stops(
+            summary.positions,
+            profile_name=profile_name,
+        )
         pos_rows: list[dict[str, Any]] = []
         for p in summary.positions:
-            bars = service.get_symbol_bars(p.code, include_indicators=True)
-            hard_stop_price: float | None = None
-            if not bars.empty:
-                latest_row = bars.iloc[-1]
-                prev_row = bars.iloc[-2] if len(bars) >= 2 else None
-                atr_raw = float(latest_row["atr_raw"]) if pd.notna(latest_row.get("atr_raw")) else 0.0
-                wl_item = service.db.get_watchlist_item(p.code) or WatchlistItem(
-                    code=p.code,
-                    name=p.name,
-                    asset_type=p.asset_type,
-                    limit_pct=default_limit_pct(p.code, p.asset_type, p.name),
-                )
-                risk = evaluate_risk(wl_item, latest_row, prev_row, p, profile, atr_raw)
-                hard_stop_price = risk.hard_stop_price
-            elif p.avg_cost > 0:
-                hard_stop_price = round(p.avg_cost * (1.0 - profile.hard_stop_pct), 4)
+            hard_stop_price = hard_stop_map.get(p.code)
 
             dist_stop = (
                 f"{(p.last_price - hard_stop_price) / p.last_price:+.2%}"
@@ -1365,7 +1333,7 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
                 if st.form_submit_button("导入持仓", type="primary"):
                     try:
                         norm = normalize_code(imp_code)
-                        wl = service.db.get_watchlist_item(norm)
+                        wl = service.get_watchlist_item(norm)
                         atype = wl.asset_type if wl else detect_asset_type(norm)
                         r_name = imp_name.strip() or (wl.name if wl else "")
                         if not r_name:
@@ -1377,7 +1345,7 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
                         bars = service.get_symbol_bars(norm, include_indicators=True)
                         if not bars.empty and pd.notna(bars.iloc[-1].get("atr_raw")):
                             entry_atr = float(bars.iloc[-1]["atr_raw"])
-                        pos = service.ledger.import_position(
+                        pos = service.import_position(
                             account=account,
                             code=norm,
                             name=r_name,
@@ -1506,7 +1474,7 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
                 )
                 if st.form_submit_button("保存现金校准"):
                     try:
-                        service.ledger.adjust_cash(
+                        service.adjust_cash(
                             account=account,
                             new_cash=float(new_cash),
                             new_initial_capital=float(new_init) if update_init_chk else None,
@@ -1535,7 +1503,7 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
                 key=f"reset_btn_{account}",
             ):
                 try:
-                    service.ledger.reset_account(account=account, initial_capital=float(reset_cap))
+                    service.reset_account(account=account, initial_capital=float(reset_cap))
                     _clear_account_report_cache(account)
                     _flash_and_rerun(f"账本 {account} 已重置为 ¥{reset_cap:,.0f}。")
                 except Exception as exc:
@@ -1574,7 +1542,7 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
                             st.error(f"登记出入金失败：{exc}")
 
         with cf_r:
-            cash_flows = service.db.list_cash_flows(account)
+            cash_flows = service.list_cash_flows(account)
             if cash_flows:
                 cf_rows = [
                     {
@@ -1598,7 +1566,7 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
 
     with nav_col:
         st.subheader("账本净值曲线")
-        nav_df = service.db.list_nav(account)
+        nav_df = service.list_nav(account)
         if nav_df.empty:
             st.info("暂无净值快照。每日运行盘后复盘（review）后会自动记录净值曲线。")
         else:
@@ -1609,7 +1577,7 @@ def _render_tab_ledger(service: QuantService, account: str, profile_name: str) -
 
     with trade_col:
         st.subheader("历史成交流水")
-        trades = service.db.list_trades(account, limit=200)
+        trades = service.list_trades(account, limit=200)
         if not trades:
             st.info("当前账本暂无成交记录。")
         else:
@@ -1740,6 +1708,27 @@ def _render_backtest_kpis(m: BacktestMetrics) -> None:
     r3[2].metric("自选等权死拿", _fmt_pct(m.buy_and_hold_return, signed=True))
     r3[3].metric("MA20 基线收益", _fmt_pct(m.ma20_baseline_return, signed=True))
 
+    bm_label = "全收益基准" if m.benchmark_return_type == "total_return" else "价格基准 (未含股息)"
+    r4 = st.columns(3)
+    r4[0].metric(
+        "价格超额 (vs基准)",
+        _fmt_pct(m.price_excess_return, signed=True),
+        f"基准口径: {bm_label}",
+        delta_color="off",
+    )
+    r4[1].metric(
+        "估算股息差",
+        _fmt_pct(m.estimated_dividend_gap, signed=True),
+        "价格指数与全收益指数年化股息差估算",
+        delta_color="off",
+    )
+    r4[2].metric(
+        "估算全收益超额",
+        _fmt_pct(m.estimated_tr_excess_return, signed=True),
+        "扣除估算股息差后的真实超额",
+        delta_color="off",
+    )
+
 
 def _render_factor_lab_subtab(service: QuantService) -> None:
     st.markdown("#### 🔬 因子库体检、经典因子储备库与 Barra CNE5 风格暴露")
@@ -1747,10 +1736,11 @@ def _render_factor_lab_subtab(service: QuantService) -> None:
     fc1, fc2, fc3, fc4, fc5 = st.columns([1.1, 1.1, 1.3, 1.1, 1.1])
     fl_start = fc1.date_input("研究起始日期", value=default_start_dt, key="fl_start_date")
     fl_end = fc2.date_input("研究结束日期", value=date.today(), key="fl_end_date")
-    fl_labels = {**ALPHA_MODEL_REGISTRY.labels_map(factor_lab_only=True), "compare": "静态 vs 滚动IC-IR 对比"}
+    fl_names, fl_raw_labels = service.list_alpha_models(factor_lab_only=True)
+    fl_labels = {**fl_raw_labels, "compare": "静态 vs 滚动IC-IR 对比"}
     fl_mode = fc3.selectbox(
         "Alpha 引擎",
-        options=[*ALPHA_MODEL_REGISTRY.all_names(factor_lab_only=True), "compare"],
+        options=[*fl_names, "compare"],
         format_func=lambda x: fl_labels.get(x, x),
         key="fl_scoring_mode",
     )
@@ -1924,7 +1914,7 @@ def _render_factor_lab_subtab(service: QuantService) -> None:
         display_items = items[:30]
         if len(items) > 30:
             st.caption(f"当前启用标的共 {len(items)} 只，热力图默认展示前 30 只标的以保持界面流畅。")
-        bars_map = service.db.get_tail_bars_batch_df(
+        bars_map = service.get_tail_bars_batch_df(
             [it.code for it in display_items],
             limit=max(80, int(service.config.strategy.correlation_lookback_days) + 15),
         )
@@ -1984,10 +1974,10 @@ def _render_walk_forward_experiments_subtab(
     wf_end = wf_c2.date_input("总样本终点", value=date.today(), key="wf_end_date")
     wf_mode = wf_c3.selectbox("窗口模式", options=["expanding", "rolling"], key="wf_win_mode")
     wf_fill = wf_c4.selectbox("撮合模式", options=["close", "next_open"], key="wf_fill_mode")
-    wf_labels = ALPHA_MODEL_REGISTRY.labels_map()
+    wf_names, wf_labels = service.list_alpha_models()
     wf_scoring = wf_c5.selectbox(
         "Alpha 引擎",
-        options=ALPHA_MODEL_REGISTRY.all_names(),
+        options=wf_names,
         format_func=lambda x: wf_labels.get(x, x),
         key="wf_scoring_mode",
     )
@@ -2131,10 +2121,11 @@ def _render_backtest_subtab(service: QuantService, account: str, profile_name: s
         format_func=lambda k: _PROFILE_DISPLAY.get(k, service.config.profiles[k].label if k in service.config.profiles else k),
         key="bt_profile",
     )
-    bt_labels = {**ALPHA_MODEL_REGISTRY.labels_map(), "compare": "静态 vs 滚动IC-IR 对比"}
+    bt_names, bt_raw_labels = service.list_alpha_models()
+    bt_labels = {**bt_raw_labels, "compare": "静态 vs 滚动IC-IR 对比"}
     scoring_choice = c7.selectbox(
         "Alpha 引擎",
-        options=[*ALPHA_MODEL_REGISTRY.all_names(), "compare"],
+        options=[*bt_names, "compare"],
         format_func=lambda x: bt_labels.get(x, x),
         key="bt_scoring_mode",
     )
@@ -2484,7 +2475,7 @@ def _render_backtest_subtab(service: QuantService, account: str, profile_name: s
 def _render_tab_settings(service: QuantService, account: str) -> None:
     st.subheader("1. 自选股 / ETF 观察池管理")
     items = service.list_watchlist(enabled_only=False)
-    inst_map = {inst.code: inst for inst in service.db.list_instruments()}
+    inst_map = {inst.code: inst for inst in service.list_instruments()}
     if items:
         wl_rows = [
             {
@@ -2493,7 +2484,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
                 "类型": i.asset_type.value,
                 "行业标签": (inst_map[i.code].industry if i.code in inst_map and inst_map[i.code].industry else "-"),
                 "涨跌幅限制": f"{i.limit_pct:.0%}",
-                "风格基准": i.benchmark_code or service._resolve_item_benchmark(i),
+                "风格基准": i.benchmark_code or service.resolve_item_benchmark(i),
                 "大盘过滤": "✅ 开启" if i.use_market_regime else "⚪ 关闭（跨类/避险）",
                 "状态": "启用" if i.enabled else "停用",
                 "备注": i.notes or "-",
@@ -2577,7 +2568,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
             format_func=lambda x: f"{x.code} · {x.name}",
             key="edit_wl_industry_selector",
         )
-        cur_inst = inst_map.get(ind_target.code) or service.db.get_instrument(ind_target.code)
+        cur_inst = inst_map.get(ind_target.code) or service.get_instrument(ind_target.code)
         cur_ind = cur_inst.industry if cur_inst is not None else ""
         with st.form(f"edit_watchlist_industry_form_{ind_target.code}"):
             ic_1, ic_2 = st.columns([2.5, 1.0])
@@ -2600,7 +2591,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
     # Account Fee settings
     st.divider()
     st.subheader(f"2. 账户费率设置 · {_ACCOUNT_DISPLAY.get(account, account)}")
-    fees = service.ledger.get_account_fees(account)
+    fees = service.get_account_fees(account)
     with st.form(f"fee_settings_form_{account}"):
         fc1, fc2, fc3, fc4 = st.columns(4)
         stock_comm = fc1.number_input(
@@ -2665,7 +2656,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
                 etf_min_commission=float(etf_min),
                 etf_exempt_min5=bool(etf_exempt),
             )
-            service.ledger.update_account_fees(account, new_fees)
+            service.update_account_fees(account, new_fees)
             _clear_account_report_cache(account)
             _flash_and_rerun(f"账本 {account} 费率配置已保存。")
 
@@ -2716,8 +2707,7 @@ def _render_tab_settings(service: QuantService, account: str) -> None:
     with st.form("quant_strategy_settings_form"):
         st.markdown("**基础引擎与相关/熔断设置**")
         sc1, sc2, sc3, sc4 = st.columns(4)
-        scoring_opts = ALPHA_MODEL_REGISTRY.all_names()
-        scoring_labels = ALPHA_MODEL_REGISTRY.labels_map()
+        scoring_opts, scoring_labels = service.list_alpha_models()
         sc_idx = scoring_opts.index(strat_cfg.scoring_mode) if strat_cfg.scoring_mode in scoring_opts else 0
         sel_scoring = sc1.selectbox(
             "默认 Alpha 引擎",
@@ -3037,7 +3027,7 @@ def main() -> None:
         st.caption("A股自选股 / ETF 量化决策与双账本系统")
         st.divider()
 
-        accounts = [a["account"] for a in service.db.list_accounts()]
+        accounts = [a["account"] for a in service.list_accounts()]
         for default_acct in ("paper", "live"):
             if default_acct not in accounts:
                 accounts.append(default_acct)
