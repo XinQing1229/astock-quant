@@ -40,6 +40,7 @@ class WatchlistItem(BaseModel):
     enabled: bool = True
     notes: str = ""
     benchmark_code: str = ""
+    protected_holding: bool = False
 
 
 class CorporateAction(BaseModel):
@@ -372,6 +373,8 @@ class TradeRecord(BaseModel):
     net_cash_flow: float
     note: str = ""
     created_at: str = ""
+    idempotency_key: str | None = None
+    release_id: int | None = None
 
 
 class AccountSummary(BaseModel):
@@ -526,6 +529,9 @@ class DecisionReport(BaseModel):
     account: str
     mode: str
     profile_name: str = ""
+    release_id: int | None = None
+    version_tag: str = ""
+    content_hash: str = ""
     state_fingerprint: str = ""
     as_of_date: str
     generated_at: str
@@ -869,3 +875,192 @@ class WalkForwardResult(BaseModel):
     oos_positive_window_rate: float = 0.0
     oos_median_sharpe: float = 0.0
     oos_median_calmar: float = 0.0
+
+
+# ---------- P0: Release Governance, Async Jobs & Front DTOs ----------
+
+
+class JobStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class JobLockClass(str, Enum):
+    CPU_READONLY = "CPU_READONLY"
+    DATA_WRITE = "DATA_WRITE"
+    MAINTENANCE_EXCLUSIVE = "MAINTENANCE_EXCLUSIVE"
+
+
+class ReleaseMeta(BaseModel):
+    release_id: int
+    version_tag: str
+    parent_release_id: int | None = None
+    content_hash: str
+    note: str = ""
+    created_at: str = ""
+    is_active: bool = False
+    universe_count: int = 0
+
+
+class ConfigRelease(BaseModel):
+    release_id: int
+    version_tag: str
+    parent_release_id: int | None = None
+    content_hash: str
+    strategy_json: dict[str, Any] = Field(default_factory=dict)
+    profiles_json: dict[str, Any] = Field(default_factory=dict)
+    universe_spec_json: dict[str, Any] = Field(default_factory=dict)
+    resolved_universe_json: list[dict[str, Any]] = Field(default_factory=list)
+    note: str = ""
+    created_at: str = ""
+
+
+class ReleaseAuditEntry(BaseModel):
+    audit_id: int | None = None
+    action: str  # "publish" | "rollback"
+    from_release_id: int | None = None
+    to_release_id: int
+    note: str = ""
+    created_at: str = ""
+
+
+class ConfigDraft(BaseModel):
+    draft_id: str = "default"
+    base_release_id: int
+    revision: int = 1
+    strategy_json: dict[str, Any] = Field(default_factory=dict)
+    profiles_json: dict[str, Any] = Field(default_factory=dict)
+    universe_spec_json: dict[str, Any] = Field(default_factory=dict)
+    resolved_universe_json: list[dict[str, Any]] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class DraftDiffItem(BaseModel):
+    section: str  # "strategy" | "profiles" | "universe_spec" | "resolved_universe"
+    path: str
+    change_type: str  # "added" | "removed" | "modified"
+    old_value: Any = None
+    new_value: Any = None
+
+
+class AsyncJobRecord(BaseModel):
+    job_id: str
+    job_type: str
+    lock_class: JobLockClass = JobLockClass.CPU_READONLY
+    dedupe_key: str | None = None
+    status: JobStatus = JobStatus.QUEUED
+    payload: dict[str, Any] = Field(default_factory=dict)
+    progress_pct: int = 0
+    stage: str = ""
+    result_ref: dict[str, Any] | None = None
+    error_message: str = ""
+    worker_pid: int | None = None
+    heartbeat_at: str | None = None
+    not_before: str | None = None
+    created_at: str = ""
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class OrderConfirmationRecord(BaseModel):
+    account: str
+    trade_date: str
+    release_id: int
+    code: str
+    side: OrderSide
+    suggested_shares: int
+    confirmed_shares: int = 0
+    remaining_shares: int = 0
+    status: str = "pending"  # "pending" | "partial" | "filled" | "skipped" | "superseded"
+    trade_ids: list[int] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class SyncRunReport(BaseModel):
+    counts: dict[str, int] = Field(default_factory=dict)
+    errors: dict[str, str] = Field(default_factory=dict)
+    reconcile_summary: dict[str, Any] = Field(default_factory=dict)
+    elapsed_sec: float = 0.0
+    yielded_for_window: bool = False
+    remaining_codes: list[str] = Field(default_factory=list)
+
+
+class ConfirmOrderEntry(BaseModel):
+    code: str
+    side: OrderSide
+    shares: int = Field(gt=0)
+    price: float = Field(gt=0.0)
+    note: str = ""
+
+
+class ConfirmTradesRequest(BaseModel):
+    account: str
+    trade_date: str
+    expected_active_release_id: int
+    submission_batch_uuid: str
+    entries: list[ConfirmOrderEntry] = Field(default_factory=list)
+
+
+class ConfirmTradesResponse(BaseModel):
+    account: str
+    trade_date: str
+    release_id: int
+    trades: list[TradeRecord] = Field(default_factory=list)
+    confirmations: list[OrderConfirmationRecord] = Field(default_factory=list)
+    idempotent_reused_count: int = 0
+
+
+class SkipOrderRequest(BaseModel):
+    account: str
+    trade_date: str
+    expected_active_release_id: int
+    idempotency_key: str
+    code: str
+    side: OrderSide
+    reason: str = ""
+
+
+class FrontSymbolDetailDTO(BaseModel):
+    code: str
+    name: str
+    asset_type: AssetType
+    action: SignalAction
+    score: float
+    price: float
+    change_pct: float
+    protected_holding: bool = False
+    hard_stop_price: float | None = None
+    trailing_stop_price: float | None = None
+    next_buy_trigger_price: float | None = None
+    next_sell_trigger_price: float | None = None
+    component_scores: dict[str, float] = Field(default_factory=dict)
+    reasons: list[str] = Field(default_factory=list)
+    block_reasons: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class FrontDecisionDTO(BaseModel):
+    account: str
+    mode: str
+    profile_name: str = ""
+    release_id: int | None = None
+    version_tag: str = ""
+    content_hash: str = ""
+    has_newer_release: bool = False
+    as_of_date: str = ""
+    generated_at: str = ""
+    age_seconds: int = 0
+    is_intraday_preview: bool = False
+    account_summary: dict[str, Any] = Field(default_factory=dict)
+    market_regime: dict[str, Any] = Field(default_factory=dict)
+    dd_guard: dict[str, Any] | None = None
+    pending_corporate_actions: list[CorporateAction] = Field(default_factory=list)
+    actionable_orders: list[dict[str, Any]] = Field(default_factory=list)
+    holdings: list[dict[str, Any]] = Field(default_factory=list)
+    top_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    review_delta: dict[str, Any] | None = None
+    daily_pnl_breakdown: dict[str, Any] | None = None
+    conditional_orders: list[ConditionalOrderSpec] = Field(default_factory=list)

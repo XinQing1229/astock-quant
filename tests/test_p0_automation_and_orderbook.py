@@ -45,11 +45,11 @@ from astock_quant.portfolio.allocator import allocate_orders
 from astock_quant.portfolio.conditional_orders import build_conditional_orders
 from astock_quant.service import QuantService
 from astock_quant.storage.db import QuantDB
-from astock_quant.strategy.risk import (
+from astock_quant.limit_price import (
     compute_suggested_limit_price,
-    evaluate_risk,
     is_closing_call_auction_window,
 )
+from astock_quant.strategy.risk import evaluate_risk
 
 
 def _biz_dates(start: date, count: int) -> list[str]:

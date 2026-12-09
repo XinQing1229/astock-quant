@@ -6,7 +6,7 @@ from pathlib import Path
 
 from astock_quant.time_utils import now_cn
 
-LATEST_SCHEMA_VERSION = 7
+LATEST_SCHEMA_VERSION = 8
 
 logger = logging.getLogger(__name__)
 
@@ -668,6 +668,147 @@ def _migrate_to_v7(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migrate_to_v8(conn: sqlite3.Connection) -> None:
+    """P0 Release Governance: config_releases, release_audit_log, config_drafts, order_confirmations, trades idempotency, versioned daily_signals."""
+    _exec_statements(
+        conn,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS config_releases (
+                release_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                version_tag TEXT NOT NULL UNIQUE,
+                parent_release_id INTEGER,
+                content_hash TEXT NOT NULL,
+                strategy_json TEXT NOT NULL,
+                profiles_json TEXT NOT NULL,
+                universe_spec_json TEXT NOT NULL,
+                resolved_universe_json TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS release_audit_log (
+                audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action TEXT NOT NULL,
+                from_release_id INTEGER,
+                to_release_id INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_release_audit_log_created
+            ON release_audit_log (created_at DESC, audit_id DESC)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS config_drafts (
+                draft_id TEXT PRIMARY KEY,
+                base_release_id INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                strategy_json TEXT NOT NULL,
+                profiles_json TEXT NOT NULL,
+                universe_spec_json TEXT NOT NULL,
+                resolved_universe_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS order_confirmations (
+                account TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                release_id INTEGER NOT NULL,
+                code TEXT NOT NULL,
+                side TEXT NOT NULL,
+                suggested_shares INTEGER NOT NULL,
+                confirmed_shares INTEGER NOT NULL DEFAULT 0,
+                remaining_shares INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                trade_ids_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (account, trade_date, release_id, code, side)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_order_confirmations_lookup
+            ON order_confirmations (account, trade_date DESC, release_id)
+            """,
+        ],
+    )
+
+    if _table_exists(conn, "trades"):
+        trade_cols = _table_columns(conn, "trades")
+        if "idempotency_key" not in trade_cols:
+            conn.execute("ALTER TABLE trades ADD COLUMN idempotency_key TEXT")
+        if "release_id" not in trade_cols:
+            conn.execute("ALTER TABLE trades ADD COLUMN release_id INTEGER")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_trades_account_idemp
+            ON trades (account, idempotency_key) WHERE idempotency_key IS NOT NULL
+            """
+        )
+
+    if _table_exists(conn, "daily_signals"):
+        sig_cols = _table_columns(conn, "daily_signals")
+        if "release_id" not in sig_cols:
+            conn.execute(
+                """
+                CREATE TABLE daily_signals_v8 (
+                    account TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    profile_name TEXT NOT NULL DEFAULT '',
+                    release_id INTEGER NOT NULL DEFAULT 0,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (account, trade_date, mode, profile_name, release_id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO daily_signals_v8 (
+                    account, trade_date, mode, profile_name, release_id, payload_json, created_at
+                )
+                SELECT
+                    account,
+                    trade_date,
+                    mode,
+                    profile_name,
+                    0,
+                    payload_json,
+                    created_at
+                FROM daily_signals
+                """
+            )
+            conn.execute("DROP TABLE daily_signals")
+            conn.execute("ALTER TABLE daily_signals_v8 RENAME TO daily_signals")
+    else:
+        conn.execute(
+            """
+            CREATE TABLE daily_signals (
+                account TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                profile_name TEXT NOT NULL DEFAULT '',
+                release_id INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (account, trade_date, mode, profile_name, release_id)
+            )
+            """
+        )
+
+    conn.execute("DROP INDEX IF EXISTS idx_daily_signals_lookup")
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_daily_signals_lookup
+        ON daily_signals (account, mode, profile_name, trade_date DESC, release_id DESC, created_at DESC)
+        """
+    )
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     db_path: Path | str | None = None,
@@ -688,6 +829,7 @@ def apply_migrations(
         (5, _migrate_to_v5),
         (6, _migrate_to_v6),
         (7, _migrate_to_v7),
+        (8, _migrate_to_v8),
     )
     for target_ver, fn in steps:
         if current < target_ver:
@@ -695,3 +837,10 @@ def apply_migrations(
             current = target_ver
 
     return current
+
+
+def bootstrap_initial_release(db, config_dir: Path | str | None = None):
+    """Idempotently bootstrap initial release v1 from default.yaml + user.yaml + watchlist."""
+    from astock_quant.storage.releases import ReleaseRepository
+
+    return ReleaseRepository(db).bootstrap_initial_release(config_dir=config_dir)

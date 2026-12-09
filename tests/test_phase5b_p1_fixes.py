@@ -46,7 +46,7 @@ from astock_quant.service import QuantService
 from astock_quant.storage.db import QuantDB
 from astock_quant.storage.migrations import LATEST_SCHEMA_VERSION
 from astock_quant.strategy.bootstrap import bootstrap_strategies
-from astock_quant.strategy.execution import (
+from astock_quant.limit_price import (
     compute_suggested_limit_price,
     is_closing_call_auction_window,
 )

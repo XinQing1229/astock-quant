@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
+from typing import Callable
 
 import pandas as pd
 
@@ -25,6 +26,7 @@ from astock_quant.models import (
     DailyBar,
     IntradaySnapshot,
     RealtimeQuote,
+    SyncRunReport,
     SyncState,
     WatchlistItem,
 )
@@ -1012,7 +1014,7 @@ class MarketDataService:
                 pass
             raise
 
-    def sync_all(
+    def sync_market_data(
         self,
         items: list[WatchlistItem],
         include_benchmark: bool = True,
@@ -1022,16 +1024,16 @@ class MarketDataService:
         sync_calendar_online: bool = True,
         held_codes: set[str] | None = None,
         retry_failed: bool = True,
-    ) -> dict[str, int]:
+        batch_size: int = 100,
+        should_yield: Callable[[], bool] | None = None,
+    ) -> SyncRunReport:
+        """Stateless batch market-data sync with <=100-symbol chunking and trading-window yield."""
         started_t = time.perf_counter()
-        self.last_sync_errors = {}
-        with self._ca_lock:
-            self.last_provider_ca_synced = []
         results: dict[str, int] = {}
+        run_errors: dict[str, str] = {}
         targets: list[tuple[str, AssetType]] = []
         seen: set[str] = set()
 
-        # Ensure trading_calendar covers through end of current year before incremental bar checks
         if sync_calendar_online:
             self.ensure_trading_calendar(online=True)
 
@@ -1058,22 +1060,25 @@ class MarketDataService:
         if not targets:
             with self._source_health_lock:
                 src_health = dict(self._source_failure_counts)
-            self.last_sync_summary = {
-                "total": 0,
-                "succeeded": 0,
-                "failed": 0,
-                "retried_succeeded": 0,
-                "reconcile_mismatched": 0,
-                "elapsed_sec": 0.0,
-                "source_health": src_health,
-                "errors": {},
-            }
-            return results
+            return SyncRunReport(
+                total=0,
+                succeeded=0,
+                failed=0,
+                retried_succeeded=0,
+                elapsed_sec=0.0,
+                counts={},
+                errors={},
+                source_health=src_health,
+            )
 
         eff_held_codes = held_codes if held_codes is not None else self.db.list_all_held_codes()
         workers = max(1, int(max_workers or getattr(self.config.market, "sync_max_workers", 4)))
+        eff_batch_size = max(1, min(100, int(batch_size or 100)))
         err_lock = threading.Lock()
         failed_targets: list[tuple[str, AssetType]] = []
+        yielded_for_window = False
+        remaining_codes: list[str] = []
+        batches_completed = 0
 
         def _run_one(norm_code: str, asset_type: AssetType) -> tuple[str, int]:
             try:
@@ -1088,33 +1093,46 @@ class MarketDataService:
             except Exception as exc:
                 logger.warning("Failed to sync %s: %s", norm_code, exc)
                 with err_lock:
-                    self.last_sync_errors[norm_code] = str(exc)
+                    run_errors[norm_code] = str(exc)
                     failed_targets.append((norm_code, asset_type))
                 return norm_code, 0
 
-        if workers > 1 and len(targets) > 1:
-            with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as pool:
-                futures = [pool.submit(_run_one, c, t) for c, t in targets]
-                for fut in as_completed(futures):
-                    code_done, cnt_done = fut.result()
+        for offset in range(0, len(targets), eff_batch_size):
+            if should_yield is not None and should_yield():
+                yielded_for_window = True
+                remaining_codes = [c for c, _ in targets[offset:]]
+                break
+            chunk = targets[offset : offset + eff_batch_size]
+            if workers > 1 and len(chunk) > 1:
+                chunk_res: dict[str, int] = {}
+                with ThreadPoolExecutor(max_workers=min(workers, len(chunk))) as pool:
+                    futures = [pool.submit(_run_one, c, t) for c, t in chunk]
+                    for fut in as_completed(futures):
+                        code_done, cnt_done = fut.result()
+                        chunk_res[code_done] = cnt_done
+                for c, _ in chunk:
+                    results[c] = chunk_res.get(c, 0)
+            else:
+                for norm_code, asset_type in chunk:
+                    code_done, cnt_done = _run_one(norm_code, asset_type)
                     results[code_done] = cnt_done
-            results = {c: results.get(c, 0) for c, _ in targets}
-        else:
-            for norm_code, asset_type in targets:
-                code_done, cnt_done = _run_one(norm_code, asset_type)
-                results[code_done] = cnt_done
+            batches_completed += 1
 
         retried_succeeded = 0
-        if retry_failed and failed_targets:
+        if retry_failed and failed_targets and not yielded_for_window:
             retry_list = list(dict.fromkeys(failed_targets))
             failed_targets.clear()
             delay = max(0.05, float(getattr(self.config.market, "request_delay_sec", 0.25)))
             time.sleep(min(1.0, delay))
-            for norm_code, asset_type in retry_list:
-                self.last_sync_errors.pop(norm_code, None)
+            for idx, (norm_code, asset_type) in enumerate(retry_list):
+                if should_yield is not None and should_yield():
+                    yielded_for_window = True
+                    remaining_codes.extend(c for c, _ in retry_list[idx:])
+                    break
+                run_errors.pop(norm_code, None)
                 _, cnt_retry = _run_one(norm_code, asset_type)
                 results[norm_code] = cnt_retry
-                if norm_code not in self.last_sync_errors:
+                if norm_code not in run_errors:
                     retried_succeeded += 1
 
         if self.db.get_latest_trading_date() is None:
@@ -1123,26 +1141,68 @@ class MarketDataService:
         elapsed_sec = round(time.perf_counter() - started_t, 3)
         with self._source_health_lock:
             src_health = dict(self._source_failure_counts)
+        processed_count = len(results)
+        succeeded_count = max(0, processed_count - len(run_errors))
+        return SyncRunReport(
+            total=len(targets),
+            succeeded=succeeded_count,
+            failed=len(run_errors),
+            retried_succeeded=retried_succeeded,
+            elapsed_sec=elapsed_sec,
+            counts=results,
+            errors=dict(run_errors),
+            source_health=src_health,
+            yielded_for_window=yielded_for_window,
+            remaining_codes=remaining_codes,
+            batches_completed=batches_completed,
+        )
+
+    def sync_all(
+        self,
+        items: list[WatchlistItem],
+        include_benchmark: bool = True,
+        force_full: bool = False,
+        preferred_source: str | None = None,
+        max_workers: int | None = None,
+        sync_calendar_online: bool = True,
+        held_codes: set[str] | None = None,
+        retry_failed: bool = True,
+    ) -> dict[str, int]:
+        with self._ca_lock:
+            self.last_provider_ca_synced = []
+        report = self.sync_market_data(
+            items=items,
+            include_benchmark=include_benchmark,
+            force_full=force_full,
+            preferred_source=preferred_source,
+            max_workers=max_workers,
+            sync_calendar_online=sync_calendar_online,
+            held_codes=held_codes,
+            retry_failed=retry_failed,
+            batch_size=100,
+            should_yield=None,
+        )
+        self.last_sync_errors = dict(report.errors)
         self.last_sync_summary = {
-            "total": len(targets),
-            "succeeded": len(targets) - len(self.last_sync_errors),
-            "failed": len(self.last_sync_errors),
-            "retried_succeeded": retried_succeeded,
+            "total": report.total,
+            "succeeded": report.succeeded,
+            "failed": report.failed,
+            "retried_succeeded": report.retried_succeeded,
             "reconcile_mismatched": 0,
-            "elapsed_sec": elapsed_sec,
-            "source_health": src_health,
-            "errors": dict(self.last_sync_errors),
+            "elapsed_sec": report.elapsed_sec,
+            "source_health": dict(report.source_health),
+            "errors": dict(report.errors),
         }
-        if len(targets) >= 20 or self.last_sync_errors:
+        if report.total >= 20 or report.errors:
             logger.info(
                 "sync_all completed: %d/%d ok (retried=%d, failed=%d) in %.2fs",
-                self.last_sync_summary["succeeded"],
-                len(targets),
-                retried_succeeded,
-                len(self.last_sync_errors),
-                elapsed_sec,
+                report.succeeded,
+                report.total,
+                report.retried_succeeded,
+                report.failed,
+                report.elapsed_sec,
             )
-        return results
+        return dict(report.counts)
 
     def sync_trading_calendar(
         self,

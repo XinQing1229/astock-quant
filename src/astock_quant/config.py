@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default.yaml"
 USER_CONFIG_PATH = PROJECT_ROOT / "config" / "user.yaml"
+LOCAL_CONFIG_PATH = PROJECT_ROOT / "config" / "local.yaml"
 
 logger = logging.getLogger(__name__)
 
@@ -355,10 +356,105 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
     return _deep_merge(raw, overrides) if overrides else raw
 
 
+def _apply_infra_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
+    """Overlay ONLY infrastructure ASTOCK_* env vars (strictly blocks ASTOCK_ACTIVE_PROFILE, ASTOCK_SCORING_MODE, ASTOCK_CFG__*)."""
+    overrides: dict[str, Any] = {}
+
+    def _set_nested(section: str, key: str, value: Any) -> None:
+        overrides.setdefault(section, {})[key] = value
+
+    webhook_url = os.getenv("ASTOCK_NOTIFY_WEBHOOK_URL")
+    if webhook_url is not None and webhook_url.strip():
+        _set_nested("notify", "webhook_url", webhook_url.strip())
+
+    notify_provider = os.getenv("ASTOCK_NOTIFY_PROVIDER")
+    if notify_provider is not None and notify_provider.strip():
+        _set_nested("notify", "provider", notify_provider.strip().lower())
+
+    notify_enabled = os.getenv("ASTOCK_NOTIFY_ENABLED")
+    if notify_enabled is not None and notify_enabled.strip():
+        _set_nested("notify", "enabled", _parse_env_bool(notify_enabled))
+
+    db_path = os.getenv("ASTOCK_DB_PATH")
+    if db_path is not None and db_path.strip():
+        _set_nested("database", "path", db_path.strip())
+
+    return _deep_merge(raw, overrides) if overrides else raw
+
+
+def load_infra_config(
+    default_path: Path | None = None,
+    local_path: Path | None = None,
+) -> AppConfig:
+    """Load infrastructure-plane config only (default.yaml + optional local.yaml + infra env vars).
+
+    Strictly ignores config/user.yaml and strategy-level env overrides (ASTOCK_ACTIVE_PROFILE,
+    ASTOCK_SCORING_MODE, ASTOCK_CFG__*). Control-plane strategy/profiles/universe must come from SQLite releases.
+    """
+    d_path = default_path or DEFAULT_CONFIG_PATH
+    l_path = local_path or LOCAL_CONFIG_PATH
+
+    raw: dict[str, Any] = {}
+    if d_path.exists():
+        raw = yaml.safe_load(d_path.read_text(encoding="utf-8")) or {}
+    if l_path.exists():
+        local_raw = yaml.safe_load(l_path.read_text(encoding="utf-8")) or {}
+        if isinstance(local_raw, dict):
+            # Only allow infrastructure sections from local.yaml
+            infra_only = {
+                k: v for k, v in local_raw.items() if k in {"database", "notify", "market"}
+            }
+            raw = _deep_merge(raw, infra_only)
+    raw = _apply_infra_env_overrides(raw)
+    return AppConfig.model_validate(raw)
+
+
+def export_config_json_schema() -> dict[str, Any]:
+    """Export Pydantic JSON Schema + Chinese UI grouping metadata for Admin SchemaForm."""
+    return {
+        "schema_version": "v8",
+        "sections": {
+            "strategy": {
+                "title": "策略与因子配置",
+                "json_schema": StrategyConfig.model_json_schema(),
+            },
+            "risk_profile": {
+                "title": "风控档位配置",
+                "json_schema": RiskProfile.model_json_schema(),
+            },
+            "universe": {
+                "title": "逻辑标的池过滤规则",
+                "json_schema": UniverseConfig.model_json_schema(),
+            },
+        },
+        "ui_schema": {
+            "strategy": {
+                "groups": [
+                    {"id": "model", "title": "打分模型与校准", "fields": ["active_profile", "scoring_mode", "score_calibration", "alpha_ema_span", "neutralize_strength"]},
+                    {"id": "rebalance", "title": "调仓与仓位约束", "fields": ["rebalance_frequency", "rebalance_interval_days", "min_holding_days", "max_positions", "max_positions_per_industry", "max_industry_weight", "rebalance_deadband"]},
+                    {"id": "risk", "title": "风控与回撤护栏", "fields": ["enable_drawdown_guard", "drawdown_warn_pct", "drawdown_halt_pct", "drawdown_recover_pct", "enable_vol_targeting", "stop_loss_cooldown_days"]},
+                ]
+            },
+            "risk_profile": {
+                "groups": [
+                    {"id": "exposure", "title": "仓位与波动目标", "fields": ["label", "max_single_weight", "min_exposure", "max_exposure", "target_annual_vol"]},
+                    {"id": "stops", "title": "硬止损与移动止盈", "fields": ["hard_stop_pct", "hard_stop_min_pct", "hard_stop_atr_mult", "trailing_activate_pct", "trailing_drawdown_pct", "trailing_min_pct", "trailing_atr_mult"]},
+                ]
+            },
+            "universe": {
+                "groups": [
+                    {"id": "pool", "title": "标的池预设与流动性过滤", "fields": ["preset", "exclude_beijing_exchange", "liquidity_bottom_pct", "min_avg_daily_amount", "enable_fundamental_filter", "defensive_etfs_only"]},
+                ]
+            },
+        },
+    }
+
+
 def load_config(
     default_path: Path | None = None,
     user_path: Path | None = None,
 ) -> AppConfig:
+    """Legacy config loader retained for backward compatibility with existing unit tests."""
     d_path = default_path or DEFAULT_CONFIG_PATH
     u_path = user_path or USER_CONFIG_PATH
 
@@ -373,8 +469,17 @@ def load_config(
     return AppConfig.model_validate(raw)
 
 
-def save_user_config(overrides: dict[str, Any], user_path: Path | None = None) -> Path:
-    """Atomically write merged user overrides via temp file + fsync + os.replace (R1-5)."""
+def save_user_config(
+    overrides: dict[str, Any],
+    user_path: Path | None = None,
+    *,
+    allow_legacy_write: bool = False,
+) -> Path:
+    """Deprecated: production writes to config/user.yaml are blocked in favor of SQLite config_drafts."""
+    if user_path is None and not allow_legacy_write:
+        raise RuntimeError(
+            "save_user_config 已废弃：生产环境禁止直接写入 config/user.yaml，请通过 ReleaseRepository 草稿与发布流变更配置。"
+        )
     u_path = user_path or USER_CONFIG_PATH
     existing: dict[str, Any] = {}
     if u_path.exists():

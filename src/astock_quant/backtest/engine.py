@@ -18,7 +18,9 @@ from astock_quant.backtest.metrics import (
     index_bars_for_risk_attribution,
 )
 from astock_quant.config import AppConfig, FeeConfig, RiskProfile
+from astock_quant.stats import compute_deflated_sharpe_ratio, compute_return_moments
 from astock_quant.data.corporate_actions import (
+
     calc_ex_reference_price,
     infer_corporate_actions_from_bars,
     merge_corporate_actions,
@@ -2806,11 +2808,6 @@ class BacktestEngine:
             end_date=end_date,
             style_benchmark_dfs=style_benchmark_dfs,
             corporate_actions_by_code=corporate_actions_by_code,
-        )
-
-        from astock_quant.research.experiments import (
-            compute_deflated_sharpe_ratio,
-            compute_return_moments,
         )
 
         raw_runs: list[tuple[float, float, BacktestResult]] = []

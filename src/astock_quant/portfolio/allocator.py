@@ -26,7 +26,7 @@ from astock_quant.portfolio.risk_model import (
     compute_correlation_discounts,
     compute_effective_vol_cap,
 )
-from astock_quant.strategy.execution import compute_suggested_limit_price
+from astock_quant.limit_price import compute_suggested_limit_price
 
 _NO_AVG_DOWN_REASON = "触发浮亏禁补仓护栏，暂不加仓"
 _INSUFFICIENT_LOT_CASH_WARNING = "可用现金不足买入1手(100股)"

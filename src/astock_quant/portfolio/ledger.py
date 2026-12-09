@@ -8,6 +8,8 @@ from astock_quant.models import (
     AccountSummary,
     AssetType,
     CashFlowRecord,
+    ConfirmOrderEntry,
+    ConfirmTradesResponse,
     DailyPnlBreakdown,
     OrderSide,
     Position,
@@ -247,10 +249,13 @@ class LedgerManager:
         custom_fee: float | None = None,
         note: str = "",
         override_t1: bool = False,
+        idempotency_key: str | None = None,
+        release_id: int | None = None,
     ) -> TradeRecord:
         """Record a BUY or SELL fill, enforce T+1 & cash constraints, and persist trade + position."""
         acct = self._require_account(account)
         norm_code = normalize_code(code, is_index=(asset_type == AssetType.INDEX))
+        eff_idemp = (idempotency_key or "").strip() or None
 
         if shares <= 0:
             raise ValueError(f"Trade shares must be positive, got {shares}")
@@ -258,6 +263,11 @@ class LedgerManager:
             raise ValueError(f"Trade price must be positive, got {price}")
 
         with self.db.transaction():
+            if eff_idemp is not None:
+                existing = self.db.get_trade_by_idempotency_key(account, eff_idemp)
+                if existing is not None:
+                    return existing
+
             # Unlock previous trading days' positions before checking availability.
             self.refresh_t_plus_1(account, trade_date)
             acct = self._require_account(account)
@@ -320,9 +330,94 @@ class LedgerManager:
                 total_fee=total_fee,
                 net_cash_flow=net_cash_flow,
                 note=note,
+                idempotency_key=eff_idemp,
+                release_id=release_id,
             )
             record.id = self.db.insert_trade(record)
             return record
+
+    def confirm_trades_batch(
+        self,
+        account: str,
+        trade_date: str,
+        entries: list[ConfirmOrderEntry],
+        *,
+        release_id: int | None = None,
+        planned_shares_map: dict[tuple[str, OrderSide], int] | None = None,
+        protected_codes: set[str] | None = None,
+        override_t1: bool = False,
+    ) -> ConfirmTradesResponse:
+        """Atomically confirm a batch of SELL-then-BUY fills with lot/overfill/idempotency validation."""
+        self._require_account(account)
+        prot_set = {normalize_code(c) for c in (protected_codes or set()) if c}
+        trades_out: list[TradeRecord] = []
+        confirmed_count = 0
+        replays = 0
+
+        with self.db.transaction():
+            self.refresh_t_plus_1(account, trade_date)
+            ordered = sorted(
+                entries,
+                key=lambda e: (0 if e.side == OrderSide.SELL else 1, e.code),
+            )
+            for entry in ordered:
+                norm_code = normalize_code(entry.code, is_index=(entry.asset_type == AssetType.INDEX))
+                eff_idemp = (entry.idempotency_key or "").strip() or None
+                if eff_idemp is not None and self.db.get_trade_by_idempotency_key(account, eff_idemp) is not None:
+                    continue
+                if entry.side == OrderSide.BUY and norm_code in prot_set:
+                    raise ValueError(f"脱池保护态持仓禁止买入或加仓: {norm_code}")
+                if entry.shares <= 0 or entry.price <= 0:
+                    raise ValueError(f"无效成交参数 ({norm_code}): shares={entry.shares}, price={entry.price}")
+                if entry.side == OrderSide.BUY and (entry.shares % 100 != 0):
+                    raise ValueError(f"买入股数必须为100股整数倍 ({norm_code}): {entry.shares}")
+                if entry.side == OrderSide.SELL and (entry.shares % 100 != 0):
+                    pos = self.db.get_position(account, norm_code)
+                    if pos is None or entry.shares != pos.total_shares or (not override_t1 and entry.shares > pos.available_shares):
+                        raise ValueError(f"卖出股数必须为100股整数倍（零股仅允许一次性清仓）({norm_code}): {entry.shares}")
+                if planned_shares_map is not None:
+                    limit_sh = planned_shares_map.get((norm_code, entry.side))
+                    if limit_sh is not None and entry.shares > int(limit_sh):
+                        raise ValueError(
+                            f"成交股数超出计划可确认上限 ({norm_code} {entry.side.value}): {entry.shares} > {limit_sh}"
+                        )
+
+            for entry in ordered:
+                norm_code = normalize_code(entry.code, is_index=(entry.asset_type == AssetType.INDEX))
+                eff_idemp = (entry.idempotency_key or "").strip() or None
+                if eff_idemp is not None:
+                    existing = self.db.get_trade_by_idempotency_key(account, eff_idemp)
+                    if existing is not None:
+                        replays += 1
+                        trades_out.append(existing)
+                        continue
+                tr = self.record_trade(
+                    account=account,
+                    trade_date=trade_date,
+                    code=norm_code,
+                    name=entry.name or norm_code,
+                    asset_type=entry.asset_type,
+                    side=entry.side,
+                    shares=int(entry.shares),
+                    price=float(entry.price),
+                    entry_atr=float(entry.entry_atr),
+                    custom_fee=entry.custom_fee,
+                    note=entry.note,
+                    override_t1=override_t1,
+                    idempotency_key=eff_idemp,
+                    release_id=release_id,
+                )
+                confirmed_count += 1
+                trades_out.append(tr)
+
+        return ConfirmTradesResponse(
+            account=account,
+            trade_date=trade_date,
+            release_id=release_id,
+            confirmed_count=confirmed_count,
+            idempotent_replays=replays,
+            trades=trades_out,
+        )
 
     def import_position(
         self,

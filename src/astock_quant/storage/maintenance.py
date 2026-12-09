@@ -1,12 +1,122 @@
 from __future__ import annotations
 
+import fcntl
+import json
 import os
-import shutil
 import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
+from astock_quant.storage.migrations import LATEST_SCHEMA_VERSION
 from astock_quant.time_utils import now_cn, today_cn
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _is_stale_lock_payload(lock_path: Path, default_ttl_sec: int) -> bool:
+    try:
+        raw = lock_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return False
+        data = json.loads(raw)
+        pid = int(data.get("pid", 0))
+        acquired_at = float(data.get("acquired_at", 0.0))
+        ttl_sec = int(data.get("ttl_sec", default_ttl_sec))
+        if pid > 0 and not _pid_is_alive(pid):
+            return True
+        if acquired_at > 0 and (time.time() - acquired_at) > max(30, ttl_sec):
+            return True
+    except Exception:
+        return False
+    return False
+
+
+@contextmanager
+def acquire_maintenance_lock(
+    db_path: Path | str,
+    *,
+    exclusive: bool = True,
+    ttl_sec: int = 600,
+    timeout_sec: float = 15.0,
+) -> Iterator[Path]:
+    """Acquire cross-process data/.maintenance.lock (LOCK_EX for maintenance, LOCK_SH for normal runs).
+
+    Global lock order across all processes: ALWAYS acquire .maintenance.lock BEFORE .daily_runner.lock.
+    Includes PID + TTL stale-lock detection for dead-process recovery.
+    """
+    target = Path(db_path)
+    lock_path = target.parent / ".maintenance.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    deadline = time.monotonic() + max(0.1, float(timeout_sec))
+
+    fh = lock_path.open("a+", encoding="utf-8")
+    acquired = False
+    try:
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), mode | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError:
+                if exclusive and _is_stale_lock_payload(lock_path, ttl_sec):
+                    try:
+                        lock_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    fh.close()
+                    fh = lock_path.open("a+", encoding="utf-8")
+                    continue
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"无法在 {timeout_sec:.1f}s 内获取维护锁 ({'EX' if exclusive else 'SH'}): {lock_path}"
+                    )
+                time.sleep(0.05)
+
+        if exclusive:
+            fh.seek(0)
+            fh.truncate()
+            fh.write(
+                json.dumps(
+                    {
+                        "pid": os.getpid(),
+                        "acquired_at": time.time(),
+                        "ttl_sec": int(ttl_sec),
+                    }
+                )
+            )
+            fh.flush()
+            os.fsync(fh.fileno())
+        yield lock_path
+    finally:
+        if acquired:
+            if exclusive:
+                try:
+                    fh.seek(0)
+                    fh.truncate()
+                    fh.flush()
+                except OSError:
+                    pass
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
 
 
 def verify_sqlite_file(db_path: Path | str, *, full_check: bool = False) -> tuple[bool, str]:
@@ -28,13 +138,29 @@ def verify_sqlite_file(db_path: Path | str, *, full_check: bool = False) -> tupl
         conn.close()
 
 
+def _sqlite_online_backup(src_path: Path, dst_path: Path) -> None:
+    """Safely copy a SQLite database including WAL state via sqlite3.Connection.backup."""
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    src_conn = sqlite3.connect(str(src_path), timeout=30.0)
+    dst_conn = sqlite3.connect(str(dst_path), timeout=30.0)
+    try:
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+
 def restore_database_from_backup(
     target_db_path: Path | str,
     backup_path: Path | str,
     *,
     safety_backup_dir: Path | str | None = None,
+    require_schema_compatible: bool = True,
 ) -> dict[str, Any]:
-    """Verify backup integrity, save a pre-restore safety copy, and atomically restore SQLite DB."""
+    """Verify backup integrity & schema, save WAL-safe pre-restore copy, and restore via SQLite backup API."""
+    from astock_quant.storage.db import clear_verified_schema_cache
+
     target = Path(target_db_path)
     backup = Path(backup_path)
     if not backup.exists():
@@ -44,26 +170,38 @@ def restore_database_from_backup(
     if not ok:
         raise ValueError(f"备份文件完整性校验失败 ({backup}): {msg}")
 
-    safety_path: Path | None = None
-    if target.exists():
-        bdir = Path(safety_backup_dir) if safety_backup_dir else target.parent / "backups"
-        bdir.mkdir(parents=True, exist_ok=True)
-        stamp = now_cn().strftime("%Y%m%d_%H%M%S_%f")
-        safety_path = bdir / f"pre_restore_{stamp}.db"
-        shutil.copy2(target, safety_path)
+    if require_schema_compatible:
+        b_conn = sqlite3.connect(str(backup), timeout=15.0)
+        try:
+            ver_row = b_conn.execute("PRAGMA user_version").fetchone()
+            b_ver = int(ver_row[0]) if ver_row else 0
+            if b_ver > LATEST_SCHEMA_VERSION:
+                raise ValueError(
+                    f"备份 Schema 版本 (v{b_ver}) 高于当前程序支持上限 (v{LATEST_SCHEMA_VERSION})，拒绝恢复。"
+                )
+        finally:
+            b_conn.close()
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.with_name(f".{target.name}.restore_tmp")
-    shutil.copy2(backup, tmp_path)
-    # Remove stale WAL/SHM sidecars before swapping so SQLite doesn't replay old WAL onto restored DB
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{target}{suffix}")
-        if sidecar.exists():
+    with acquire_maintenance_lock(target, exclusive=True):
+        safety_path: Path | None = None
+        if target.exists():
+            bdir = Path(safety_backup_dir) if safety_backup_dir else target.parent / "backups"
+            bdir.mkdir(parents=True, exist_ok=True)
+            stamp = now_cn().strftime("%Y%m%d_%H%M%S_%f")
+            safety_path = bdir / f"pre_restore_{stamp}.db"
+            # WAL-safe snapshot via SQLite online backup API (replaces shutil.copy2)
+            _sqlite_online_backup(target, safety_path)
+
+            t_conn = sqlite3.connect(str(target), isolation_level=None, timeout=30.0)
             try:
-                sidecar.unlink()
-            except OSError:
-                pass
-    os.replace(tmp_path, target)
+                t_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                t_conn.close()
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Restore directly into target using SQLite online backup API
+        _sqlite_online_backup(backup, target)
+        clear_verified_schema_cache(target)
 
     post_ok, post_msg = verify_sqlite_file(target, full_check=False)
     if not post_ok:
@@ -78,24 +216,26 @@ def restore_database_from_backup(
 
 
 def vacuum_sqlite_database(db_path: Path | str) -> dict[str, Any]:
-    """Checkpoint WAL, run VACUUM + ANALYZE, and report file size change."""
+    """Acquire exclusive maintenance lock, checkpoint WAL, run VACUUM + ANALYZE, and report size delta."""
     path = Path(db_path)
     if not path.exists():
         raise FileNotFoundError(f"数据库文件不存在: {path}")
-    size_before = path.stat().st_size
-    wal_path = Path(f"{path}-wal")
-    wal_before = wal_path.stat().st_size if wal_path.exists() else 0
 
-    conn = sqlite3.connect(str(path), isolation_level=None, timeout=30.0)
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("VACUUM")
-        conn.execute("ANALYZE")
-    finally:
-        conn.close()
+    with acquire_maintenance_lock(path, exclusive=True):
+        size_before = path.stat().st_size
+        wal_path = Path(f"{path}-wal")
+        wal_before = wal_path.stat().st_size if wal_path.exists() else 0
 
-    size_after = path.stat().st_size
-    wal_after = wal_path.stat().st_size if wal_path.exists() else 0
+        conn = sqlite3.connect(str(path), isolation_level=None, timeout=30.0)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("VACUUM")
+            conn.execute("ANALYZE")
+        finally:
+            conn.close()
+
+        size_after = path.stat().st_size
+        wal_after = wal_path.stat().st_size if wal_path.exists() else 0
     return {
         "db_path": str(path),
         "size_before_bytes": size_before + wal_before,
@@ -109,14 +249,15 @@ def prune_ephemeral_tables(
     *,
     keep_signal_days: int = 90,
     keep_intraday_days: int = 30,
+    keep_async_jobs_days: int = 30,
+    ops_db_path: Path | str | None = None,
     reference_date: str | None = None,
 ) -> dict[str, int]:
-    """Prune old rows from daily_signals and intraday_snapshots."""
-    from datetime import date, timedelta
-
+    """Prune old rows from daily_signals, intraday_snapshots, and optional ops.db async_jobs (30-day retention)."""
     ref_d = date.fromisoformat(str(reference_date)[:10]) if reference_date else today_cn()
     sig_cutoff = (ref_d - timedelta(days=max(1, int(keep_signal_days)))).isoformat()
     intra_cutoff = (ref_d - timedelta(days=max(1, int(keep_intraday_days)))).isoformat()
+    jobs_cutoff = (ref_d - timedelta(days=max(1, int(keep_async_jobs_days)))).isoformat()
 
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     try:
@@ -135,9 +276,37 @@ def prune_ephemeral_tables(
                     "DELETE FROM intraday_snapshots WHERE trade_date < ?", (intra_cutoff,)
                 )
                 del_intraday = int(cur.rowcount or 0)
-        return {
-            "deleted_daily_signals": del_signals,
-            "deleted_intraday_snapshots": del_intraday,
-        }
     finally:
         conn.close()
+
+    del_jobs = 0
+    if ops_db_path is not None and Path(ops_db_path).exists():
+        o_conn = sqlite3.connect(str(ops_db_path), timeout=15.0)
+        try:
+            o_tables = {
+                r[0]
+                for r in o_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "async_jobs" in o_tables:
+                with o_conn:
+                    cur = o_conn.execute(
+                        """
+                        DELETE FROM async_jobs
+                        WHERE status IN ('succeeded', 'failed', 'cancelled')
+                          AND COALESCE(finished_at, created_at) < ?
+                        """,
+                        (jobs_cutoff,),
+                    )
+                    del_jobs = int(cur.rowcount or 0)
+        finally:
+            o_conn.close()
+
+    result = {
+        "deleted_daily_signals": del_signals,
+        "deleted_intraday_snapshots": del_intraday,
+    }
+    if ops_db_path is not None:
+        result["deleted_async_jobs"] = del_jobs
+    return result

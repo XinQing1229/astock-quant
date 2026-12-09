@@ -24,6 +24,7 @@ from astock_quant.models import (
     ExperimentRecord,
     InstrumentMeta,
     IntradaySnapshot,
+    OrderConfirmationRecord,
     OrderSide,
     Position,
     SecurityStatusRecord,
@@ -50,7 +51,20 @@ LEDGER_BACKUP_TABLES: tuple[str, ...] = (
     "applied_corporate_actions",
     "stop_loss_cooldowns",
     "app_meta",
+    "config_releases",
+    "release_audit_log",
+    "config_drafts",
+    "order_confirmations",
 )
+
+
+def clear_verified_schema_cache(db_path: Path | str | None = None) -> None:
+    """Clear in-process schema verification cache (for maintenance restore or tests)."""
+    with _SCHEMA_CACHE_LOCK:
+        if db_path is None:
+            _VERIFIED_SCHEMAS.clear()
+        else:
+            _VERIFIED_SCHEMAS.pop(str(Path(db_path).resolve()), None)
 
 
 def _now_iso() -> str:
@@ -150,21 +164,25 @@ class QuantDB:
             conn.close()
 
     @contextmanager
-    def _conn(self) -> Iterator[sqlite3.Connection]:
+    def _read_conn(self) -> Iterator[sqlite3.Connection]:
+        """Read-only connection; reuses active self._tx_local.conn inside transaction() to guarantee read-your-own-writes."""
         active: sqlite3.Connection | None = getattr(self._tx_local, "conn", None)
         if active is not None:
             yield active
             return
 
-        conn = self._open_raw_connection(isolation_level="")
+        conn = self._open_raw_connection(isolation_level=None)
         try:
+            conn.execute("PRAGMA query_only=ON;")
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
         finally:
             conn.close()
+
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        """Legacy compatibility wrapper routed through BEGIN IMMEDIATE transaction() to prevent deferred write upgrades."""
+        with self.transaction() as conn:
+            yield conn
 
     def _init_schema(self) -> None:
         resolved = str(self.db_path.resolve())
@@ -187,7 +205,7 @@ class QuantDB:
                 _VERIFIED_SCHEMAS[resolved] = (int(st.st_dev), int(st.st_ino))
 
     def get_schema_version(self) -> int:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute("PRAGMA user_version").fetchone()
         return int(row[0]) if row else 0
 
@@ -210,7 +228,7 @@ class QuantDB:
     # ---------- Watchlist ----------
 
     def upsert_watchlist(self, item: WatchlistItem) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO watchlist (code, name, asset_type, limit_pct, use_market_regime, enabled, notes, benchmark_code, updated_at)
@@ -243,7 +261,7 @@ class QuantDB:
         if enabled_only:
             sql += " WHERE enabled = 1"
         sql += " ORDER BY code ASC"
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql).fetchall()
         return [
             WatchlistItem(
@@ -260,7 +278,7 @@ class QuantDB:
         ]
 
     def get_watchlist_item(self, code: str) -> WatchlistItem | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = conn.execute("SELECT * FROM watchlist WHERE code = ?", (code,)).fetchone()
         if not r:
             return None
@@ -313,7 +331,7 @@ class QuantDB:
         return len(rows)
 
     def remove_watchlist(self, code: str) -> bool:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             cur = conn.execute("DELETE FROM watchlist WHERE code = ?", (code,))
             return cur.rowcount > 0
 
@@ -394,7 +412,7 @@ class QuantDB:
             return self.upsert_bars(bars, source=source)
 
     def get_latest_bar_date(self, code: str) -> str | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT MAX(trade_date) AS max_dt FROM daily_bars WHERE code = ?",
                 (code,),
@@ -408,7 +426,7 @@ class QuantDB:
             return {}
         out: dict[str, str] = {}
         chunk_size = 400
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             for i in range(0, len(unique_codes), chunk_size):
                 chunk = unique_codes[i : i + chunk_size]
                 placeholders = ",".join("?" for _ in chunk)
@@ -423,7 +441,7 @@ class QuantDB:
 
     def get_bar_date_bounds(self, code: str) -> tuple[str | None, str | None, int]:
         """Return (earliest_trade_date, latest_trade_date, count) for a symbol."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT MIN(trade_date) AS min_dt, MAX(trade_date) AS max_dt, COUNT(*) AS cnt FROM daily_bars WHERE code = ?",
                 (code,),
@@ -434,14 +452,14 @@ class QuantDB:
 
     def get_bars_version(self) -> tuple[int, str]:
         """Return (row_count, max_trade_date) of daily_bars for backward-compatible callers."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(MAX(trade_date), '') AS max_dt FROM daily_bars"
             ).fetchone()
         return (int(row["cnt"]), str(row["max_dt"])) if row else (0, "")
 
     def list_bar_codes(self) -> list[str]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT code FROM daily_bars ORDER BY code ASC"
             ).fetchall()
@@ -462,7 +480,7 @@ class QuantDB:
             sql += " AND trade_date <= ?"
             params.append(end_date)
         sql += " ORDER BY trade_date ASC"
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             df = pd.read_sql_query(sql, conn, params=params)
         if not df.empty:
             df["is_suspended"] = df["is_suspended"].astype(bool)
@@ -491,7 +509,7 @@ class QuantDB:
             f"  SELECT {col_sql} FROM daily_bars WHERE code = ? ORDER BY trade_date DESC LIMIT ?"
             ") sub ORDER BY trade_date ASC"
         )
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             df = pd.read_sql_query(sql, conn, params=[code, n])
         if not df.empty and "is_suspended" in df.columns:
             df["is_suspended"] = df["is_suspended"].astype(bool)
@@ -558,7 +576,7 @@ class QuantDB:
 
         frames: list[pd.DataFrame] = []
         chunk_size = 400
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             for i in range(0, len(unique_codes), chunk_size):
                 chunk = unique_codes[i : i + chunk_size]
                 placeholders = ",".join("?" for _ in chunk)
@@ -602,7 +620,7 @@ class QuantDB:
         cutoff_date: str | None = None
         probe_window = n + 30
 
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             cal_rows = conn.execute(
                 "SELECT trade_date FROM trading_calendar WHERE is_open = 1 AND trade_date <= ? ORDER BY trade_date DESC LIMIT ?",
                 (today_cn_str(), probe_window),
@@ -629,7 +647,7 @@ class QuantDB:
         if short_codes:
             need_full: list[str] = []
             chunk_size = 400
-            with self._conn() as conn:
+            with self._read_conn() as conn:
                 for i in range(0, len(short_codes), chunk_size):
                     chunk = short_codes[i : i + chunk_size]
                     placeholders = ",".join("?" for _ in chunk)
@@ -654,7 +672,7 @@ class QuantDB:
                 return {}
             out: dict[str, float] = {}
             chunk_size = 400
-            with self._conn() as conn:
+            with self._read_conn() as conn:
                 for i in range(0, len(unique_codes), chunk_size):
                     chunk = unique_codes[i : i + chunk_size]
                     placeholders = ",".join("?" for _ in chunk)
@@ -684,7 +702,7 @@ class QuantDB:
                 GROUP BY code
             ) latest ON d.code = latest.code AND d.trade_date = latest.max_dt
         """
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql).fetchall()
         return {str(r["code"]): float(r["raw_close"]) for r in rows if float(r["raw_close"]) > 0}
 
@@ -698,7 +716,7 @@ class QuantDB:
         fees: FeeConfig,
     ) -> None:
         now = _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO accounts (account, label, initial_capital, cash, total_shares, fees_json, created_at, updated_at)
@@ -717,7 +735,7 @@ class QuantDB:
             )
 
     def get_account(self, account: str) -> dict | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = conn.execute("SELECT * FROM accounts WHERE account = ?", (account,)).fetchone()
         if not r:
             return None
@@ -733,7 +751,7 @@ class QuantDB:
         }
 
     def list_accounts(self) -> list[dict]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute("SELECT * FROM accounts ORDER BY account ASC").fetchall()
         return [
             {
@@ -756,7 +774,7 @@ class QuantDB:
         total_shares: float,
         initial_capital: float | None = None,
     ) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             if initial_capital is not None:
                 conn.execute(
                     "UPDATE accounts SET cash = ?, total_shares = ?, initial_capital = ?, updated_at = ? WHERE account = ?",
@@ -769,7 +787,7 @@ class QuantDB:
                 )
 
     def update_account_cash(self, account: str, cash: float, initial_capital: float | None = None) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             if initial_capital is not None:
                 has_flows = conn.execute(
                     "SELECT 1 FROM cash_flows WHERE account = ? LIMIT 1",
@@ -792,7 +810,7 @@ class QuantDB:
                 )
 
     def update_account_fees(self, account: str, fees: FeeConfig) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 "UPDATE accounts SET fees_json = ?, updated_at = ? WHERE account = ?",
                 (fees.model_dump_json(), _now_iso(), account),
@@ -832,7 +850,7 @@ class QuantDB:
     # ---------- Positions ----------
 
     def list_positions(self, account: str) -> list[Position]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM positions WHERE account = ? AND total_shares > 0 ORDER BY code ASC",
                 (account,),
@@ -857,14 +875,14 @@ class QuantDB:
 
     def list_all_held_codes(self) -> set[str]:
         """Return distinct symbol codes currently held across all accounts."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT code FROM positions WHERE total_shares > 0"
             ).fetchall()
         return {str(r["code"]) for r in rows if r["code"]}
 
     def get_position(self, account: str, code: str) -> Position | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = conn.execute(
                 "SELECT * FROM positions WHERE account = ? AND code = ?",
                 (account, code),
@@ -890,7 +908,7 @@ class QuantDB:
         if pos.total_shares <= 0:
             self.delete_position(pos.account, pos.code)
             return
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO positions (
@@ -927,7 +945,7 @@ class QuantDB:
             )
 
     def delete_position(self, account: str, code: str) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 "DELETE FROM positions WHERE account = ? AND code = ?",
                 (account, code),
@@ -935,17 +953,42 @@ class QuantDB:
 
     # ---------- Trades ----------
 
+    @staticmethod
+    def _row_to_trade(r: sqlite3.Row) -> TradeRecord:
+        keys = r.keys()
+        return TradeRecord(
+            id=int(r["id"]),
+            account=r["account"],
+            trade_date=r["trade_date"],
+            code=r["code"],
+            name=r["name"],
+            asset_type=AssetType(r["asset_type"]),
+            side=OrderSide(r["side"]),
+            shares=int(r["shares"]),
+            price=float(r["price"]),
+            gross_amount=float(r["gross_amount"]),
+            commission=float(r["commission"]),
+            stamp_duty=float(r["stamp_duty"]),
+            transfer_fee=float(r["transfer_fee"]),
+            total_fee=float(r["total_fee"]),
+            net_cash_flow=float(r["net_cash_flow"]),
+            note=r["note"],
+            created_at=r["created_at"],
+            idempotency_key=(str(r["idempotency_key"]) if "idempotency_key" in keys and r["idempotency_key"] is not None else None),
+            release_id=(int(r["release_id"]) if "release_id" in keys and r["release_id"] is not None else None),
+        )
+
     def insert_trade(self, trade: TradeRecord) -> int:
         created_at = trade.created_at or _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO trades (
                     account, trade_date, code, name, asset_type, side, shares, price,
                     gross_amount, commission, stamp_duty, transfer_fee, total_fee,
-                    net_cash_flow, note, created_at
+                    net_cash_flow, note, created_at, idempotency_key, release_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     trade.account,
@@ -964,68 +1007,36 @@ class QuantDB:
                     float(trade.net_cash_flow),
                     trade.note,
                     created_at,
+                    trade.idempotency_key,
+                    int(trade.release_id) if trade.release_id is not None else None,
                 ),
             )
             return int(cur.lastrowid)
 
+    def get_trade_by_idempotency_key(self, account: str, idempotency_key: str) -> TradeRecord | None:
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM trades WHERE account = ? AND idempotency_key = ? LIMIT 1",
+                (account, idempotency_key),
+            ).fetchone()
+        return self._row_to_trade(row) if row else None
+
     def list_trades(self, account: str, limit: int = 200) -> list[TradeRecord]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM trades WHERE account = ? ORDER BY trade_date DESC, id DESC LIMIT ?",
                 (account, limit),
             ).fetchall()
-        return [
-            TradeRecord(
-                id=int(r["id"]),
-                account=r["account"],
-                trade_date=r["trade_date"],
-                code=r["code"],
-                name=r["name"],
-                asset_type=AssetType(r["asset_type"]),
-                side=OrderSide(r["side"]),
-                shares=int(r["shares"]),
-                price=float(r["price"]),
-                gross_amount=float(r["gross_amount"]),
-                commission=float(r["commission"]),
-                stamp_duty=float(r["stamp_duty"]),
-                transfer_fee=float(r["transfer_fee"]),
-                total_fee=float(r["total_fee"]),
-                net_cash_flow=float(r["net_cash_flow"]),
-                note=r["note"],
-                created_at=r["created_at"],
-            )
-            for r in rows
-        ]
+        return [self._row_to_trade(r) for r in rows]
 
     def list_trades_on_date(self, account: str, trade_date: str) -> list[TradeRecord]:
         """Return all trades for an account on a specific trade_date in insertion order."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM trades WHERE account = ? AND trade_date = ? ORDER BY id ASC",
                 (account, trade_date),
             ).fetchall()
-        return [
-            TradeRecord(
-                id=int(r["id"]),
-                account=r["account"],
-                trade_date=r["trade_date"],
-                code=r["code"],
-                name=r["name"],
-                asset_type=AssetType(r["asset_type"]),
-                side=OrderSide(r["side"]),
-                shares=int(r["shares"]),
-                price=float(r["price"]),
-                gross_amount=float(r["gross_amount"]),
-                commission=float(r["commission"]),
-                stamp_duty=float(r["stamp_duty"]),
-                transfer_fee=float(r["transfer_fee"]),
-                total_fee=float(r["total_fee"]),
-                net_cash_flow=float(r["net_cash_flow"]),
-                note=r["note"],
-                created_at=r["created_at"],
-            )
-            for r in rows
-        ]
+        return [self._row_to_trade(r) for r in rows]
 
     # ---------- NAV & Daily Signals ----------
 
@@ -1040,7 +1051,7 @@ class QuantDB:
         shares: float | None = None,
         unit_nav: float | None = None,
     ) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             resolved_shares = shares
             if resolved_shares is None:
                 acct_row = conn.execute(
@@ -1087,7 +1098,7 @@ class QuantDB:
             )
 
     def list_nav(self, account: str) -> pd.DataFrame:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             return pd.read_sql_query(
                 "SELECT * FROM nav_history WHERE account = ? ORDER BY trade_date ASC",
                 conn,
@@ -1101,19 +1112,22 @@ class QuantDB:
         mode: str,
         payload: dict,
         profile_name: str | None = None,
+        release_id: int | None = None,
     ) -> None:
         prof = profile_name if profile_name is not None else str(payload.get("profile_name", ""))
+        raw_rid = release_id if release_id is not None else payload.get("release_id")
+        rid = int(raw_rid) if raw_rid is not None else 0
         encoded = _encode_signal_payload(payload)
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO daily_signals (account, trade_date, mode, profile_name, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(account, trade_date, mode, profile_name) DO UPDATE SET
+                INSERT INTO daily_signals (account, trade_date, mode, profile_name, release_id, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account, trade_date, mode, profile_name, release_id) DO UPDATE SET
                     payload_json = excluded.payload_json,
                     created_at = excluded.created_at
                 """,
-                (account, trade_date, mode, prof, encoded, _now_iso()),
+                (account, trade_date, mode, prof, rid, encoded, _now_iso()),
             )
 
     def get_latest_signal_report(
@@ -1121,6 +1135,7 @@ class QuantDB:
         account: str,
         mode: str | None = None,
         profile_name: str | None = None,
+        release_id: int | None = None,
     ) -> dict | None:
         sql = "SELECT payload_json FROM daily_signals WHERE account = ?"
         params: list[object] = [account]
@@ -1130,9 +1145,12 @@ class QuantDB:
         if profile_name is not None:
             sql += " AND profile_name = ?"
             params.append(profile_name)
+        if release_id is not None:
+            sql += " AND release_id = ?"
+            params.append(int(release_id))
         sql += " ORDER BY trade_date DESC, created_at DESC LIMIT 1"
 
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = conn.execute(sql, params).fetchone()
         return _decode_signal_payload(str(r["payload_json"])) if r else None
 
@@ -1142,16 +1160,20 @@ class QuantDB:
         trade_date: str,
         mode: str,
         profile_name: str | None = None,
+        release_id: int | None = None,
     ) -> dict | None:
-        """Fetch saved signal report for a specific account, trade_date, and mode."""
+        """Fetch saved signal report for a specific account, trade_date, mode, and optional release_id."""
         sql = "SELECT payload_json FROM daily_signals WHERE account = ? AND trade_date = ? AND mode = ?"
         params: list[object] = [account, trade_date, mode]
         if profile_name is not None:
             sql += " AND profile_name = ?"
             params.append(profile_name)
+        if release_id is not None:
+            sql += " AND release_id = ?"
+            params.append(int(release_id))
         sql += " ORDER BY created_at DESC LIMIT 1"
 
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = conn.execute(sql, params).fetchone()
         return _decode_signal_payload(str(r["payload_json"])) if r else None
 
@@ -1161,11 +1183,17 @@ class QuantDB:
         before_date: str,
         mode: str = "review",
         profile_name: str | None = None,
+        release_id: int | None = None,
     ) -> dict | None:
         """Fetch the latest saved signal report strictly before `before_date`."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = None
-            if profile_name is not None:
+            if profile_name is not None and release_id is not None:
+                r = conn.execute(
+                    "SELECT payload_json FROM daily_signals WHERE account = ? AND mode = ? AND trade_date < ? AND profile_name = ? AND release_id = ? ORDER BY trade_date DESC, created_at DESC LIMIT 1",
+                    (account, mode, before_date, profile_name, int(release_id)),
+                ).fetchone()
+            if r is None and profile_name is not None:
                 r = conn.execute(
                     "SELECT payload_json FROM daily_signals WHERE account = ? AND mode = ? AND trade_date < ? AND profile_name = ? ORDER BY trade_date DESC, created_at DESC LIMIT 1",
                     (account, mode, before_date, profile_name),
@@ -1176,6 +1204,115 @@ class QuantDB:
                     (account, mode, before_date),
                 ).fetchone()
         return _decode_signal_payload(str(r["payload_json"])) if r else None
+
+    # ---------- Order Confirmations (P0 Partial Fill & Cross-Release Tracking) ----------
+
+    @staticmethod
+    def _row_to_order_confirmation(r: sqlite3.Row) -> OrderConfirmationRecord:
+        return OrderConfirmationRecord(
+            account=str(r["account"]),
+            trade_date=str(r["trade_date"]),
+            release_id=int(r["release_id"]),
+            code=str(r["code"]),
+            side=OrderSide(str(r["side"])),
+            suggested_shares=int(r["suggested_shares"]),
+            confirmed_shares=int(r["confirmed_shares"]),
+            remaining_shares=int(r["remaining_shares"]),
+            status=str(r["status"]),
+            trade_ids=[int(x) for x in json.loads(r["trade_ids_json"] or "[]")],
+            updated_at=str(r["updated_at"]),
+        )
+
+    def upsert_order_confirmation(self, rec: OrderConfirmationRecord) -> None:
+        now = rec.updated_at or _now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO order_confirmations (
+                    account, trade_date, release_id, code, side,
+                    suggested_shares, confirmed_shares, remaining_shares,
+                    status, trade_ids_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account, trade_date, release_id, code, side) DO UPDATE SET
+                    suggested_shares = excluded.suggested_shares,
+                    confirmed_shares = excluded.confirmed_shares,
+                    remaining_shares = excluded.remaining_shares,
+                    status = excluded.status,
+                    trade_ids_json = excluded.trade_ids_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    rec.account,
+                    rec.trade_date,
+                    int(rec.release_id),
+                    rec.code,
+                    rec.side.value,
+                    int(rec.suggested_shares),
+                    int(rec.confirmed_shares),
+                    int(rec.remaining_shares),
+                    rec.status,
+                    json.dumps([int(x) for x in rec.trade_ids]),
+                    now,
+                ),
+            )
+
+    def get_order_confirmation(
+        self,
+        account: str,
+        trade_date: str,
+        release_id: int,
+        code: str,
+        side: OrderSide | str,
+    ) -> OrderConfirmationRecord | None:
+        side_val = side.value if isinstance(side, OrderSide) else str(side).upper()
+        with self._read_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM order_confirmations
+                WHERE account = ? AND trade_date = ? AND release_id = ? AND code = ? AND side = ?
+                """,
+                (account, trade_date, int(release_id), code, side_val),
+            ).fetchone()
+        return self._row_to_order_confirmation(row) if row else None
+
+    def list_order_confirmations(
+        self,
+        account: str,
+        trade_date: str,
+        release_id: int | None = None,
+    ) -> list[OrderConfirmationRecord]:
+        sql = "SELECT * FROM order_confirmations WHERE account = ? AND trade_date = ?"
+        params: list[object] = [account, trade_date]
+        if release_id is not None:
+            sql += " AND release_id = ?"
+            params.append(int(release_id))
+        sql += " ORDER BY release_id DESC, code ASC, side ASC"
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_order_confirmation(r) for r in rows]
+
+    def mark_order_confirmations_superseded(
+        self,
+        account: str,
+        trade_date: str,
+        active_release_id: int,
+    ) -> int:
+        """Mark unfinalized order_confirmations from other releases on the same trade_date as superseded."""
+        now = _now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE order_confirmations
+                SET status = 'superseded', updated_at = ?
+                WHERE account = ?
+                  AND trade_date = ?
+                  AND release_id != ?
+                  AND status IN ('pending', 'partial')
+                """,
+                (now, account, trade_date, int(active_release_id)),
+            )
+            return int(cur.rowcount or 0)
 
     def prune_old_signal_reports(
         self,
@@ -1264,7 +1401,7 @@ class QuantDB:
             sql += " AND ex_date <= ?"
             params.append(end_date)
         sql += " ORDER BY code ASC, ex_date ASC"
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [
             CorporateAction(
@@ -1288,7 +1425,7 @@ class QuantDB:
             return {}
         out: dict[str, list[CorporateAction]] = {c: [] for c in unique_codes}
         chunk_size = 400
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             for i in range(0, len(unique_codes), chunk_size):
                 chunk = unique_codes[i : i + chunk_size]
                 placeholders = ",".join("?" for _ in chunk)
@@ -1310,7 +1447,7 @@ class QuantDB:
         return out
 
     def count_corporate_actions(self, code: str | None = None) -> int:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             if code:
                 row = conn.execute(
                     "SELECT COUNT(*) AS cnt FROM corporate_actions WHERE code = ?",
@@ -1322,7 +1459,7 @@ class QuantDB:
 
     def get_corporate_actions_version(self) -> tuple[int, str]:
         """Return (row_count, max_updated_at) of corporate_actions for cache fingerprinting."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_upd FROM corporate_actions"
             ).fetchone()
@@ -1332,7 +1469,7 @@ class QuantDB:
         return self.count_corporate_actions(code=code) > 0
 
     def mark_corporate_action_applied(self, account: str, code: str, ex_date: str) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO applied_corporate_actions (account, code, ex_date, applied_at)
@@ -1343,7 +1480,7 @@ class QuantDB:
             )
 
     def list_applied_corporate_actions(self, account: str) -> set[tuple[str, str]]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT code, ex_date FROM applied_corporate_actions WHERE account = ?",
                 (account,),
@@ -1351,12 +1488,12 @@ class QuantDB:
         return {(str(r["code"]), str(r["ex_date"])) for r in rows}
 
     def get_meta(self, key: str, default: str | None = None) -> str | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
         return str(row["value"]) if row else default
 
     def set_meta(self, key: str, value: str) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO app_meta (key, value) VALUES (?, ?)
@@ -1366,7 +1503,7 @@ class QuantDB:
             )
 
     def get_nav_peak_equity(self, account: str) -> float:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             acct_row = conn.execute(
                 "SELECT initial_capital FROM accounts WHERE account = ?",
                 (account,),
@@ -1380,7 +1517,7 @@ class QuantDB:
         return max(init_cap, nav_peak)
 
     def get_nav_peak_unit_nav(self, account: str) -> float:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             nav_row = conn.execute(
                 "SELECT MAX(unit_nav) AS max_nav FROM nav_history WHERE account = ?",
                 (account,),
@@ -1392,7 +1529,7 @@ class QuantDB:
 
     def insert_cash_flow(self, flow: CashFlowRecord) -> int:
         created_at = flow.created_at or _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO cash_flows (account, flow_date, amount, shares_delta, unit_nav, note, created_at)
@@ -1411,7 +1548,7 @@ class QuantDB:
             return int(cur.lastrowid)
 
     def list_cash_flows(self, account: str, limit: int = 200) -> list[CashFlowRecord]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM cash_flows WHERE account = ? ORDER BY flow_date DESC, id DESC LIMIT ?",
                 (account, max(1, int(limit))),
@@ -1431,7 +1568,7 @@ class QuantDB:
         ]
 
     def sum_cash_flows(self, account: str) -> float:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT COALESCE(SUM(amount), 0.0) AS total_amt FROM cash_flows WHERE account = ?",
                 (account,),
@@ -1439,7 +1576,7 @@ class QuantDB:
         return float(row["total_amt"]) if row and row["total_amt"] is not None else 0.0
 
     def list_cash_flows_on_date(self, account: str, flow_date: str) -> list[CashFlowRecord]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM cash_flows WHERE account = ? AND flow_date = ? ORDER BY id ASC",
                 (account, flow_date),
@@ -1460,7 +1597,7 @@ class QuantDB:
 
     def upsert_stop_loss_cooldown(self, cooldown: StopLossCooldown) -> None:
         created_at = cooldown.created_at or _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO stop_loss_cooldowns (account, code, trigger_date, cooldown_until, reason, created_at)
@@ -1492,7 +1629,7 @@ class QuantDB:
             sql += " AND cooldown_until >= ?"
             params.append(active_on)
         sql += " ORDER BY cooldown_until ASC, code ASC"
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [
             StopLossCooldown(
@@ -1507,7 +1644,7 @@ class QuantDB:
         ]
 
     def delete_stop_loss_cooldown(self, account: str, code: str) -> None:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 "DELETE FROM stop_loss_cooldowns WHERE account = ? AND code = ?",
                 (account, code),
@@ -1547,12 +1684,12 @@ class QuantDB:
             sql += " AND trade_date <= ?"
             params.append(end_date)
         sql += " ORDER BY trade_date ASC"
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [str(r["trade_date"]) for r in rows]
 
     def is_trading_day(self, trade_date: str) -> bool | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM trading_calendar").fetchone()
             if not cnt_row or int(cnt_row["cnt"]) == 0:
                 return None
@@ -1568,13 +1705,13 @@ class QuantDB:
         if on_or_before:
             sql += " AND trade_date <= ?"
             params.append(on_or_before)
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(sql, params).fetchone()
         return str(row["max_dt"]) if row and row["max_dt"] else None
 
     def get_prev_trading_date(self, before_date: str) -> str | None:
         """Return the latest open trading date strictly before `before_date`."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT MAX(trade_date) AS prev_dt FROM trading_calendar WHERE is_open = 1 AND trade_date < ?",
                 (before_date,),
@@ -1583,7 +1720,7 @@ class QuantDB:
 
     def get_next_trading_date(self, after_date: str) -> str | None:
         """Return the earliest open trading date strictly after `after_date`."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT MIN(trade_date) AS next_dt FROM trading_calendar WHERE is_open = 1 AND trade_date > ?",
                 (after_date,),
@@ -1620,7 +1757,7 @@ class QuantDB:
         overwrite_manual_fields: bool = False,
     ) -> None:
         now = _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             if overwrite_manual_fields:
                 conn.execute(
                     """
@@ -1803,7 +1940,7 @@ class QuantDB:
             return {}
         out: dict[str, InstrumentMeta] = {}
         chunk_size = 400
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             for i in range(0, len(unique_codes), chunk_size):
                 chunk = unique_codes[i : i + chunk_size]
                 placeholders = ",".join("?" for _ in chunk)
@@ -1817,14 +1954,14 @@ class QuantDB:
         return out
 
     def get_instrument(self, code: str) -> InstrumentMeta | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = conn.execute("SELECT * FROM instruments WHERE code = ?", (code,)).fetchone()
         if not r:
             return None
         return self._row_to_instrument(r)
 
     def list_instruments(self) -> list[InstrumentMeta]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute("SELECT * FROM instruments ORDER BY code ASC").fetchall()
         return [self._row_to_instrument(r) for r in rows]
 
@@ -1873,7 +2010,7 @@ class QuantDB:
         return len(payload)
 
     def list_universe_snapshot_dates(self, universe_name: str | None = None) -> list[str]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             if universe_name:
                 rows = conn.execute(
                     "SELECT DISTINCT as_of_date FROM universe_snapshots WHERE universe_name = ? ORDER BY as_of_date ASC",
@@ -1912,7 +2049,7 @@ class QuantDB:
         as_of_date: str | None = None,
     ) -> list[UniverseSnapshotRow]:
         """Return latest snapshot on or before `as_of_date` for `universe_name`."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             if as_of_date:
                 dt_row = conn.execute(
                     "SELECT MAX(as_of_date) AS dt FROM universe_snapshots WHERE universe_name = ? AND as_of_date <= ?",
@@ -1947,7 +2084,7 @@ class QuantDB:
             sql += " AND as_of_date <= ?"
             params.append(end_date)
         sql += " ORDER BY as_of_date ASC, code ASC"
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
         out: dict[str, dict[str, UniverseSnapshotRow]] = {}
         for r in rows:
@@ -2005,7 +2142,7 @@ class QuantDB:
             sql += " AND effective_from <= ? AND effective_to >= ?"
             params.extend([as_of_date, as_of_date])
         sql += " ORDER BY code ASC, effective_from ASC"
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [
             SecurityStatusRecord(
@@ -2022,7 +2159,7 @@ class QuantDB:
 
     def get_security_status_as_of(self, code: str, as_of_date: str) -> SecurityStatusRecord | None:
         """Return latest active SecurityStatusRecord for `code` on `as_of_date`, or None."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 """
                 SELECT * FROM security_status_history
@@ -2064,7 +2201,7 @@ class QuantDB:
 
     def upsert_sync_state(self, state: SyncState) -> None:
         synced_at = state.last_synced_at or _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO sync_state (
@@ -2114,7 +2251,7 @@ class QuantDB:
 
     def get_ca_checked_date(self, code: str) -> str | None:
         """Read per-symbol corporate-action check date from sync_state (fallback to legacy app_meta)."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT ca_checked_date FROM sync_state WHERE code = ?",
                 (code,),
@@ -2130,7 +2267,7 @@ class QuantDB:
     def set_ca_checked_date(self, code: str, checked_date: str) -> None:
         """Persist per-symbol corporate-action check date into sync_state (R1-5)."""
         now = _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             cur = conn.execute(
                 "UPDATE sync_state SET ca_checked_date = ? WHERE code = ?",
                 (str(checked_date), code),
@@ -2155,7 +2292,7 @@ class QuantDB:
             return {}
         out: dict[str, SyncState] = {}
         chunk_size = 400
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             for i in range(0, len(unique_codes), chunk_size):
                 chunk = unique_codes[i : i + chunk_size]
                 placeholders = ",".join("?" for _ in chunk)
@@ -2169,14 +2306,14 @@ class QuantDB:
         return out
 
     def get_sync_state(self, code: str) -> SyncState | None:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             r = conn.execute("SELECT * FROM sync_state WHERE code = ?", (code,)).fetchone()
         if not r:
             return None
         return self._row_to_sync_state(r)
 
     def list_sync_states(self) -> list[SyncState]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute("SELECT * FROM sync_state ORDER BY code ASC").fetchall()
         return [self._row_to_sync_state(r) for r in rows]
 
@@ -2251,7 +2388,7 @@ class QuantDB:
             params.append(end_date)
         sql += " ORDER BY trade_date DESC, quote_time DESC LIMIT ?"
         params.append(max(1, int(limit)))
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [
             IntradaySnapshot(
@@ -2278,7 +2415,7 @@ class QuantDB:
 
     def save_experiment(self, exp: ExperimentRecord) -> ExperimentRecord:
         run_at = exp.run_at or _now_iso()
-        with self._conn() as conn:
+        with self.transaction() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO research_experiments (
@@ -2322,7 +2459,7 @@ class QuantDB:
             params.append(str(dataset_hash))
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(max(1, int(limit)))
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
         out: list[ExperimentRecord] = []
         for r in rows:
@@ -2360,12 +2497,12 @@ class QuantDB:
         if dataset_hash:
             sql += " AND json_extract(params_json, '$.data_version.dataset_hash') = ?"
             params.append(str(dataset_hash))
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute(sql, params).fetchone()
         return int(row["cnt"]) if row else 0
 
     def delete_experiment(self, exp_id: int) -> bool:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             cur = conn.execute("DELETE FROM research_experiments WHERE id = ?", (int(exp_id),))
             return cur.rowcount > 0
 
@@ -2374,7 +2511,7 @@ class QuantDB:
     # ---------- D1-2 / D1-3 / D1-4: Limit Rules, Quarantine & Data Versions ----------
 
     def list_limit_rules(self) -> list[dict[str, object]]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT board, effective_from, effective_to, is_st, limit_pct, note FROM limit_rules ORDER BY board ASC, effective_from ASC, is_st ASC"
             ).fetchall()
@@ -2418,7 +2555,7 @@ class QuantDB:
         return len(payload)
 
     def list_quarantine_rows(self, limit: int = 100) -> list[dict[str, object]]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM data_quarantine ORDER BY id DESC LIMIT ?",
                 (max(1, int(limit)),),
@@ -2438,13 +2575,13 @@ class QuantDB:
         ]
 
     def count_quarantine_rows(self) -> int:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM data_quarantine").fetchone()
         return int(row["cnt"]) if row else 0
 
     def compute_current_data_version(self) -> dict[str, object]:
         """Compute deterministic dataset_hash and lineage metadata over bars, CA, calendar, and snapshots (D1-4)."""
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             bars_row = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(MAX(trade_date), '') AS max_dt FROM daily_bars"
             ).fetchone()
@@ -2482,7 +2619,7 @@ class QuantDB:
         ver = self.compute_current_data_version()
         now = _now_iso()
         manifest = {**ver, **(extra_manifest or {})}
-        with self._conn() as conn:
+        with self.transaction() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO data_versions (
@@ -2508,7 +2645,7 @@ class QuantDB:
         return {**ver, "version_id": ver_id, "created_at": now}
 
     def list_data_versions(self, limit: int = 20) -> list[dict[str, object]]:
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM data_versions ORDER BY version_id DESC LIMIT ?",
                 (max(1, int(limit)),),
@@ -2582,7 +2719,7 @@ class QuantDB:
             written[key] = str(target)
 
         try:
-            with self._conn() as conn:
+            with self._read_conn() as conn:
                 for chunk in pd.read_sql_query(sql, conn, params=params, chunksize=csize):
                     if chunk.empty:
                         continue
@@ -2691,9 +2828,13 @@ class QuantDB:
             "limit_rules",
             "data_quarantine",
             "data_versions",
+            "config_releases",
+            "release_audit_log",
+            "config_drafts",
+            "order_confirmations",
         )
         stats: dict[str, int] = {}
-        with self._conn() as conn:
+        with self._read_conn() as conn:
             for tbl in tables:
                 row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}").fetchone()
                 stats[tbl] = int(row["cnt"]) if row else 0

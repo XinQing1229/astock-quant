@@ -14,7 +14,7 @@ from astock_quant.models import (
     RiskEvaluation,
     WatchlistItem,
 )
-from astock_quant.strategy.execution import (
+from astock_quant.limit_price import (
     _parse_quote_seconds,
     compute_suggested_limit_price,
     is_closing_call_auction_window,
