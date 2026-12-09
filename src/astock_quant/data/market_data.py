@@ -233,7 +233,17 @@ class MarketDataService:
         self.last_calendar_sync_source: str = ""
         self.last_calendar_warning: str = ""
         self.last_provider_ca_synced: list[str] = []
+        self._source_failure_counts: dict[str, int] = {}
+        self._source_health_lock = threading.Lock()
         self._ca_lock = threading.Lock()
+
+    def reload_config(self, config: AppConfig) -> None:
+        """Refresh config and rebuild default CompositeMarketProvider so network/source settings take effect."""
+        self.config = config
+        if isinstance(self.provider, CompositeMarketProvider):
+            self.provider = CompositeMarketProvider(config.market)
+        elif hasattr(self.provider, "config"):
+            self.provider.config = config.market
 
     def _is_multiplicative_mode(self) -> bool:
         return (self.db.get_meta("adj_method", "") or "").strip().lower() == "multiplicative_ca"
@@ -249,6 +259,42 @@ class MarketDataService:
         cached_df = self.db.get_bars_df(norm_code)
         actions = infer_corporate_actions_from_bars(norm_code, cached_df)
         return self.db.upsert_corporate_actions(actions, overwrite_manual=False)
+
+    def _record_source_success(self, source: str) -> None:
+        if not source:
+            return
+        with self._source_health_lock:
+            self._source_failure_counts[source] = 0
+
+    def _record_source_failure(self, source: str) -> None:
+        if not source:
+            return
+        with self._source_health_lock:
+            self._source_failure_counts[source] = self._source_failure_counts.get(source, 0) + 1
+
+    def _fetch_and_track_source(
+        self,
+        *,
+        code: str,
+        asset_type: AssetType,
+        start_date: str,
+        end_date: str,
+        preferred_source: str | None = None,
+        raw_only: bool = False,
+    ) -> list[DailyBar]:
+        bars = self._fetch_history_compat(
+            code=code,
+            asset_type=asset_type,
+            start_date=start_date,
+            end_date=end_date,
+            preferred_source=preferred_source,
+            raw_only=raw_only,
+        )
+        if preferred_source:
+            actual_src = next((b.source for b in bars if b.source), "")
+            if not bars or (actual_src and actual_src != preferred_source):
+                self._record_source_failure(preferred_source)
+        return bars
 
     def _fetch_history_compat(
         self,
@@ -405,6 +451,86 @@ class MarketDataService:
             "discrepancies": discrepancies,
         }
 
+    def reconcile_batch(
+        self,
+        codes: list[str],
+        *,
+        held_codes: set[str] | None = None,
+        held_lookback_days: int = 20,
+        pool_lookback_days: int = 5,
+        secondary_source: str = "baostock",
+        price_tol: float = 0.005,
+        vol_tol: float = 0.05,
+        max_pool_sample: int | None = None,
+        persist_quarantine: bool = True,
+    ) -> dict[str, object]:
+        """Run daily secondary-source reconciliation across held (100%, 20d) and pool (5d) symbols (R0-2)."""
+        held_set = {normalize_code(c) for c in (held_codes or set()) if c}
+        unique_codes = list(dict.fromkeys(c for c in codes if c))
+        non_held = [c for c in unique_codes if c not in held_set]
+        if max_pool_sample is not None and max_pool_sample >= 0:
+            non_held = non_held[: int(max_pool_sample)]
+
+        plan: list[tuple[str, int]] = [(c, held_lookback_days) for c in sorted(held_set)] + [
+            (c, pool_lookback_days) for c in non_held
+        ]
+        checked = 0
+        mismatched_symbols: list[str] = []
+        mismatched_rows = 0
+        errors: dict[str, str] = {}
+        discrepancies_by_code: dict[str, list[dict[str, object]]] = {}
+        quarantine_batch: list[dict[str, object]] = []
+
+        for sym, lb in plan:
+            try:
+                res = self.reconcile_with_secondary_source(
+                    sym,
+                    lookback_days=lb,
+                    secondary_source=secondary_source,
+                    price_tol=price_tol,
+                    vol_tol=vol_tol,
+                )
+            except Exception as exc:
+                errors[sym] = str(exc)
+                continue
+            checked += 1
+            discs = list(res.get("discrepancies") or [])
+            if discs:
+                mismatched_symbols.append(sym)
+                mismatched_rows += len(discs)
+                discrepancies_by_code[sym] = discs
+                for d in discs:
+                    quarantine_batch.append(
+                        {
+                            "code": sym,
+                            "trade_date": str(d.get("trade_date") or ""),
+                            "category": "secondary_source_mismatch",
+                            "reason": (
+                                f"close_diff={float(d.get('close_diff_pct', 0.0)):.2%}, "
+                                f"vol_diff={float(d.get('volume_diff_pct', 0.0)):.2%}"
+                            ),
+                            "source": secondary_source,
+                            "payload": d,
+                        }
+                    )
+
+        if persist_quarantine and quarantine_batch:
+            try:
+                self.db.insert_quarantine_rows(quarantine_batch)
+            except Exception as exc:
+                logger.warning("Failed to persist reconciliation quarantine rows: %s", exc)
+
+        self.last_sync_summary["reconcile_checked"] = checked
+        self.last_sync_summary["reconcile_mismatched"] = len(mismatched_symbols)
+        self.last_sync_summary["reconcile_mismatched_rows"] = mismatched_rows
+        return {
+            "checked": checked,
+            "mismatched_symbols": mismatched_symbols,
+            "mismatched_rows": mismatched_rows,
+            "errors": errors,
+            "discrepancies_by_code": discrepancies_by_code,
+        }
+
     def _ensure_instrument_recorded(self, norm_code: str, asset_type: AssetType) -> None:
         if self.db.get_instrument(norm_code) is not None:
             return
@@ -419,6 +545,8 @@ class MarketDataService:
         self.db.upsert_instrument(meta, overwrite_manual_fields=False)
 
     def _record_sync_success(self, norm_code: str, asset_type: AssetType, source: str) -> None:
+        if source:
+            self._record_source_success(source)
         min_dt, max_dt, cnt = self.db.get_bar_date_bounds(norm_code)
         self.db.upsert_sync_state(
             SyncState(
@@ -513,7 +641,7 @@ class MarketDataService:
             return True
         held = is_held if is_held is not None else (norm_code in self.db.list_all_held_codes())
         if held:
-            last_checked = self.db.get_meta(f"ca_checked:{norm_code}", "") or ""
+            last_checked = self.db.get_ca_checked_date(norm_code) or ""
             if last_checked < as_of_date:
                 return True
         return False
@@ -552,7 +680,7 @@ class MarketDataService:
             )
             if provider_ca:
                 self.db.upsert_corporate_actions(provider_ca, overwrite_manual=False)
-            self.db.set_meta(f"ca_checked:{norm_code}", end_date)
+            self.db.set_ca_checked_date(norm_code, end_date)
             with self._ca_lock:
                 if norm_code not in self.last_provider_ca_synced:
                     self.last_provider_ca_synced.append(norm_code)
@@ -593,11 +721,14 @@ class MarketDataService:
         ):
             st = self.db.get_sync_state(norm_code)
             if st and st.last_source:
-                eff_preferred = st.last_source
+                with self._source_health_lock:
+                    fail_cnt = self._source_failure_counts.get(st.last_source, 0)
+                if fail_cnt < 3:
+                    eff_preferred = st.last_source
 
         try:
             if force_full:
-                raw_bars = self._fetch_history_compat(
+                raw_bars = self._fetch_and_track_source(
                     code=norm_code,
                     asset_type=resolved_type,
                     start_date=full_start,
@@ -640,7 +771,7 @@ class MarketDataService:
 
             earliest_cached, latest_date, bar_cnt = self.db.get_bar_date_bounds(norm_code)
             if not latest_date or bar_cnt == 0:
-                raw_bars = self._fetch_history_compat(
+                raw_bars = self._fetch_and_track_source(
                     code=norm_code,
                     asset_type=resolved_type,
                     start_date=full_start,
@@ -725,7 +856,7 @@ class MarketDataService:
                 fetch_start = overlap_start
 
             known_ca_dates = {a.ex_date for a in self.db.list_corporate_actions(code=norm_code)}
-            raw_fetched = self._fetch_history_compat(
+            raw_fetched = self._fetch_and_track_source(
                 code=norm_code,
                 asset_type=resolved_type,
                 start_date=fetch_start,
@@ -757,6 +888,8 @@ class MarketDataService:
 
                 new_bars = [b for b in fetched if b.trade_date > latest_date]
                 if not new_bars:
+                    if src and (not eff_preferred or src == eff_preferred):
+                        self._record_source_success(src)
                     self._ensure_instrument_recorded(norm_code, resolved_type)
                     if self.db.get_sync_state(norm_code) is None:
                         self._record_sync_success(norm_code, resolved_type, src or eff_preferred or "")
@@ -811,7 +944,7 @@ class MarketDataService:
                     norm_code,
                     full_start,
                 )
-                raw_full = self._fetch_history_compat(
+                raw_full = self._fetch_and_track_source(
                     code=norm_code,
                     asset_type=resolved_type,
                     start_date=full_start,
@@ -859,6 +992,8 @@ class MarketDataService:
                 self._record_sync_success(norm_code, resolved_type, src)
             return upserted
         except Exception as exc:
+            if eff_preferred:
+                self._record_source_failure(eff_preferred)
             try:
                 min_dt, max_dt, cnt = self.db.get_bar_date_bounds(norm_code)
                 self.db.upsert_sync_state(
@@ -921,12 +1056,16 @@ class MarketDataService:
                 seen.add(norm)
 
         if not targets:
+            with self._source_health_lock:
+                src_health = dict(self._source_failure_counts)
             self.last_sync_summary = {
                 "total": 0,
                 "succeeded": 0,
                 "failed": 0,
                 "retried_succeeded": 0,
+                "reconcile_mismatched": 0,
                 "elapsed_sec": 0.0,
+                "source_health": src_health,
                 "errors": {},
             }
             return results
@@ -982,12 +1121,16 @@ class MarketDataService:
             self.sync_trading_calendar(online=False)
 
         elapsed_sec = round(time.perf_counter() - started_t, 3)
+        with self._source_health_lock:
+            src_health = dict(self._source_failure_counts)
         self.last_sync_summary = {
             "total": len(targets),
             "succeeded": len(targets) - len(self.last_sync_errors),
             "failed": len(self.last_sync_errors),
             "retried_succeeded": retried_succeeded,
+            "reconcile_mismatched": 0,
             "elapsed_sec": elapsed_sec,
+            "source_health": src_health,
             "errors": dict(self.last_sync_errors),
         }
         if len(targets) >= 20 or self.last_sync_errors:

@@ -15,6 +15,7 @@ from astock_quant.data.symbol import (
 from astock_quant.models import (
     AssetType,
     InstrumentMeta,
+    SecurityStatusRecord,
     UniverseSnapshotRow,
     UniverseSyncResult,
     WatchlistItem,
@@ -644,6 +645,7 @@ def sync_universe_to_db(
                     universe_name=uni_label,
                     code=norm,
                     float_mv=resolved_mv,
+                    float_mv_status="ok" if resolved_mv > 0.0 else "data_missing",
                     is_st=meta.is_st,
                     fundamental_risk=resolved_fund_risk,
                     industry=resolved_industry,
@@ -677,6 +679,30 @@ def sync_universe_to_db(
 
     db.upsert_watchlist_batch(wl_to_upsert)
     db.upsert_instruments_batch(inst_to_upsert, overwrite_manual_fields=False)
+    status_records: list[SecurityStatusRecord] = []
+    for meta in inst_to_upsert:
+        if meta.is_st:
+            status_records.append(
+                SecurityStatusRecord(
+                    code=meta.code,
+                    status_type="ST",
+                    effective_from=snap_dt,
+                    detail=meta.name,
+                    source="universe_sync",
+                )
+            )
+        if meta.delist_date:
+            status_records.append(
+                SecurityStatusRecord(
+                    code=meta.code,
+                    status_type="DELISTED",
+                    effective_from=str(meta.delist_date)[:10],
+                    detail=meta.name,
+                    source="universe_sync",
+                )
+            )
+    if status_records:
+        db.upsert_security_status_history(status_records)
     if save_snapshot and snap_rows:
         db.upsert_universe_snapshots(snap_rows)
 
@@ -1345,6 +1371,7 @@ def backfill_universe_snapshots_to_db(
                         universe_name=uni_label,
                         code=code,
                         float_mv=0.0,
+                        float_mv_status="data_missing",
                         is_st=is_st,
                         fundamental_risk=fund_risk,
                         industry=ind,
@@ -1391,19 +1418,29 @@ def audit_pit_snapshot_coverage(
     all_missing_codes: set[str] = set()
     total_members = 0
     total_missing = 0
+    total_float_mv_missing = 0
 
     for dt in sorted(snaps.keys()):
-        members = set(snaps[dt].keys())
+        snap_map = snaps[dt]
+        members = set(snap_map.keys())
         missing = sorted(members - bar_codes)
+        mv_missing = sum(
+            1
+            for row in snap_map.values()
+            if float(row.float_mv) <= 0.0 or row.float_mv_status == "data_missing"
+        )
         all_missing_codes.update(missing)
         total_members += len(members)
         total_missing += len(missing)
+        total_float_mv_missing += mv_missing
         per_date.append(
             {
                 "as_of_date": dt,
                 "member_count": len(members),
                 "data_missing_count": len(missing),
                 "data_missing_ratio": round(len(missing) / len(members), 4) if members else 0.0,
+                "float_mv_missing_count": mv_missing,
+                "float_mv_missing_ratio": round(mv_missing / len(members), 4) if members else 0.0,
             }
         )
 
@@ -1413,6 +1450,8 @@ def audit_pit_snapshot_coverage(
         "total_member_rows": total_members,
         "total_data_missing_rows": total_missing,
         "overall_missing_ratio": round(total_missing / total_members, 4) if total_members else 0.0,
+        "total_float_mv_missing_rows": total_float_mv_missing,
+        "float_mv_missing_ratio": round(total_float_mv_missing / total_members, 4) if total_members else 0.0,
         "unique_data_missing_codes": sorted(all_missing_codes),
         "enabled_stock_count": len(enabled_stocks),
         "latest_snapshot_only_codes": sorted(latest_members - enabled_stocks),

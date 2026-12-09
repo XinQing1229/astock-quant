@@ -5,6 +5,7 @@ from datetime import datetime
 
 from astock_quant.models import AssetType, DailyBar, DataQualityIssue, DataQualityReport
 from astock_quant.storage.db import QuantDB
+from astock_quant.time_utils import now_cn
 
 
 def _is_valid_date_str(value: str) -> bool:
@@ -232,13 +233,110 @@ def check_latest_adj_factor_integrity(
             continue
         checked += 1
         cur_af = float(df.iloc[-1]["adj_factor"])
-        prev_af = float(df.iloc[-2]["adj_factor"])
-        if prev_af > 1.01 and abs(cur_af - 1.0) < 1e-6:
+        prior_window = df.iloc[max(0, len(df) - 6) : len(df) - 1]["adj_factor"]
+        prev_max_af = float(prior_window.max()) if len(prior_window) > 0 else float(df.iloc[-2]["adj_factor"])
+        if prev_max_af > 1.01 and abs(cur_af - 1.0) < 1e-6:
             dirty_codes.append(code)
     if checked == 0:
         return True, 0.0, []
     ratio = len(dirty_codes) / float(checked)
     return ratio <= max_dirty_ratio, ratio, sorted(dirty_codes)
+
+
+def audit_preclose_readiness(
+    db: QuantDB,
+    reference_date: str,
+    benchmark_code: str = "SH000300",
+) -> DataQualityReport:
+    """Lightweight fail-closed preclose audit (R0-1): dirty latest adj_factor, calendar freshness, benchmark coverage."""
+    checked_at = now_cn().strftime("%Y-%m-%d %H:%M:%S")
+    schema_version = db.get_schema_version()
+    eff_ref = str(reference_date)[:10]
+    issues: list[DataQualityIssue] = []
+
+    with db._conn() as conn:
+        agg = conn.execute(
+            """
+            SELECT COUNT(*) AS total_bars,
+                   COUNT(DISTINCT code) AS total_symbols,
+                   COALESCE(MAX(trade_date), '') AS max_dt
+            FROM daily_bars
+            """
+        ).fetchone()
+        latest_dt_val = str(agg["max_dt"] or "")
+        total_bars = int(agg["total_bars"] or 0)
+        total_symbols = int(agg["total_symbols"] or 0)
+
+        dirty_latest_af1 = 0
+        if latest_dt_val:
+            dirty_latest_af1 = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM daily_bars d
+                    WHERE d.trade_date = ? AND ABS(d.adj_factor - 1.0) < 1e-6
+                      AND EXISTS (
+                          SELECT 1 FROM daily_bars p
+                          WHERE p.code = d.code AND p.trade_date < d.trade_date AND p.adj_factor > 1.01
+                      )
+                    """,
+                    (latest_dt_val,),
+                ).fetchone()[0]
+            )
+        cal_table_max = conn.execute(
+            "SELECT MAX(trade_date) FROM trading_calendar WHERE is_open = 1"
+        ).fetchone()[0]
+        cal_days_cnt = int(
+            conn.execute("SELECT COUNT(*) FROM trading_calendar WHERE is_open = 1").fetchone()[0]
+        )
+        bench_max = conn.execute(
+            "SELECT MAX(trade_date) FROM daily_bars WHERE code = ?",
+            (benchmark_code,),
+        ).fetchone()[0]
+
+    if dirty_latest_af1 > 0:
+        issues.append(
+            DataQualityIssue(
+                severity="ERROR",
+                category="dirty_latest_adj_factor",
+                message=f"最新交易日 {latest_dt_val} 存在 {dirty_latest_af1} 条复权因子异常归 1 的脏 K 线",
+                count=dirty_latest_af1,
+            )
+        )
+    if cal_table_max and eff_ref and str(cal_table_max) < eff_ref:
+        issues.append(
+            DataQualityIssue(
+                severity="ERROR",
+                category="stale_trading_calendar",
+                message=f"trading_calendar 最大日期 {cal_table_max} 落后于尾盘日期 {eff_ref}",
+                count=1,
+            )
+        )
+    prev_td = db.get_prev_trading_date(eff_ref) if eff_ref else None
+    if prev_td and (not bench_max or str(bench_max) < prev_td):
+        issues.append(
+            DataQualityIssue(
+                severity="ERROR",
+                code=benchmark_code,
+                category="stale_benchmark_preclose",
+                message=f"基准 {benchmark_code} 最新日线 {bench_max or '无'} 落后于上一交易日 {prev_td}",
+                count=1,
+            )
+        )
+
+    return DataQualityReport(
+        checked_at=checked_at,
+        schema_version=schema_version,
+        total_symbols=total_symbols,
+        total_bars=total_bars,
+        latest_trade_date=latest_dt_val,
+        null_turnover_count=0,
+        zero_amount_count=0,
+        bad_ohlc_count=0,
+        suspended_count=0,
+        corporate_actions_count=0,
+        calendar_days_count=cal_days_cnt,
+        issues=issues,
+    )
 
 
 def audit_database_quality(
@@ -247,7 +345,7 @@ def audit_database_quality(
     benchmark_code: str = "SH000300",
 ) -> DataQualityReport:
     """Audit persisted daily_bars, corporate_actions, and trading_calendar completeness."""
-    checked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    checked_at = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     schema_version = db.get_schema_version()
 
     target_codes = list(dict.fromkeys(c for c in (codes or db.list_bar_codes()) if c))
@@ -468,21 +566,34 @@ def audit_database_quality(
         )
 
     bench_latest = cal_dates[-1] if cal_dates else latest_trade_date
+    # R2-2: Only emit per-symbol stale_symbol WARN for actively tracked symbols
+    # (enabled watchlist, held positions, or benchmark); summarize untracked/historical stale symbols
+    # into a single INFO issue to eliminate 2,000+ alert noise.
+    tracked_codes: set[str] = {str(benchmark_code)}
+    try:
+        tracked_codes.update(it.code for it in db.list_watchlist(enabled_only=True))
+        tracked_codes.update(db.list_all_held_codes())
+    except Exception:
+        pass
+    untracked_stale_count = 0
     for row in per_sym_rows:
         sym = str(row["code"])
         min_dt = str(row["min_dt"])
         max_dt = str(row["max_dt"])
         cnt = int(row["cnt"])
         if bench_latest and max_dt < bench_latest:
-            issues.append(
-                DataQualityIssue(
-                    severity="WARN",
-                    code=sym,
-                    category="stale_symbol",
-                    message=f"{sym} 最新日线 {max_dt} 落后基准日 {bench_latest}",
-                    count=1,
+            if sym in tracked_codes or len(tracked_codes) <= 1:
+                issues.append(
+                    DataQualityIssue(
+                        severity="WARN",
+                        code=sym,
+                        category="stale_symbol",
+                        message=f"{sym} 最新日线 {max_dt} 落后基准日 {bench_latest}",
+                        count=1,
+                    )
                 )
-            )
+            else:
+                untracked_stale_count += 1
         if cal_dates:
             expected = sum(1 for d in cal_dates if min_dt <= d <= max_dt)
             missing = expected - cnt
@@ -496,6 +607,16 @@ def audit_database_quality(
                         count=missing,
                     )
                 )
+    if untracked_stale_count > 0:
+        issues.append(
+            DataQualityIssue(
+                severity="INFO",
+                code="",
+                category="stale_untracked_symbols",
+                message=f"另有 {untracked_stale_count} 只非启用/历史留存标的最新日线落后基准日 {bench_latest}（已归并降噪）",
+                count=untracked_stale_count,
+            )
+        )
 
     return DataQualityReport(
         checked_at=checked_at,

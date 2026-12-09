@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import random
 import re
 import threading
 import time
@@ -34,14 +35,14 @@ DEFAULT_USER_AGENT = (
 )
 
 
-def _safe_float(value: Any, default: float = 0.0) -> float:
-    if value is None or value == "":
-        return default
-    try:
-        v = float(value)
-        return v if math.isfinite(v) else default
-    except (TypeError, ValueError):
-        return default
+from astock_quant.utils import safe_float as _safe_float
+
+
+def _jittered_backoff(base_delay: float, attempt: int, *, cap: float = 30.0) -> float:
+    """Compute exponential backoff with ±25% random jitter to avoid thundering-herd retries (R2-2)."""
+    eff_base = max(0.05, float(base_delay))
+    exp_delay = min(float(cap), eff_base * (2 ** max(0, int(attempt) - 1)))
+    return round(exp_delay * random.uniform(0.75, 1.25), 4)
 
 
 def _safe_optional_float(value: Any) -> float | None:
@@ -1316,7 +1317,7 @@ class CompositeMarketProvider:
                         self.mark_provider_cooled_down(pname)
                         break
                     if attempt < self.max_retries and self.config.request_delay_sec > 0:
-                        time.sleep(self.config.request_delay_sec * attempt)
+                        time.sleep(_jittered_backoff(self.config.request_delay_sec, attempt))
 
         logger.error("All history providers failed for %s: %s", norm_code, "; ".join(errors))
         raise RuntimeError(f"无法获取 {norm_code} 历史行情: {'; '.join(errors)}")
@@ -1513,7 +1514,7 @@ class CompositeMarketProvider:
                         exc,
                     )
                     if attempt < self.max_retries and self.config.request_delay_sec > 0:
-                        time.sleep(self.config.request_delay_sec * attempt)
+                        time.sleep(_jittered_backoff(self.config.request_delay_sec, attempt))
 
         if not collected and errors:
             raise RuntimeError(f"无法获取实时行情: {'; '.join(errors)}")
