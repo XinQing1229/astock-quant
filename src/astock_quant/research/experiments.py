@@ -7,6 +7,23 @@ import numpy as np
 
 from astock_quant.config import AppConfig
 from astock_quant.models import BacktestResult, ExperimentRecord, WalkForwardResult
+from astock_quant.time_utils import today_cn_str
+
+
+def format_experiment_tag(
+    prefix: str,
+    dataset_hash: str,
+    scoring_mode: str,
+    fill_mode: str,
+    run_date: str | None = None,
+) -> str:
+    """Build standardized experiment tag: <prefix>_<hash8>_<engine>_<fill>_<yyyymmdd>."""
+    p = (prefix or "exp").strip().lower()
+    h8 = (dataset_hash or "unknown").strip()[:8]
+    eng = (scoring_mode or "unknown").strip().lower()
+    fm = (fill_mode or "close").strip().lower()
+    dt_str = (run_date or today_cn_str()).replace("-", "")[:8]
+    return f"{p}_{h8}_{eng}_{fm}_{dt_str}"
 
 
 def norm_cdf(x: float) -> float:

@@ -17,10 +17,11 @@ from astock_quant.models import (
     FactorZooRow,
     InstrumentMeta,
     OrderSide,
+    UniverseSnapshotRow,
     WatchlistItem,
 )
 from astock_quant.portfolio.fees import calculate_fees
-from astock_quant.strategy.alpha_engine import AlphaEngine, _build_panel_matrices
+from astock_quant.strategy.alpha_engine import AlphaEngine, PanelSpec, build_panel
 from astock_quant.strategy.models import ALPHA_MODEL_REGISTRY
 from astock_quant.strategy.factors import (
     FACTOR_REGISTRY,
@@ -374,26 +375,37 @@ def _evaluate_zoo_and_barra(
     top_k: int,
     min_cross_section: int,
     include_zoo: bool,
-) -> tuple[list[FactorZooRow], dict[str, float]]:
+    config: AppConfig | None = None,
+    pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+) -> tuple[list[FactorZooRow], dict[str, float], list[str]]:
     """Compute Barra CNE5 Top-K portfolio exposures and optionally scan all Zoo factors."""
     eq_items = [it for it in active_items if it.use_market_regime]
     if not eq_items:
-        return [], {}
+        return [], {}, []
 
-    inputs, valid_mask, log_adv20, _, _, _ = _build_panel_matrices(
-        items=eq_items,
-        bars_by_code=bars_by_code,
-        benchmark_df=primary_bench_df,
+    built = build_panel(
+        PanelSpec(
+            items=eq_items,
+            bars_by_code=bars_by_code,
+            benchmark_df=primary_bench_df,
+            instruments_by_code=instruments_by_code or None,
+            config=config,
+            pit_snapshots=pit_snapshots,
+        )
     )
+    inputs = built.inputs
+    valid_mask = built.valid_mask
+    log_adv20 = built.log_adv20
+    degraded_warnings = list(built.degraded_warnings)
     if inputs.close.empty:
-        return [], {}
+        return [], {}, degraded_warnings
 
     all_dates = [str(d) for d in inputs.close.index]
     eval_dates = [
         d for d in all_dates if (not start_date or d >= start_date) and (not end_date or d <= end_date)
     ]
     if len(eval_dates) < 10:
-        return [], {}
+        return [], {}, degraded_warnings
 
     ind_map = {c: m.industry for c, m in instruments_by_code.items() if m.industry}
     barra_names = ["barra_beta60", "barra_rstr120", "barra_hsigma60", "barra_cmra120", "barra_liq20"]
@@ -431,7 +443,7 @@ def _evaluate_zoo_and_barra(
             barra_exposures[b_name] = round(float(np.mean(exps)), 3)
 
     if not include_zoo:
-        return [], barra_exposures
+        return [], barra_exposures, degraded_warnings
 
     # 2. Full Zoo factor screening at horizon=10 on weekly non-overlapping/overlapping grid
     horizon = 10
@@ -515,7 +527,7 @@ def _evaluate_zoo_and_barra(
     for row_d, q_val in zip(zoo_rows_raw, q_vals):
         zoo_rows.append(FactorZooRow(**row_d, fdr_q_value=q_val))  # type: ignore[arg-type]
     zoo_rows.sort(key=lambda r: r.neutralized_t_stat_nw, reverse=True)
-    return zoo_rows, barra_exposures
+    return zoo_rows, barra_exposures, degraded_warnings
 
 
 def run_factor_research(
@@ -534,6 +546,7 @@ def run_factor_research(
     top_k: int | None = None,
     decay_lags: tuple[int, ...] = (1, 3, 5, 10, 20),
     include_zoo: bool = False,
+    pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
 ) -> FactorLabResult:
     """Evaluate AlphaEngine factor families + optional classic Zoo scan with Newey-West HAC & FDR."""
     req_mode = scoring_mode or config.strategy.scoring_mode
@@ -562,6 +575,7 @@ def run_factor_research(
         instruments_by_code=inst_map,
         scoring_mode=eff_scoring_mode,
         compute_barra=False,
+        pit_snapshots=pit_snapshots,
     )
 
     records: list[dict[str, object]] = []
@@ -857,7 +871,7 @@ def run_factor_research(
 
     factor_turnover = _compute_factor_turnover(obs_df, top_k=eff_top_k)
 
-    zoo_metrics, barra_exposures = _evaluate_zoo_and_barra(
+    zoo_metrics, barra_exposures, panel_degraded_warnings = _evaluate_zoo_and_barra(
         active_items=active_items,
         bars_by_code=bars_by_code,
         primary_bench_df=primary_bench_df,
@@ -868,7 +882,12 @@ def run_factor_research(
         top_k=eff_top_k,
         min_cross_section=min_cross_section,
         include_zoo=include_zoo,
+        config=eff_config,
+        pit_snapshots=pit_snapshots,
     )
+    for w_msg in panel_degraded_warnings:
+        if w_msg not in notes:
+            notes.append(w_msg)
 
     total_10d = next((m for m in factor_metrics if m.factor == "total_score" and m.horizon == 10), None)
     if total_10d is None and factor_metrics:

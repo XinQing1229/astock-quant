@@ -255,6 +255,8 @@ def compute_backtest_metrics(
     buy_and_hold_return: float = 0.0,
     ma20_baseline_return: float = 0.0,
     corporate_actions_by_code: dict[str, dict[str, CorporateAction] | list[CorporateAction]] | None = None,
+    benchmark_return_type: str = "price_return",
+    estimated_annual_dividend_yield: float = 0.02,
 ) -> BacktestMetrics:
     """Compute standardized backtest performance, risk, and trade attribution metrics."""
     init_cap = float(initial_capital)
@@ -359,7 +361,8 @@ def compute_backtest_metrics(
 
     calmar_ratio = (annual_return / max_drawdown) if max_drawdown > 1e-9 else 0.0
 
-    # One-way annualized turnover
+    # One-way annualized turnover (0.5 * two-sided traded notional / avg_equity * 252 / n_days);
+    # distinct from StrategyConfig.max_daily_turnover which caps daily two-sided sell + buy weight.
     avg_equity = float(np.mean(equities)) if n_days > 0 else init_cap
     if avg_equity <= 0.0:
         avg_equity = init_cap
@@ -382,6 +385,15 @@ def compute_backtest_metrics(
     total_fees = round(sum(float(t.total_fee) for t in trades), 2)
     fee_drag_pct = (total_fees / init_cap) if init_cap > 0.0 else 0.0
     excess_return = total_return - float(benchmark_return)
+    bm_type = str(benchmark_return_type or "price_return").strip().lower()
+    if bm_type not in ("price_return", "total_return"):
+        bm_type = "price_return"
+    if bm_type == "price_return" and n_days > 0 and estimated_annual_dividend_yield > 0.0:
+        years = float(n_days) / _ANNUAL_TRADING_DAYS
+        est_div_gap = ((1.0 + float(estimated_annual_dividend_yield)) ** years) - 1.0
+    else:
+        est_div_gap = 0.0
+    est_tr_excess = excess_return - est_div_gap
 
     return BacktestMetrics(
         total_return=round(total_return, 6),
@@ -409,6 +421,10 @@ def compute_backtest_metrics(
         profit_factor=(round(profit_factor, 4) if profit_factor is not None else None),
         max_consecutive_losses=max_consecutive_losses,
         max_drawdown_recovery_days=max_drawdown_recovery_days,
+        benchmark_return_type=bm_type,
+        price_excess_return=round(excess_return, 6),
+        estimated_dividend_gap=round(est_div_gap, 6),
+        estimated_tr_excess_return=round(est_tr_excess, 6),
     )
 
 
@@ -597,18 +613,20 @@ def compute_risk_attribution(
         fwd_sym_idx: int | None = None
         if cal_list and td in cal_idx_map:
             cal_idx = cal_idx_map[td]
-            if cal_idx >= cal_last_idx:
-                # Event occurred on the final calendar day: 0 forward bars -> exclude
+            if cal_idx + eff_horizon > cal_last_idx:
+                # Tail window shorter than horizon_days: exclude from evaluated_count
                 continue
-            target_cal_date = cal_list[min(cal_idx + eff_horizon, cal_last_idx)]
+            target_cal_date = cal_list[cal_idx + eff_horizon]
             if target_cal_date in sym_idx_map:
                 fwd_sym_idx = sym_idx_map[target_cal_date]
             else:
                 fwd_sym_idx = bisect_right(sym_dates, target_cal_date) - 1
-                if fwd_sym_idx < 0:
+                if fwd_sym_idx <= sym_idx:
                     continue
         else:
-            fwd_sym_idx = min(sym_idx + eff_horizon, sym_last_idx)
+            if sym_idx + eff_horizon > sym_last_idx:
+                continue
+            fwd_sym_idx = sym_idx + eff_horizon
 
         p0 = sym_prices[sym_idx]
         p_fwd = sym_prices[fwd_sym_idx]

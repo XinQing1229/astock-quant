@@ -47,6 +47,7 @@ from astock_quant.models import (
     Position,
     RegimeStatus,
     RiskEventRecord,
+    SecurityStatusRecord,
     SignalAction,
     StopLossCooldown,
     TradeRecord,
@@ -55,39 +56,33 @@ from astock_quant.models import (
 )
 from astock_quant.portfolio.allocator import allocate_orders
 from astock_quant.portfolio.fees import calculate_fees, max_affordable_shares
+from astock_quant.portfolio.fill_kernel import apply_fill
 from astock_quant.portfolio.risk_model import (
     compute_corr_from_returns,
     compute_shrunk_cov_from_returns,
     evaluate_drawdown_guard,
 )
-from astock_quant.strategy.alpha_engine import AlphaEngine
 from astock_quant.strategy.indicators import compute_indicators
+from astock_quant.strategy.pipeline import DecisionPipeline
 from astock_quant.strategy.rebalance import resolve_rebalance_day_backtest
 from astock_quant.strategy.regime import (
     compute_continuous_regime_score,
     compute_market_breadth_series,
 )
+from astock_quant.strategy.risk_rules import (
+    compute_hard_stop_price,
+    compute_trailing_stop_price,
+    evaluate_limit_tradability,
+    evaluate_position_stops,
+)
 from astock_quant.strategy.scorer import decide_action
+from astock_quant.utils import (
+    parse_iso_date as _parse_iso_date,
+    safe_bool as _safe_bool,
+    safe_float as _safe_float,
+)
 
 _LIMIT_TOLERANCE = 0.002
-
-
-def _safe_float(value: object, default: float = 0.0) -> float:
-    if value is None:
-        return default
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return default
-    return f if math.isfinite(f) else default
-
-
-def _safe_bool(value: object) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, float) and math.isnan(value):
-        return False
-    return bool(value)
 
 
 def _prepare_indicator_df(df: pd.DataFrame | None) -> pd.DataFrame:
@@ -118,14 +113,15 @@ def _is_limit_up(
 ) -> bool:
     if prev_raw_close <= 0.0 or price <= 0.0:
         return False
-    up_px, _ = calc_limit_prices(prev_raw_close, limit_pct, asset_type)
-    eff_tick = (
-        float(price_tick)
-        if (price_tick is not None and math.isfinite(float(price_tick)) and float(price_tick) > 0.0)
-        else infer_price_tick(asset_type)
+    hit_up, _, up_px, _ = evaluate_limit_tradability(
+        raw_close=price,
+        prev_ref_close=prev_raw_close,
+        limit_pct=limit_pct,
+        asset_type=asset_type,
+        price_tick=price_tick,
     )
     if up_px > 0.0:
-        return price >= up_px - eff_tick - 1e-9
+        return hit_up
     return price >= prev_raw_close * (1.0 + limit_pct - _LIMIT_TOLERANCE)
 
 
@@ -138,14 +134,15 @@ def _is_limit_down(
 ) -> bool:
     if prev_raw_close <= 0.0 or price <= 0.0:
         return False
-    _, down_px = calc_limit_prices(prev_raw_close, limit_pct, asset_type)
-    eff_tick = (
-        float(price_tick)
-        if (price_tick is not None and math.isfinite(float(price_tick)) and float(price_tick) > 0.0)
-        else infer_price_tick(asset_type)
+    _, hit_down, _, down_px = evaluate_limit_tradability(
+        raw_close=price,
+        prev_ref_close=prev_raw_close,
+        limit_pct=limit_pct,
+        asset_type=asset_type,
+        price_tick=price_tick,
     )
     if down_px > 0.0:
-        return price <= down_px + eff_tick - 1e-9
+        return hit_down
     return price <= prev_raw_close * (1.0 - limit_pct + _LIMIT_TOLERANCE)
 
 
@@ -222,15 +219,6 @@ def _to_bool_array(df: pd.DataFrame, col: str) -> np.ndarray:
     return out
 
 
-def _parse_iso_date(raw: str) -> date | None:
-    s = str(raw or "").strip()
-    if len(s) < 10:
-        return None
-    try:
-        return date.fromisoformat(s[:10])
-    except ValueError:
-        return None
-
 
 @dataclass(slots=True)
 class _SymbolArrays:
@@ -240,7 +228,6 @@ class _SymbolArrays:
     raw_high_for_open: np.ndarray
     raw_low_for_open: np.ndarray
     raw_close: np.ndarray
-    raw_close_or_adj: np.ndarray
     raw_high_for_risk: np.ndarray
     raw_low_for_risk: np.ndarray
     adj_open_or_close: np.ndarray
@@ -327,7 +314,6 @@ def _build_symbol_arrays(
             raw_high_for_open=empty_f,
             raw_low_for_open=empty_f,
             raw_close=empty_f,
-            raw_close_or_adj=empty_f,
             raw_high_for_risk=empty_f,
             raw_low_for_risk=empty_f,
             adj_open_or_close=empty_f,
@@ -356,14 +342,13 @@ def _build_symbol_arrays(
 
     raw_close = np.where(np.isfinite(rc_raw), rc_raw, 0.0)
     adj_close = np.where(np.isfinite(ac_raw), ac_raw, 0.0)
-    raw_close_or_adj = np.where(np.isfinite(rc_raw), rc_raw, adj_close)
 
     raw_open_or_close = np.where(np.isfinite(ro_raw), ro_raw, raw_close)
     raw_high_for_open = np.where(np.isfinite(rh_raw), rh_raw, raw_open_or_close)
     raw_low_for_open = np.where(np.isfinite(rl_raw), rl_raw, raw_open_or_close)
 
-    raw_high_for_risk = np.where(np.isfinite(rh_raw), rh_raw, raw_close_or_adj)
-    raw_low_for_risk = np.where(np.isfinite(rl_raw), rl_raw, raw_close_or_adj)
+    raw_high_for_risk = np.where(np.isfinite(rh_raw), rh_raw, raw_close)
+    raw_low_for_risk = np.where(np.isfinite(rl_raw), rl_raw, raw_close)
 
     adj_open_or_close = np.where(np.isfinite(ao_raw), ao_raw, adj_close)
     ma20_filled = np.where(np.isfinite(ma20_raw), ma20_raw, adj_close)
@@ -412,24 +397,16 @@ def _build_symbol_arrays(
 
     for i in range(1, n):
         ex_act = ca_map.get(dates[i]) if ca_map else None
-        prev_rc_adj = float(raw_close_or_adj[i - 1])
         prev_rc_0 = float(raw_close[i - 1])
         if ex_act is not None:
-            prev_ref_close[i] = (
-                calc_ex_reference_price(prev_rc_adj, ex_act) if prev_rc_adj > 0.0 else prev_rc_adj
-            )
-            prev_raw_close_ex[i] = (
-                calc_ex_reference_price(prev_rc_0, ex_act) if prev_rc_0 > 0.0 else prev_rc_0
-            )
+            ex_px = calc_ex_reference_price(prev_rc_0, ex_act) if prev_rc_0 > 0.0 else 0.0
+            prev_ref_close[i] = ex_px
+            prev_raw_close_ex[i] = ex_px
         else:
-            prev_ref_close[i] = prev_rc_adj
+            prev_ref_close[i] = prev_rc_0
             prev_raw_close_ex[i] = prev_rc_0
-            # Match pretrade_gate.py:119-146 (raw_close == 0.0 falls back to adj_close)
-            p_c = prev_rc_0 if prev_rc_0 != 0.0 else float(adj_close[i - 1])
             c_c = float(raw_close[i])
-            if c_c == 0.0:
-                c_c = float(adj_close[i])
-            if p_c > 0.0 and c_c > 0.0 and abs(c_c / p_c - 1.0) > limit_guard:
+            if prev_rc_0 > 0.0 and c_c > 0.0 and abs(c_c / prev_rc_0 - 1.0) > limit_guard:
                 price_anomaly[i] = True
 
     return _SymbolArrays(
@@ -439,7 +416,6 @@ def _build_symbol_arrays(
         raw_high_for_open=raw_high_for_open,
         raw_low_for_open=raw_low_for_open,
         raw_close=raw_close,
-        raw_close_or_adj=raw_close_or_adj,
         raw_high_for_risk=raw_high_for_risk,
         raw_low_for_risk=raw_low_for_risk,
         adj_open_or_close=adj_open_or_close,
@@ -578,8 +554,16 @@ class _PreparedBacktestData:
 class BacktestEngine:
     """Strictly causal day-by-day A-share backtesting engine (zero lookahead)."""
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        security_status_history: list[SecurityStatusRecord] | None = None,
+        dataset_hash: str | None = None,
+    ) -> None:
         self.config = config
+        self._default_security_status_history = list(security_status_history) if security_status_history else None
+        self._default_dataset_hash = dataset_hash
 
     def _prepare_data(
         self,
@@ -740,6 +724,8 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         eff_config: AppConfig | None = None,
+        security_status_history: list[SecurityStatusRecord] | None = None,
+        dataset_hash: str | None = None,
     ) -> dict[str, np.ndarray]:
         cfg = eff_config or self.config.resolve_effective_config(scoring_mode)
         w = cfg.strategy.weights
@@ -748,6 +734,7 @@ class BacktestEngine:
             if pit_snapshots
             else None
         )
+        status_key = len(security_status_history) if security_status_history else 0
         cache_key = (
             scoring_mode,
             (
@@ -761,13 +748,14 @@ class BacktestEngine:
             int(getattr(cfg.strategy, "icir_lookback_days", 120)),
             str(getattr(cfg.strategy, "score_calibration", "logistic")),
             pit_key,
+            status_key,
         )
         cached = prepared.score_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        alpha_engine = AlphaEngine(cfg)
-        panel = alpha_engine.compute_panel_scores(
+        pipeline = DecisionPipeline.from_config(cfg)
+        panel = pipeline.compute_panel_scores(
             items=items,
             bars_by_code=prepared.symbol_dfs,
             benchmark_df=prepared.bench_df,
@@ -775,6 +763,8 @@ class BacktestEngine:
             scoring_mode=scoring_mode,
             compute_barra=False,
             pit_snapshots=pit_snapshots,
+            security_status_history=security_status_history,
+            dataset_hash=dataset_hash,
         )
 
         scores_by_code: dict[str, np.ndarray] = {}
@@ -993,6 +983,8 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         enable_intraday_stop: bool | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        security_status_history: list[SecurityStatusRecord] | None = None,
+        dataset_hash: str | None = None,
     ) -> BacktestResult:
         if fill_mode not in ("close", "next_open"):
             raise ValueError(f"Unsupported fill_mode: {fill_mode!r}")
@@ -1001,6 +993,31 @@ class BacktestEngine:
 
         eff_scoring_mode = scoring_mode or self.config.strategy.scoring_mode
         eff_config = self.config.resolve_effective_config(eff_scoring_mode)
+        eff_status_history = (
+            security_status_history
+            if security_status_history is not None
+            else self._default_security_status_history
+        )
+        eff_dataset_hash = dataset_hash if dataset_hash is not None else self._default_dataset_hash
+        status_records_by_code: dict[str, list[SecurityStatusRecord]] = {}
+        if eff_status_history:
+            for rec in eff_status_history:
+                status_records_by_code.setdefault(rec.code, []).append(rec)
+            for recs in status_records_by_code.values():
+                recs.sort(key=lambda r: (str(r.effective_from), str(r.updated_at)))
+
+        def _pit_status_on(code: str, td: str) -> str | None:
+            recs = status_records_by_code.get(code)
+            if not recs:
+                return None
+            td_s = str(td)[:10]
+            for rec in reversed(recs):
+                eff_from = str(rec.effective_from or "")[:10]
+                eff_to = str(rec.effective_to or "9999-12-31")[:10]
+                if eff_from <= td_s <= eff_to:
+                    return str(rec.status_type or "").upper()
+            return None
+
         calendar = prepared.calendar
         if not calendar:
             empty_metrics = compute_backtest_metrics(
@@ -1027,6 +1044,11 @@ class BacktestEngine:
                     [],
                     horizon_days=10,
                     preindexed_bars=prepared.preindexed_risk_bars or None,
+                ),
+                execution_bias_note=(
+                    "close 模式假设 14:30 决策可按当日收盘价成交，存在尾盘执行滑点与同bar乐观偏差，请结合 next_open 结果评估。"
+                    if fill_mode == "close"
+                    else ""
                 ),
             )
 
@@ -1074,6 +1096,8 @@ class BacktestEngine:
             instruments_by_code=instruments_by_code,
             pit_snapshots=pit_snapshots,
             eff_config=eff_config,
+            security_status_history=eff_status_history,
+            dataset_hash=eff_dataset_hash,
         )
 
         bench_nav, bh_nav, ma20_nav = self._build_comparison_curves(
@@ -1160,29 +1184,41 @@ class BacktestEngine:
             b_buy = ~arr.is_risk_suspended
             b_sell = ~arr.is_risk_suspended
             if n_sym > 1:
-                rc_arr = arr.raw_close_or_adj
+                rc_arr = arr.raw_close
                 pr_arr = arr.prev_ref_close
                 sym_is_st = is_st_arr[-1]
                 margin = eff_tick + 0.015
                 for i in range(1, n_sym):
+                    pit_st = _pit_status_on(item.code, arr.dates[i])
+                    if pit_st == "SUSPENDED":
+                        b_buy[i] = False
+                        b_sell[i] = False
+                        continue
                     if not b_buy[i]:
                         continue
                     rc_v = float(rc_arr[i])
                     pr_v = float(pr_arr[i])
                     if rc_v <= 0.0 or pr_v <= 0.0:
                         continue
+                    eff_st = (pit_st == "ST") if pit_st is not None else sym_is_st
                     lim_pct = resolve_pit_limit_pct(
                         item.code,
                         item.asset_type,
                         arr.dates[i],
                         name=item.name,
-                        is_st=sym_is_st,
+                        is_st=eff_st,
                     )
                     if rc_v >= pr_v * (1.0 + lim_pct) - margin or rc_v <= pr_v * (1.0 - lim_pct) + margin:
-                        up_px, down_px = calc_limit_prices(pr_v, lim_pct, item.asset_type)
-                        if up_px > 0.0 and rc_v >= up_px - eff_tick - 1e-9:
+                        hit_up, hit_down, _, _ = evaluate_limit_tradability(
+                            raw_close=rc_v,
+                            prev_ref_close=pr_v,
+                            limit_pct=lim_pct,
+                            asset_type=item.asset_type,
+                            price_tick=eff_tick,
+                        )
+                        if hit_up:
                             b_buy[i] = False
-                        if down_px > 0.0 and rc_v <= down_px + eff_tick + 1e-9:
+                        if hit_down:
                             b_sell[i] = False
             base_can_buy_arr.append(b_buy)
             base_can_sell_arr.append(b_sell)
@@ -1239,12 +1275,16 @@ class BacktestEngine:
                 return False
             item = item_map.get(plan.code)
             meta = inst_map.get(plan.code)
+            pit_st = _pit_status_on(plan.code, trade_date)
+            if pit_st == "SUSPENDED":
+                return False
+            eff_is_st = (pit_st == "ST") if pit_st is not None else bool(meta is not None and meta.is_st)
             limit_pct = resolve_pit_limit_pct(
                 plan.code,
                 plan.asset_type,
                 trade_date,
                 name=item.name if item is not None else plan.name,
-                is_st=bool(meta is not None and meta.is_st),
+                is_st=eff_is_st,
             )
             tick = meta.price_tick if meta is not None else None
             if _is_limit_down(
@@ -1279,16 +1319,26 @@ class BacktestEngine:
                 return False
             gross = round(sell_shares * fill_px, 2)
             fees = calculate_fees(plan.asset_type, OrderSide.SELL, gross, fee_config)
-            net_proceeds = round(gross - fees.total_fee, 2)
-            cash = round(cash + net_proceeds, 2)
-
-            remaining_total = pos.total_shares - sell_shares
-            if remaining_total <= 0:
-                del positions[plan.code]
+            outcome = apply_fill(
+                cash,
+                pos,
+                account="backtest",
+                trade_date=trade_date,
+                code=plan.code,
+                name=plan.name,
+                asset_type=plan.asset_type,
+                side=OrderSide.SELL,
+                shares=sell_shares,
+                price=fill_px,
+                total_fee=fees.total_fee,
+                override_t1=False,
+                enforce_lot_100=False,
+            )
+            cash = outcome.new_cash
+            if outcome.new_position is None:
+                positions.pop(plan.code, None)
             else:
-                pos.total_shares = remaining_total
-                pos.available_shares = max(0, min(remaining_total, pos.available_shares - sell_shares))
-                pos.last_trade_date = max(pos.last_trade_date, trade_date)
+                positions[plan.code] = outcome.new_position
 
             trades.append(
                 TradeRecord(
@@ -1300,12 +1350,12 @@ class BacktestEngine:
                     side=OrderSide.SELL,
                     shares=sell_shares,
                     price=fill_px,
-                    gross_amount=gross,
+                    gross_amount=outcome.gross_amount,
                     commission=fees.commission,
                     stamp_duty=fees.stamp_duty,
                     transfer_fee=fees.transfer_fee,
-                    total_fee=fees.total_fee,
-                    net_cash_flow=net_proceeds,
+                    total_fee=outcome.total_fee,
+                    net_cash_flow=outcome.net_cash_flow,
                     note=note,
                 )
             )
@@ -1327,12 +1377,16 @@ class BacktestEngine:
                 return
             item = item_map.get(plan.code)
             meta = inst_map.get(plan.code)
+            pit_st = _pit_status_on(plan.code, trade_date)
+            if pit_st in ("SUSPENDED", "DELISTED"):
+                return
+            eff_is_st = (pit_st == "ST") if pit_st is not None else bool(meta is not None and meta.is_st)
             limit_pct = resolve_pit_limit_pct(
                 plan.code,
                 plan.asset_type,
                 trade_date,
                 name=item.name if item is not None else plan.name,
-                is_st=bool(meta is not None and meta.is_st),
+                is_st=eff_is_st,
             )
             tick = meta.price_tick if meta is not None else None
             if _is_limit_up(
@@ -1387,44 +1441,25 @@ class BacktestEngine:
                 fees = calculate_fees(plan.asset_type, OrderSide.BUY, gross, fee_config)
                 total_cost = round(gross + fees.total_fee, 2)
 
-            cash = max(0.0, round(cash - total_cost, 2))
             safe_atr = max(0.0, _safe_float(entry_atr, 0.0))
-
-            existing = positions.get(plan.code)
-            if existing is None:
-                positions[plan.code] = Position(
-                    account="backtest",
-                    code=plan.code,
-                    name=plan.name,
-                    asset_type=plan.asset_type,
-                    total_shares=buy_shares,
-                    available_shares=0,  # T+1 locked until next trading day
-                    avg_cost=fill_px,
-                    entry_date=trade_date,
-                    entry_atr=safe_atr,
-                    peak_price=fill_px,
-                    last_trade_date=trade_date,
-                )
-            else:
-                new_total = existing.total_shares + buy_shares
-                new_avg_cost = (
-                    existing.total_shares * existing.avg_cost + buy_shares * fill_px
-                ) / float(new_total)
-                if safe_atr > 0.0 and existing.entry_atr > 0.0:
-                    new_entry_atr = (
-                        existing.total_shares * existing.entry_atr + buy_shares * safe_atr
-                    ) / float(new_total)
-                elif safe_atr > 0.0:
-                    new_entry_atr = safe_atr
-                else:
-                    new_entry_atr = existing.entry_atr
-
-                existing.total_shares = new_total
-                # Newly bought shares remain T+1 locked; prior available_shares unchanged
-                existing.avg_cost = new_avg_cost
-                existing.entry_atr = new_entry_atr
-                existing.peak_price = max(existing.peak_price, fill_px)
-                existing.last_trade_date = trade_date
+            outcome = apply_fill(
+                cash,
+                positions.get(plan.code),
+                account="backtest",
+                trade_date=trade_date,
+                code=plan.code,
+                name=plan.name,
+                asset_type=plan.asset_type,
+                side=OrderSide.BUY,
+                shares=buy_shares,
+                price=fill_px,
+                total_fee=fees.total_fee,
+                entry_atr=safe_atr,
+                enforce_lot_100=True,
+            )
+            cash = outcome.new_cash
+            if outcome.new_position is not None:
+                positions[plan.code] = outcome.new_position
 
             trades.append(
                 TradeRecord(
@@ -1436,12 +1471,12 @@ class BacktestEngine:
                     side=OrderSide.BUY,
                     shares=buy_shares,
                     price=fill_px,
-                    gross_amount=gross,
+                    gross_amount=outcome.gross_amount,
                     commission=fees.commission,
                     stamp_duty=fees.stamp_duty,
                     transfer_fee=fees.transfer_fee,
-                    total_fee=fees.total_fee,
-                    net_cash_flow=-total_cost,
+                    total_fee=outcome.total_fee,
+                    net_cash_flow=outcome.net_cash_flow,
                     note=note,
                 )
             )
@@ -1600,36 +1635,29 @@ class BacktestEngine:
                     if causal_atr > 0.0 and lot_scale > 1.0 + 1e-9:
                         causal_atr = causal_atr / lot_scale
 
-                    eff_entry_atr = pos.entry_atr if pos.entry_atr > 0.0 else causal_atr
-                    entry_atr_pct = (eff_entry_atr / pos.avg_cost) if eff_entry_atr > 0.0 else 0.0
-                    if entry_atr_pct > 0.0:
-                        hard_min = float(getattr(active_day_profile, "hard_stop_min_pct", 0.04))
-                        hard_dist = min(
-                            float(active_day_profile.hard_stop_pct),
-                            max(hard_min, float(active_day_profile.hard_stop_atr_mult) * entry_atr_pct),
-                        )
-                    else:
-                        hard_dist = float(active_day_profile.hard_stop_pct)
-                    hard_stop_px = round(max(0.001, pos.avg_cost * (1.0 - hard_dist)), 4)
+                    hard_stop_px = compute_hard_stop_price(
+                        avg_cost=pos.avg_cost,
+                        entry_atr=pos.entry_atr,
+                        current_atr=causal_atr,
+                        hard_stop_pct=float(active_day_profile.hard_stop_pct),
+                        hard_stop_min_pct=float(getattr(active_day_profile, "hard_stop_min_pct", 0.04)),
+                        hard_stop_atr_mult=float(active_day_profile.hard_stop_atr_mult),
+                    )
 
                     prior_peak = max(pos.peak_price, pos.avg_cost)
-                    trailing_active = pos.trailing_activated or (
-                        ((prior_peak - pos.avg_cost) / pos.avg_cost) >= active_day_profile.trailing_activate_pct
+                    _, trail_stop_px = compute_trailing_stop_price(
+                        avg_cost=pos.avg_cost,
+                        peak_price=prior_peak,
+                        current_price=prior_peak,
+                        current_atr=causal_atr,
+                        already_activated=pos.trailing_activated,
+                        trailing_activate_pct=float(active_day_profile.trailing_activate_pct),
+                        trailing_drawdown_pct=float(active_day_profile.trailing_drawdown_pct),
+                        trailing_min_pct=float(getattr(active_day_profile, "trailing_min_pct", 0.035)),
+                        trailing_atr_mult=float(active_day_profile.trailing_atr_mult),
                     )
-                    trail_stop_px: float | None = None
-                    if trailing_active:
-                        curr_atr_pct = (causal_atr / prior_peak) if (causal_atr > 0.0 and prior_peak > 0.0) else 0.0
-                        if curr_atr_pct > 0.0:
-                            trail_min = float(getattr(active_day_profile, "trailing_min_pct", 0.035))
-                            trail_dist = min(
-                                float(active_day_profile.trailing_drawdown_pct),
-                                max(trail_min, float(active_day_profile.trailing_atr_mult) * curr_atr_pct),
-                            )
-                        else:
-                            trail_dist = float(active_day_profile.trailing_drawdown_pct)
-                        trail_stop_px = round(max(pos.avg_cost * 1.005, prior_peak * (1.0 - trail_dist)), 4)
 
-                    hit_hard = raw_low <= hard_stop_px
+                    hit_hard = hard_stop_px is not None and raw_low <= hard_stop_px
                     hit_trail = (not hit_hard) and (trail_stop_px is not None and raw_low <= trail_stop_px)
                     if not (hit_hard or hit_trail):
                         continue
@@ -1992,10 +2020,16 @@ class BacktestEngine:
                     inst_meta_f = inst_map.get(code)
                     if inst_meta_f is not None and inst_meta_f.fundamental_risk:
                         pretrade_can_buy = False
+                pit_st_today = _pit_status_on(code, t)
                 if enable_pretrade:
-                    if block_st and (
-                        is_st_arr[item_idx]
-                        or (delist_arr[item_idx] and t >= delist_arr[item_idx])
+                    eff_is_st_today = (
+                        (pit_st_today == "ST") if pit_st_today is not None else is_st_arr[item_idx]
+                    )
+                    eff_is_delisted_today = (pit_st_today == "DELISTED") or bool(
+                        delist_arr[item_idx] and t >= delist_arr[item_idx]
+                    )
+                    if (block_st and (eff_is_st_today or eff_is_delisted_today)) or (
+                        pit_st_today == "SUSPENDED"
                     ):
                         pretrade_can_buy = False
                     if min_listing_days > 0:
@@ -2017,7 +2051,9 @@ class BacktestEngine:
                         pretrade_can_buy = False
 
                 pretrade_blocked = not pretrade_can_buy
-                raw_close = float(arr.raw_close_or_adj[pos_idx])
+                raw_close = float(arr.raw_close[pos_idx])
+                if raw_close <= 0.0:
+                    continue
                 pos_obj = positions.get(code)
 
                 if (pos_idx + 1) < min_history_bars:
@@ -2046,7 +2082,7 @@ class BacktestEngine:
                 total_score = float(score_arrs[item_idx][pos_idx])
                 safe_atr_raw = float(arr.atr_raw[pos_idx])
                 can_buy_today = bool(base_can_buy_arr[item_idx][pos_idx]) and pretrade_can_buy
-                can_sell_today = bool(base_can_sell_arr[item_idx][pos_idx])
+                can_sell_today = bool(base_can_sell_arr[item_idx][pos_idx]) and (pit_st_today != "SUSPENDED")
 
                 hard_stop_triggered = False
                 trailing_stop_triggered = False
@@ -2061,53 +2097,43 @@ class BacktestEngine:
                     trailing_activated = bool(pos_obj.trailing_activated)
                     avg_cost = float(pos_obj.avg_cost)
                     if avg_cost > 0.0 and raw_close > 0.0:
-                        entry_atr = pos_obj.entry_atr if pos_obj.entry_atr > 0.0 else safe_atr_raw
-                        entry_atr_pct = (entry_atr / avg_cost) if entry_atr > 0.0 else 0.0
-                        if entry_atr_pct > 0.0:
-                            hard_dist = min(
-                                hard_stop_pct_prof,
-                                max(hard_min_prof, hard_atr_mult_prof * entry_atr_pct),
-                            )
-                        else:
-                            hard_dist = hard_stop_pct_prof
-                        hard_stop_price = round(max(0.001, avg_cost * (1.0 - hard_dist)), 4)
-                        hard_stop_triggered = raw_close <= hard_stop_price
-
-                        peak = max(pos_obj.peak_price, avg_cost, raw_close)
-                        trailing_activated = trailing_activated or (
-                            ((peak - avg_cost) / avg_cost) >= trail_act_pct_prof
-                        )
-                        if trailing_activated:
-                            curr_atr_pct = (
-                                (safe_atr_raw / peak) if (safe_atr_raw > 0.0 and peak > 0.0) else 0.0
-                            )
-                            if curr_atr_pct > 0.0:
-                                trail_dist = min(
-                                    trail_dd_pct_prof,
-                                    max(trail_min_prof, trail_atr_mult_prof * curr_atr_pct),
-                                )
-                            else:
-                                trail_dist = trail_dd_pct_prof
-                            trailing_stop_price = round(
-                                max(avg_cost * 1.005, peak * (1.0 - trail_dist)), 4
-                            )
-                            trailing_stop_triggered = raw_close <= trailing_stop_price
-
-                        if enable_time_stop and not hard_stop_triggered and not trailing_stop_triggered:
+                        if enable_time_stop:
                             if pos_obj.entry_date in cal_pos_map:
                                 held_days = max(0, cal_idx - cal_pos_map[pos_obj.entry_date])
                             else:
                                 ed_dt = _parse_iso_date(pos_obj.entry_date)
                                 td_dt = t_iso_dt or _parse_iso_date(t)
                                 held_days = (td_dt - ed_dt).days if (td_dt and ed_dt) else 0
-                            curr_pnl = (raw_close - avg_cost) / avg_cost
-                            if (
-                                held_days >= time_stop_days
-                                and curr_pnl < time_stop_min_pnl
-                                and total_score < time_stop_max_score
-                            ):
-                                time_stop_triggered = True
-
+                        else:
+                            held_days = 0
+                        (
+                            hard_stop_triggered,
+                            trailing_stop_triggered,
+                            time_stop_triggered,
+                            trailing_activated,
+                            hard_stop_price,
+                            trailing_stop_price,
+                        ) = evaluate_position_stops(
+                            avg_cost=avg_cost,
+                            peak_price=float(pos_obj.peak_price),
+                            current_price=raw_close,
+                            entry_atr=float(pos_obj.entry_atr),
+                            current_atr=safe_atr_raw,
+                            already_trailing_activated=trailing_activated,
+                            hard_stop_pct=hard_stop_pct_prof,
+                            hard_stop_min_pct=hard_min_prof,
+                            hard_stop_atr_mult=hard_atr_mult_prof,
+                            trailing_activate_pct=trail_act_pct_prof,
+                            trailing_drawdown_pct=trail_dd_pct_prof,
+                            trailing_min_pct=trail_min_prof,
+                            trailing_atr_mult=trail_atr_mult_prof,
+                            enable_time_stop=enable_time_stop,
+                            held_days=held_days,
+                            time_stop_days=time_stop_days,
+                            time_stop_min_pnl=time_stop_min_pnl,
+                            time_stop_max_score=time_stop_max_score,
+                            current_score=total_score,
+                        )
                     if trailing_activated:
                         pos_obj.trailing_activated = True
 
@@ -2440,6 +2466,11 @@ class BacktestEngine:
             preindexed_bars=prepared.preindexed_risk_bars or None,
         )
 
+        execution_bias_note = (
+            "close 模式假设 14:30 决策可按当日收盘价成交，存在尾盘执行滑点与同bar乐观偏差，请结合 next_open 结果评估。"
+            if fill_mode == "close"
+            else ""
+        )
         return BacktestResult(
             start_date=calendar[0],
             end_date=calendar[-1],
@@ -2454,6 +2485,7 @@ class BacktestEngine:
             out_of_sample_metrics=out_of_sample_metrics,
             regime_breakdown=regime_breakdown,
             risk_attribution=risk_attribution,
+            execution_bias_note=execution_bias_note,
         )
 
     def _resolve_profile(
@@ -2485,6 +2517,8 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         enable_intraday_stop: bool | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        security_status_history: list[SecurityStatusRecord] | None = None,
+        dataset_hash: str | None = None,
     ) -> BacktestResult:
         """Run a causal day-by-day backtest and compute full metrics & comparison curves."""
         if end_date and start_date > end_date:
@@ -2514,6 +2548,8 @@ class BacktestEngine:
             instruments_by_code=instruments_by_code,
             enable_intraday_stop=enable_intraday_stop,
             pit_snapshots=pit_snapshots,
+            security_status_history=security_status_history,
+            dataset_hash=dataset_hash,
         )
 
     def compare_scoring_modes(
@@ -2723,7 +2759,8 @@ class BacktestEngine:
         survives = all(r.excess_return > 0.0 for r in rows)
         summary = (
             f"次日开盘相对尾盘收益衰减 {decay:+.2%}；开启盘中止损路径近似影响 {stop_drag:+.2%}；"
-            f"4种执行假设下基准超额{'均保持为正' if survives else '存在转负场景，需警惕尾盘执行滑点'}。"
+            f"4种执行假设下历史样本内基准超额"
+            f"{'均保持为正（仅反映执行敏感性，不代表样本外稳健性）' if survives else '存在转负场景，需警惕尾盘执行滑点与过拟合风险'}。"
         )
         return ExecutionGapComparison(
             start_date=res_c.start_date,
@@ -2771,7 +2808,12 @@ class BacktestEngine:
             corporate_actions_by_code=corporate_actions_by_code,
         )
 
-        rows: list[dict[str, Any]] = []
+        from astock_quant.research.experiments import (
+            compute_deflated_sharpe_ratio,
+            compute_return_moments,
+        )
+
+        raw_runs: list[tuple[float, float, BacktestResult]] = []
         for buy_offset in (-4.0, 0.0, 4.0):
             shifted_thresholds: dict[str, float] = {}
             for regime_key, base_val in base_profile.regime_buy_threshold.items():
@@ -2808,15 +2850,44 @@ class BacktestEngine:
                     instruments_by_code=instruments_by_code,
                     pit_snapshots=pit_snapshots,
                 )
-                rows.append(
-                    {
-                        "buy_offset": buy_offset,
-                        "stop_pct": new_stop_pct,
-                        "total_return": res.metrics.total_return,
-                        "annual_return": res.metrics.annual_return,
-                        "max_drawdown": res.metrics.max_drawdown,
-                        "sharpe_ratio": res.metrics.sharpe_ratio,
-                        "trade_count": res.metrics.trade_count,
-                    }
-                )
+                raw_runs.append((buy_offset, new_stop_pct, res))
+
+        trial_count = max(1, len(raw_runs))
+        sharpe_vals = [
+            float(r.metrics.sharpe_ratio)
+            for _, _, r in raw_runs
+            if math.isfinite(float(r.metrics.sharpe_ratio))
+        ]
+        sr_std = float(np.std(sharpe_vals, ddof=1)) if len(sharpe_vals) >= 2 else 0.45
+        if not math.isfinite(sr_std) or sr_std <= 1e-6:
+            sr_std = 0.45
+        in_sample_warning = (
+            f"参数敏感性网格属于样本内多重检验（共 {trial_count} 组参数），"
+            "请结合 DSR 与样本外走步检验评估过拟合风险，切勿直接按最优行挑参。"
+        )
+
+        rows: list[dict[str, Any]] = []
+        for buy_offset, new_stop_pct, res in raw_runs:
+            n_obs, skew, kurt = compute_return_moments(res.equity_curve)
+            dsr = compute_deflated_sharpe_ratio(
+                observed_sharpe=float(res.metrics.sharpe_ratio),
+                n_obs=n_obs,
+                skew=skew,
+                kurtosis=kurt,
+                trial_count=trial_count,
+                sr_std_across_trials=sr_std,
+            )
+            rows.append(
+                {
+                    "buy_offset": buy_offset,
+                    "stop_pct": new_stop_pct,
+                    "total_return": res.metrics.total_return,
+                    "annual_return": res.metrics.annual_return,
+                    "max_drawdown": res.metrics.max_drawdown,
+                    "sharpe_ratio": res.metrics.sharpe_ratio,
+                    "trade_count": res.metrics.trade_count,
+                    "dsr": dsr,
+                    "in_sample_warning": in_sample_warning,
+                }
+            )
         return rows
