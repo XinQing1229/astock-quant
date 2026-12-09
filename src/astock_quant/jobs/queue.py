@@ -8,18 +8,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
+from astock_quant.jobs.registry import DEFAULT_JOB_LOCK_CLASS, get_default_lock_class
 from astock_quant.models import AsyncJobRecord, JobLockClass, JobStatus
+from astock_quant.storage.maintenance import pid_is_alive
 from astock_quant.time_utils import CN_TZ, now_cn, now_cn_iso
-
-DEFAULT_JOB_LOCK_CLASS: dict[str, JobLockClass] = {
-    "run_backtest": JobLockClass.CPU_READONLY,
-    "run_factor_lab": JobLockClass.CPU_READONLY,
-    "run_walk_forward": JobLockClass.CPU_READONLY,
-    "sync_market": JobLockClass.DATA_WRITE,
-    "sync_universe": JobLockClass.DATA_WRITE,
-    "vacuum_db": JobLockClass.MAINTENANCE_EXCLUSIVE,
-    "restore_db": JobLockClass.MAINTENANCE_EXCLUSIVE,
-}
 
 _OPS_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS async_jobs (
@@ -154,7 +146,7 @@ class JobQueue:
         now_dt: datetime | None = None,
     ) -> tuple[AsyncJobRecord, bool]:
         """Enqueue a job with active-job deduplication and post-completion cooldown."""
-        eff_lock = lock_class or DEFAULT_JOB_LOCK_CLASS.get(job_type, JobLockClass.CPU_READONLY)
+        eff_lock = lock_class or get_default_lock_class(job_type)
         eff_dedupe = (dedupe_key or "").strip() or None
         cur_dt = now_dt or now_cn()
         if cur_dt.tzinfo is None:
@@ -286,7 +278,7 @@ class JobQueue:
                 WHERE status = 'queued'
                   AND lock_class IN ({placeholders})
                   AND (not_before IS NULL OR not_before <= ?)
-                ORDER BY created_at ASC
+                ORDER BY CASE WHEN job_type = 'preclose_refresh' THEN 0 ELSE 1 END, created_at ASC
                 LIMIT 1
                 """,
                 (*allowed, cur_iso),
@@ -423,13 +415,91 @@ class JobQueue:
                 ),
             )
 
+    @staticmethod
+    def _pid_is_alive(pid: int | None) -> bool:
+        if pid is None or pid <= 0:
+            return True
+        return pid_is_alive(int(pid))
+
+    def refresh_active_heartbeats(self, *, now_dt: datetime | None = None) -> int:
+        """Refresh heartbeat_at for running jobs whose worker_pid is still alive (used on clock jumps)."""
+        cur_dt = now_dt or now_cn()
+        if cur_dt.tzinfo is None:
+            cur_dt = cur_dt.replace(tzinfo=CN_TZ)
+        cur_iso = cur_dt.isoformat()
+        refreshed = 0
+
+        with self._connect(write=True) as conn:
+            rows = conn.execute(
+                "SELECT job_id, worker_pid FROM async_jobs WHERE status = 'running'"
+            ).fetchall()
+            for r in rows:
+                wpid = int(r["worker_pid"]) if r["worker_pid"] is not None else None
+                if wpid is not None and not self._pid_is_alive(wpid):
+                    continue
+                conn.execute(
+                    "UPDATE async_jobs SET heartbeat_at = ? WHERE job_id = ? AND status = 'running'",
+                    (cur_iso, str(r["job_id"])),
+                )
+                refreshed += 1
+        return refreshed
+
+    def expire_stale_preclose_jobs(self, *, now_dt: datetime | None = None) -> list[str]:
+        """Cancel queued preclose_refresh jobs whose 14:30-14:55 trading window has elapsed after wake-up."""
+        cur_dt = now_dt or now_cn()
+        if cur_dt.tzinfo is None:
+            cur_dt = cur_dt.replace(tzinfo=CN_TZ)
+        cur_iso = cur_dt.isoformat()
+        expired_ids: list[str] = []
+
+        with self._connect(write=True) as conn:
+            rows = conn.execute(
+                """
+                SELECT job_id, created_at FROM async_jobs
+                WHERE status = 'queued' AND job_type = 'preclose_refresh'
+                """
+            ).fetchall()
+            for r in rows:
+                raw_created = str(r["created_at"] or "")
+                try:
+                    created_dt = datetime.fromisoformat(raw_created)
+                except ValueError:
+                    continue
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=CN_TZ)
+                else:
+                    created_dt = created_dt.astimezone(CN_TZ)
+
+                local_cur = cur_dt.astimezone(CN_TZ)
+                past_date = created_dt.date() < local_cur.date()
+                crossed_window = (
+                    created_dt.date() == local_cur.date()
+                    and (created_dt.hour, created_dt.minute) < (14, 55)
+                    and (local_cur.hour, local_cur.minute) >= (14, 55)
+                )
+                if past_date or crossed_window:
+                    jid = str(r["job_id"])
+                    conn.execute(
+                        """
+                        UPDATE async_jobs
+                        SET status = 'cancelled',
+                            stage = 'expired_after_clock_jump',
+                            error_message = '检测到系统休眠唤醒时钟跳跃且已跨出 14:30–14:55 交易窗口，已自动取消过期尾盘任务',
+                            finished_at = ?
+                        WHERE job_id = ? AND status = 'queued'
+                        """,
+                        (cur_iso, jid),
+                    )
+                    expired_ids.append(jid)
+        return expired_ids
+
     def reclaim_stale_jobs(
         self,
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 60.0,
         *,
         now_dt: datetime | None = None,
     ) -> list[str]:
-        """Mark running jobs with stale heartbeats (> timeout_sec) as failed."""
+        """Mark running jobs with dead worker_pid or stale heartbeats (> timeout_sec) as failed."""
         cur_dt = now_dt or now_cn()
         if cur_dt.tzinfo is None:
             cur_dt = cur_dt.replace(tzinfo=CN_TZ)
@@ -438,20 +508,28 @@ class JobQueue:
 
         with self._connect(write=True) as conn:
             rows = conn.execute(
-                "SELECT job_id, heartbeat_at, started_at FROM async_jobs WHERE status = 'running'"
+                "SELECT job_id, worker_pid, heartbeat_at, started_at FROM async_jobs WHERE status = 'running'"
             ).fetchall()
             for r in rows:
+                wpid = int(r["worker_pid"]) if r["worker_pid"] is not None else None
+                pid_dead = wpid is not None and not self._pid_is_alive(wpid)
+                hb_stale = False
                 ts_raw = r["heartbeat_at"] or r["started_at"]
-                if not ts_raw:
-                    continue
-                try:
-                    hb_dt = datetime.fromisoformat(str(ts_raw))
-                    if hb_dt.tzinfo is None:
-                        hb_dt = hb_dt.replace(tzinfo=CN_TZ)
-                except ValueError:
-                    continue
-                if (cur_dt - hb_dt).total_seconds() > float(timeout_sec):
+                if ts_raw:
+                    try:
+                        hb_dt = datetime.fromisoformat(str(ts_raw))
+                        if hb_dt.tzinfo is None:
+                            hb_dt = hb_dt.replace(tzinfo=CN_TZ)
+                        hb_stale = (cur_dt - hb_dt).total_seconds() > float(timeout_sec)
+                    except ValueError:
+                        pass
+                if pid_dead or hb_stale:
                     jid = str(r["job_id"])
+                    err_msg = (
+                        "worker_interrupted"
+                        if pid_dead
+                        else f"Worker 心跳超时（>{int(timeout_sec)}s），已自动回收"
+                    )
                     conn.execute(
                         """
                         UPDATE async_jobs
@@ -461,7 +539,7 @@ class JobQueue:
                             finished_at = ?
                         WHERE job_id = ? AND status = 'running'
                         """,
-                        (f"Worker 心跳超时（>{int(timeout_sec)}s），已自动回收", cur_iso, jid),
+                        (err_msg, cur_iso, jid),
                     )
                     reclaimed.append(jid)
         return reclaimed

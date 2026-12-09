@@ -33,8 +33,9 @@ class JobWorker:
         *,
         db_path: Path | str | None = None,
         infra_config: AppConfig | None = None,
-        stale_timeout_sec: float = 180.0,
+        stale_timeout_sec: float = 60.0,
         use_subprocess_for_cpu: bool = False,
+        managed_by_supervisor: bool = False,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.infra_config = infra_config or load_infra_config()
@@ -42,6 +43,7 @@ class JobWorker:
         self.queue = JobQueue(ops_db_path, busy_timeout_ms=self.infra_config.database.busy_timeout_ms)
         self.stale_timeout_sec = float(stale_timeout_sec)
         self.use_subprocess_for_cpu = bool(use_subprocess_for_cpu)
+        self.managed_by_supervisor = bool(managed_by_supervisor)
         self.now_fn = now_fn
         self._active_procs: dict[str, subprocess.Popen[Any]] = {}
 
@@ -87,7 +89,13 @@ class JobWorker:
         """Execute an already-claimed job with lock discipline and window-yield handling."""
         cur_dt = self.now_fn() if self.now_fn else None
 
-        if job.lock_class == JobLockClass.DATA_WRITE and is_in_trading_yield_window(cur_dt):
+        force_in_window = bool((job.payload or {}).get("force_in_window", False))
+        if (
+            job.lock_class == JobLockClass.DATA_WRITE
+            and job.job_type != "preclose_refresh"
+            and not force_in_window
+            and is_in_trading_yield_window(cur_dt)
+        ):
             nb = next_post_window_iso(cur_dt)
             self.queue.requeue_with_not_before(job.job_id, nb, stage="yielded_for_trading_window")
             return self.queue.get_job(job.job_id) or job
@@ -146,7 +154,16 @@ class JobWorker:
         """Reclaim stale jobs, claim at most one queued job, and execute it."""
         cur_dt = self.now_fn() if self.now_fn else None
         self.queue.reclaim_stale_jobs(timeout_sec=self.stale_timeout_sec, now_dt=cur_dt)
-        job = self.queue.claim_next_job(worker_pid=os.getpid(), now_dt=cur_dt)
+        claim_classes = (
+            [JobLockClass.CPU_READONLY, JobLockClass.DATA_WRITE]
+            if self.managed_by_supervisor
+            else None
+        )
+        job = self.queue.claim_next_job(
+            worker_pid=os.getpid(),
+            lock_classes=claim_classes,
+            now_dt=cur_dt,
+        )
         if job is None:
             return None
         if job.lock_class == JobLockClass.CPU_READONLY and self.use_subprocess_for_cpu:
@@ -169,6 +186,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="Run at most one queued job and exit")
     parser.add_argument("--run-job-id", type=str, default=None, help="Execute a specific claimed job ID")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="Polling interval in seconds")
+    parser.add_argument(
+        "--managed-by-supervisor",
+        action="store_true",
+        help="Delegate MAINTENANCE_EXCLUSIVE jobs to parent ProcessSupervisor",
+    )
     args = parser.parse_args(argv)
 
     infra_cfg = load_infra_config()
@@ -180,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
         db_path=db_path,
         infra_config=infra_cfg,
         use_subprocess_for_cpu=(args.run_job_id is None),
+        managed_by_supervisor=bool(
+            args.managed_by_supervisor or os.environ.get("ASTOCK_MANAGED_BY_SUPERVISOR") == "1"
+        ),
     )
 
     if args.run_job_id:

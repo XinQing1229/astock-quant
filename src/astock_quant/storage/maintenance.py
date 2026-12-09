@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -11,10 +12,14 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from astock_quant.storage.migrations import LATEST_SCHEMA_VERSION
-from astock_quant.time_utils import now_cn, today_cn
+from astock_quant.time_utils import now_cn, now_cn_iso, today_cn
+
+_HELD_LOCK_MUTEX = threading.Lock()
+_HELD_EXCLUSIVE_LOCKS: dict[tuple[Path, int], int] = {}
 
 
-def _pid_is_alive(pid: int) -> bool:
+def pid_is_alive(pid: int) -> bool:
+    """Return True if a local process with `pid` currently exists."""
     if pid <= 0:
         return False
     try:
@@ -26,6 +31,37 @@ def _pid_is_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+_pid_is_alive = pid_is_alive
+
+
+def validate_backup_file(
+    backup_path: Path | str,
+    *,
+    require_schema_compatible: bool = True,
+) -> Path:
+    """Validate that `backup_path` exists, passes SQLite integrity_check, and is schema-compatible."""
+    backup = Path(str(backup_path or "").strip())
+    if not str(backup) or not backup.exists() or not backup.is_file():
+        raise FileNotFoundError(f"备份文件不存在: {backup_path}")
+
+    ok, msg = verify_sqlite_file(backup, full_check=True)
+    if not ok:
+        raise ValueError(f"备份文件完整性校验失败 ({backup}): {msg}")
+
+    if require_schema_compatible:
+        b_conn = sqlite3.connect(str(backup), timeout=15.0)
+        try:
+            ver_row = b_conn.execute("PRAGMA user_version").fetchone()
+            b_ver = int(ver_row[0]) if ver_row else 0
+            if b_ver > LATEST_SCHEMA_VERSION:
+                raise ValueError(
+                    f"备份 Schema 版本 (v{b_ver}) 高于当前程序支持上限 (v{LATEST_SCHEMA_VERSION})，拒绝恢复。"
+                )
+        finally:
+            b_conn.close()
+    return backup
 
 
 def _is_stale_lock_payload(lock_path: Path, default_ttl_sec: int) -> bool:
@@ -62,11 +98,34 @@ def acquire_maintenance_lock(
     target = Path(db_path)
     lock_path = target.parent / ".maintenance.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_key = (lock_path.resolve(), threading.get_ident())
+
+    if exclusive:
+        with _HELD_LOCK_MUTEX:
+            depth = _HELD_EXCLUSIVE_LOCKS.get(lock_key, 0)
+            if depth > 0:
+                _HELD_EXCLUSIVE_LOCKS[lock_key] = depth + 1
+                reentered = True
+            else:
+                reentered = False
+        if reentered:
+            try:
+                yield lock_path
+            finally:
+                with _HELD_LOCK_MUTEX:
+                    cur_depth = _HELD_EXCLUSIVE_LOCKS.get(lock_key, 0)
+                    if cur_depth <= 1:
+                        _HELD_EXCLUSIVE_LOCKS.pop(lock_key, None)
+                    else:
+                        _HELD_EXCLUSIVE_LOCKS[lock_key] = cur_depth - 1
+            return
+
     mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
     deadline = time.monotonic() + max(0.1, float(timeout_sec))
 
     fh = lock_path.open("a+", encoding="utf-8")
     acquired = False
+    registered_exclusive = False
     try:
         while True:
             try:
@@ -102,8 +161,18 @@ def acquire_maintenance_lock(
             )
             fh.flush()
             os.fsync(fh.fileno())
+            with _HELD_LOCK_MUTEX:
+                _HELD_EXCLUSIVE_LOCKS[lock_key] = _HELD_EXCLUSIVE_LOCKS.get(lock_key, 0) + 1
+                registered_exclusive = True
         yield lock_path
     finally:
+        if registered_exclusive:
+            with _HELD_LOCK_MUTEX:
+                cur_depth = _HELD_EXCLUSIVE_LOCKS.get(lock_key, 0)
+                if cur_depth <= 1:
+                    _HELD_EXCLUSIVE_LOCKS.pop(lock_key, None)
+                else:
+                    _HELD_EXCLUSIVE_LOCKS[lock_key] = cur_depth - 1
         if acquired:
             if exclusive:
                 try:
@@ -162,25 +231,10 @@ def restore_database_from_backup(
     from astock_quant.storage.db import clear_verified_schema_cache
 
     target = Path(target_db_path)
-    backup = Path(backup_path)
-    if not backup.exists():
-        raise FileNotFoundError(f"备份文件不存在: {backup}")
-
-    ok, msg = verify_sqlite_file(backup, full_check=True)
-    if not ok:
-        raise ValueError(f"备份文件完整性校验失败 ({backup}): {msg}")
-
-    if require_schema_compatible:
-        b_conn = sqlite3.connect(str(backup), timeout=15.0)
-        try:
-            ver_row = b_conn.execute("PRAGMA user_version").fetchone()
-            b_ver = int(ver_row[0]) if ver_row else 0
-            if b_ver > LATEST_SCHEMA_VERSION:
-                raise ValueError(
-                    f"备份 Schema 版本 (v{b_ver}) 高于当前程序支持上限 (v{LATEST_SCHEMA_VERSION})，拒绝恢复。"
-                )
-        finally:
-            b_conn.close()
+    backup = validate_backup_file(
+        backup_path,
+        require_schema_compatible=require_schema_compatible,
+    )
 
     with acquire_maintenance_lock(target, exclusive=True):
         safety_path: Path | None = None

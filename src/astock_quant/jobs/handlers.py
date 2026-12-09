@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -7,13 +8,16 @@ from typing import Any, Callable
 from astock_quant.config import AppConfig, load_infra_config
 from astock_quant.data.universe import resolve_draft_universe_items
 from astock_quant.jobs.queue import is_in_trading_yield_window, next_post_window_iso
+from astock_quant.jobs.registry import JobType, resolve_job_spec
 from astock_quant.models import AsyncJobRecord
 from astock_quant.service import QuantService
 from astock_quant.storage.db import QuantDB
 from astock_quant.storage.maintenance import (
+    prune_ephemeral_tables,
     restore_database_from_backup,
     vacuum_sqlite_database,
 )
+from astock_quant.storage.releases import ReleaseRepository
 
 
 class TradingWindowYield(Exception):
@@ -25,15 +29,47 @@ class TradingWindowYield(Exception):
         self.remaining_codes = list(remaining_codes or [])
 
 
+@dataclass
+class JobExecutionContext:
+    """Execution context passed to registered async job handlers."""
+
+    job: AsyncJobRecord
+    db: QuantDB
+    eff_db_path: Path
+    eff_ops_db_path: Path
+    cfg: AppConfig
+    payload: dict[str, Any]
+    report: Callable[[int, str], None]
+    now_fn: Callable[[], datetime] | None
+
+
+def _sanitize_json_value(obj: Any) -> Any:
+    """Recursively replace NaN/Inf floats with None for strict JSON serialization."""
+    import math
+
+    if isinstance(obj, float):
+        return None if (math.isnan(obj) or math.isinf(obj)) else obj
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_value(v) for v in obj]
+    return obj
+
+
 def _build_service_for_job(
     db: QuantDB,
     infra_config: AppConfig,
     payload: dict[str, Any],
 ) -> QuantService:
+    source = str(payload.get("source") or "").strip().lower()
     draft_id = payload.get("draft_id")
     release_id = payload.get("release_id")
-    if draft_id:
-        return QuantService.for_draft(db, infra_config, draft_id=str(draft_id))
+    if source == "draft" or draft_id:
+        return QuantService.for_draft(
+            db,
+            infra_config,
+            draft_id=str(draft_id or "default"),
+        )
     return QuantService.for_release(
         db,
         infra_config,
@@ -41,147 +77,441 @@ def _build_service_for_job(
     )
 
 
+def _handle_preclose_refresh(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "loading_bars")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    account = str(ctx.payload.get("account", "paper"))
+    profile_name = ctx.payload.get("profile_name")
+    auto_sync_stale = bool(ctx.payload.get("auto_sync_stale", True))
+    ctx.report(35, "fetching_quotes")
+    report = svc.generate_decision(
+        account=account,
+        mode="preclose",
+        profile_name=profile_name,
+        save_report=True,
+        update_nav=False,
+        notify=False,
+        auto_sync_stale=auto_sync_stale,
+        force_data_gate=bool(ctx.payload.get("force_data_gate", False)),
+    )
+    ctx.report(85, "allocating_orders")
+    actionable_cnt = sum(
+        1 for o in report.orders if o.executable and o.delta_shares != 0 and o.side is not None
+    )
+    ctx.report(100, "completed")
+    return {
+        "account": report.account,
+        "mode": report.mode,
+        "as_of_date": report.as_of_date,
+        "release_id": report.release_id,
+        "version_tag": report.version_tag,
+        "generated_at": report.generated_at,
+        "is_intraday_preview": report.is_intraday_preview,
+        "actionable_count": actionable_cnt,
+    }
+
+
+def _handle_sync_market(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(5, "loading_universe")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    items = svc.list_tracked_items()
+    remaining_filter = ctx.payload.get("remaining_codes")
+    if remaining_filter:
+        rem_set = set(str(c) for c in remaining_filter)
+        items = [it for it in items if it.code in rem_set]
+
+    def _should_yield() -> bool:
+        return is_in_trading_yield_window(ctx.now_fn() if ctx.now_fn else None)
+
+    if _should_yield():
+        raise TradingWindowYield(
+            next_post_window_iso(ctx.now_fn() if ctx.now_fn else None),
+            remaining_codes=[it.code for it in items],
+        )
+
+    ctx.report(20, "syncing_bars")
+    report = svc.market_data.sync_market_data(
+        items,
+        include_benchmark=bool(ctx.payload.get("include_benchmark", True)),
+        force_full=bool(ctx.payload.get("force_full", False)),
+        preferred_source=ctx.payload.get("preferred_source"),
+        sync_calendar_online=bool(ctx.payload.get("sync_calendar_online", True)),
+        batch_size=int(ctx.payload.get("batch_size", 100)),
+        should_yield=_should_yield,
+    )
+    if report.yielded_for_window:
+        raise TradingWindowYield(
+            next_post_window_iso(ctx.now_fn() if ctx.now_fn else None),
+            remaining_codes=report.remaining_codes,
+        )
+    ctx.report(100, "completed")
+    return report.model_dump()
+
+
+def _handle_sync_universe(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "resolving_universe")
+    presets = ctx.payload.get("presets")
+    include_etfs = bool(ctx.payload.get("include_etfs", True))
+    defensive_etfs_only = bool(
+        ctx.payload.get("defensive_etfs_only", ctx.cfg.universe.defensive_etfs_only)
+    )
+    exclude_beijing_exchange = bool(
+        ctx.payload.get("exclude_beijing_exchange", ctx.cfg.universe.exclude_beijing_exchange)
+    )
+    items = resolve_draft_universe_items(
+        ctx.db,
+        presets=presets,
+        include_etfs=include_etfs,
+        defensive_etfs_only=defensive_etfs_only,
+        exclude_beijing_exchange=exclude_beijing_exchange,
+        style_benchmarks=ctx.cfg.market.style_benchmarks,
+    )
+    resolved_dicts = [it.model_dump(mode="json") for it in items]
+    draft_revision: int | None = None
+    if bool(ctx.payload.get("update_draft", False)):
+        ctx.report(75, "updating_draft")
+        repo = ReleaseRepository(ctx.db)
+        draft_id = str(ctx.payload.get("draft_id", "default"))
+        draft = repo.get_draft(draft_id)
+        expected_rev = (
+            int(ctx.payload["expected_revision"])
+            if ctx.payload.get("expected_revision") is not None
+            else draft.revision
+        )
+        new_spec = dict(draft.universe_spec_json or {})
+        if presets is not None:
+            new_spec["presets"] = list(presets)
+        new_spec["include_etfs"] = include_etfs
+        new_spec["defensive_etfs_only"] = defensive_etfs_only
+        new_spec["exclude_beijing_exchange"] = exclude_beijing_exchange
+        saved = repo.save_draft(
+            draft.model_copy(
+                update={
+                    "universe_spec_json": new_spec,
+                    "resolved_universe_json": resolved_dicts,
+                }
+            ),
+            expected_revision=expected_rev,
+        )
+        draft_revision = saved.revision
+    ctx.report(100, "completed")
+    return {
+        "resolved_count": len(items),
+        "draft_revision": draft_revision,
+        "resolved_universe_json": resolved_dicts,
+    }
+
+
+def _handle_screen_fundamentals(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(15, "screening_fundamentals")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    codes = ctx.payload.get("codes")
+    if codes is None:
+        codes = [it.code for it in svc.list_tracked_items()]
+    res = svc.refresh_fundamental_risk(
+        codes=codes,
+        as_of_date=ctx.payload.get("as_of_date"),
+        update_latest_snapshot=bool(ctx.payload.get("update_latest_snapshot", True)),
+    )
+    ctx.report(100, "completed")
+    return res
+
+
+def _handle_backfill_snapshots(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(15, "backfilling_snapshots")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    res = svc.backfill_universe_snapshots(
+        start_date=str(ctx.payload.get("start_date", "2020-01-01")),
+        end_date=ctx.payload.get("end_date"),
+        presets=ctx.payload.get("presets"),
+        universe_name=ctx.payload.get("universe_name"),
+        include_fundamental_risk=bool(ctx.payload.get("include_fundamental_risk", False)),
+    )
+    ctx.report(100, "completed")
+    return res
+
+
+def _handle_run_backtest(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_backtest")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    res = svc.run_backtest(
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        initial_capital=ctx.payload.get("initial_capital"),
+        fill_mode=str(ctx.payload.get("fill_mode", "close")),
+        profile_name=ctx.payload.get("profile_name"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        codes=ctx.payload.get("codes"),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        enable_intraday_stop=ctx.payload.get("enable_intraday_stop"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+    )
+    saved_exp_dict: dict[str, Any] | None = None
+    if bool(ctx.payload.get("save_experiment", False)):
+        ctx.report(90, "saving_experiment")
+        saved_exp = svc.save_experiment(
+            res,
+            tag=str(ctx.payload.get("exp_tag") or ""),
+            split_type=str(ctx.payload.get("split_type") or "full"),
+            notes=str(ctx.payload.get("notes") or ""),
+        )
+        saved_exp_dict = saved_exp.model_dump(mode="json")
+    ctx.report(100, "completed")
+    return _sanitize_json_value(
+        {
+            "kind": "backtest",
+            "source": "draft" if svc.is_draft else "release",
+            "version_tag": svc.release_version_tag,
+            "start_date": res.start_date,
+            "end_date": res.end_date,
+            "initial_capital": res.initial_capital,
+            "profile_name": res.profile_name,
+            "scoring_mode": res.scoring_mode,
+            "fill_mode": res.fill_mode,
+            "metrics": res.metrics.model_dump(mode="json"),
+            "in_sample_metrics": (
+                res.in_sample_metrics.model_dump(mode="json")
+                if res.in_sample_metrics is not None
+                else None
+            ),
+            "out_of_sample_metrics": (
+                res.out_of_sample_metrics.model_dump(mode="json")
+                if res.out_of_sample_metrics is not None
+                else None
+            ),
+            "regime_breakdown": {
+                k: v.model_dump(mode="json") for k, v in res.regime_breakdown.items()
+            },
+            "risk_attribution": (
+                res.risk_attribution.model_dump(mode="json")
+                if res.risk_attribution is not None
+                else None
+            ),
+            "equity_curve": list(res.equity_curve),
+            "trade_count": len(res.trades),
+            "execution_bias_note": res.execution_bias_note,
+            "saved_experiment": saved_exp_dict,
+        }
+    )
+
+
+def _handle_compare_fills(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "comparing_execution_modes")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    gap = svc.compare_execution_modes(
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        initial_capital=ctx.payload.get("initial_capital"),
+        profile_name=ctx.payload.get("profile_name"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        codes=ctx.payload.get("codes"),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+    )
+    ctx.report(100, "completed")
+    out = gap.model_dump(mode="json")
+    out["kind"] = "compare_fills"
+    out["source"] = "draft" if svc.is_draft else "release"
+    out["version_tag"] = svc.release_version_tag
+    return _sanitize_json_value(out)
+
+
+def _handle_sensitivity(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_sensitivity_check")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    rows = svc.run_sensitivity_check(
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        initial_capital=ctx.payload.get("initial_capital"),
+        fill_mode=str(ctx.payload.get("fill_mode", "close")),
+        profile_name=ctx.payload.get("profile_name"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        codes=ctx.payload.get("codes"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+    )
+    ctx.report(100, "completed")
+    return _sanitize_json_value(
+        {
+            "kind": "sensitivity",
+            "source": "draft" if svc.is_draft else "release",
+            "version_tag": svc.release_version_tag,
+            "start_date": ctx.payload.get("start_date") or svc.config.backtest.default_start_date,
+            "end_date": ctx.payload.get("end_date") or "",
+            "profile_name": ctx.payload.get("profile_name") or svc.config.strategy.active_profile,
+            "scoring_mode": ctx.payload.get("scoring_mode") or svc.config.strategy.scoring_mode,
+            "fill_mode": str(ctx.payload.get("fill_mode", "close")),
+            "rows": rows,
+        }
+    )
+
+
+def _handle_factor_lab(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_factor_lab")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    res = svc.run_factor_lab(
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        codes=ctx.payload.get("codes"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        top_k=ctx.payload.get("top_k"),
+        include_zoo=bool(ctx.payload.get("include_zoo", False)),
+    )
+    ctx.report(100, "completed")
+    out = res.model_dump(mode="json")
+    out["kind"] = "factor_lab"
+    out["source"] = "draft" if svc.is_draft else "release"
+    out["version_tag"] = svc.release_version_tag
+    return _sanitize_json_value(out)
+
+
+def _handle_walk_forward(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_walk_forward")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    wf = svc.run_walk_forward(
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        train_days=int(ctx.payload.get("train_days", 252)),
+        test_days=int(ctx.payload.get("test_days", 126)),
+        step_days=int(ctx.payload.get("step_days", 126)),
+        window_mode=str(ctx.payload.get("window_mode", "expanding")),
+        initial_capital=ctx.payload.get("initial_capital"),
+        fill_mode=str(ctx.payload.get("fill_mode", "close")),
+        profile_name=ctx.payload.get("profile_name"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        codes=ctx.payload.get("codes"),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        enable_intraday_stop=ctx.payload.get("enable_intraday_stop"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+    )
+    saved_exp_dict = None
+    if bool(ctx.payload.get("save_experiment", False)):
+        ctx.report(90, "saving_experiment")
+        saved_exp = svc.save_walk_forward_experiment(
+            wf,
+            tag=str(ctx.payload.get("exp_tag") or ""),
+            notes=str(ctx.payload.get("notes") or ""),
+        )
+        saved_exp_dict = saved_exp.model_dump(mode="json")
+    ctx.report(100, "completed")
+    out = wf.model_dump(mode="json")
+    out["kind"] = "walk_forward"
+    out["source"] = "draft" if svc.is_draft else "release"
+    out["version_tag"] = svc.release_version_tag
+    out["saved_experiment"] = saved_exp_dict
+    return _sanitize_json_value(out)
+
+
+def _handle_data_backup(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(20, "creating_backup")
+    svc = QuantService(config=ctx.cfg, db=ctx.db)
+    dest_path = ctx.payload.get("dest_path")
+    backup_file = svc.backup_database(dest_path=dest_path)
+    size_bytes = backup_file.stat().st_size if backup_file.exists() else 0
+    ctx.report(100, "completed")
+    return {
+        "backup_path": str(backup_file),
+        "filename": backup_file.name,
+        "size_bytes": size_bytes,
+    }
+
+
+def _handle_data_prune(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(20, "pruning_tables")
+    res = prune_ephemeral_tables(
+        ctx.eff_db_path,
+        keep_signal_days=int(ctx.payload.get("keep_signal_days", 90)),
+        keep_intraday_days=int(ctx.payload.get("keep_intraday_days", 30)),
+        keep_async_jobs_days=int(ctx.payload.get("keep_async_jobs_days", 30)),
+        ops_db_path=ctx.eff_ops_db_path if ctx.eff_ops_db_path.exists() else None,
+        reference_date=ctx.payload.get("reference_date"),
+    )
+    ctx.report(100, "completed")
+    return res
+
+
+def _handle_data_vacuum(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(20, "vacuuming_db")
+    res = vacuum_sqlite_database(ctx.eff_db_path)
+    ctx.report(100, "completed")
+    return res
+
+
+def _handle_data_restore(ctx: JobExecutionContext) -> dict[str, Any]:
+    backup_path = ctx.payload.get("backup_path")
+    if not backup_path:
+        raise ValueError(f"{ctx.job.job_type} 作业缺少 backup_path 参数")
+    ctx.report(20, "restoring_db")
+    safety_dir = (
+        ctx.cfg.resolve_backup_dir()
+        if ctx.eff_db_path.resolve() == ctx.cfg.resolve_db_path().resolve()
+        else ctx.eff_db_path.parent / "backups"
+    )
+    res = restore_database_from_backup(
+        ctx.eff_db_path,
+        Path(str(backup_path)),
+        safety_backup_dir=safety_dir,
+    )
+    ctx.report(100, "completed")
+    return res
+
+
+JOB_HANDLERS: dict[JobType, Callable[[JobExecutionContext], dict[str, Any]]] = {
+    JobType.PRECLOSE_REFRESH: _handle_preclose_refresh,
+    JobType.SYNC_MARKET: _handle_sync_market,
+    JobType.SYNC_UNIVERSE: _handle_sync_universe,
+    JobType.SCREEN_FUNDAMENTALS: _handle_screen_fundamentals,
+    JobType.BACKFILL_SNAPSHOTS: _handle_backfill_snapshots,
+    JobType.RUN_BACKTEST: _handle_run_backtest,
+    JobType.COMPARE_FILLS: _handle_compare_fills,
+    JobType.SENSITIVITY: _handle_sensitivity,
+    JobType.RUN_FACTOR_LAB: _handle_factor_lab,
+    JobType.RUN_WALK_FORWARD: _handle_walk_forward,
+    JobType.DATA_BACKUP: _handle_data_backup,
+    JobType.DATA_PRUNE: _handle_data_prune,
+    JobType.DATA_VACUUM: _handle_data_vacuum,
+    JobType.DATA_RESTORE: _handle_data_restore,
+}
+
+
 def execute_job(
     job: AsyncJobRecord,
     *,
     db_path: Path | str | None = None,
+    ops_db_path: Path | str | None = None,
     infra_config: AppConfig | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
-    """Execute a single AsyncJobRecord and return its serializable result summary."""
+    """Execute a single AsyncJobRecord via the canonical job registry and return its result summary."""
     cfg = infra_config or load_infra_config()
     eff_db_path = Path(db_path) if db_path is not None else cfg.resolve_db_path()
+    eff_ops_db_path = Path(ops_db_path) if ops_db_path is not None else (eff_db_path.parent / "ops.db")
     db = QuantDB(
         eff_db_path,
         busy_timeout_ms=cfg.database.busy_timeout_ms,
         synchronous=cfg.database.synchronous,
     )
     payload = dict(job.payload or {})
-    jtype = job.job_type
 
     def _report(pct: int, stage: str) -> None:
         if progress_cb is not None:
             progress_cb(pct, stage)
 
-    if jtype == "sync_market":
-        _report(5, "loading_universe")
-        svc = _build_service_for_job(db, cfg, payload)
-        items = svc.list_tracked_items()
-        remaining_filter = payload.get("remaining_codes")
-        if remaining_filter:
-            rem_set = set(str(c) for c in remaining_filter)
-            items = [it for it in items if it.code in rem_set]
+    spec = resolve_job_spec(job.job_type)
+    handler = JOB_HANDLERS.get(spec.canonical_type) if spec is not None else None
+    if handler is None:
+        raise ValueError(f"Unsupported async job_type: {job.job_type!r}")
 
-        def _should_yield() -> bool:
-            return is_in_trading_yield_window(now_fn() if now_fn else None)
-
-        if _should_yield():
-            raise TradingWindowYield(
-                next_post_window_iso(now_fn() if now_fn else None),
-                remaining_codes=[it.code for it in items],
-            )
-
-        _report(20, "syncing_bars")
-        report = svc.market_data.sync_market_data(
-            items,
-            include_benchmark=bool(payload.get("include_benchmark", True)),
-            force_full=bool(payload.get("force_full", False)),
-            preferred_source=payload.get("preferred_source"),
-            sync_calendar_online=bool(payload.get("sync_calendar_online", True)),
-            batch_size=int(payload.get("batch_size", 100)),
-            should_yield=_should_yield,
-        )
-        if report.yielded_for_window:
-            raise TradingWindowYield(
-                next_post_window_iso(now_fn() if now_fn else None),
-                remaining_codes=report.remaining_codes,
-            )
-        _report(100, "completed")
-        return report.model_dump()
-
-    if jtype == "sync_universe":
-        _report(10, "resolving_universe")
-        items = resolve_draft_universe_items(
-            db,
-            presets=payload.get("presets"),
-            include_etfs=bool(payload.get("include_etfs", True)),
-            defensive_etfs_only=bool(payload.get("defensive_etfs_only", cfg.universe.defensive_etfs_only)),
-            exclude_beijing_exchange=bool(
-                payload.get("exclude_beijing_exchange", cfg.universe.exclude_beijing_exchange)
-            ),
-            style_benchmarks=cfg.market.style_benchmarks,
-        )
-        _report(100, "completed")
-        return {
-            "resolved_count": len(items),
-            "resolved_universe_json": [it.model_dump(mode="json") for it in items],
-        }
-
-    if jtype == "run_backtest":
-        _report(10, "running_backtest")
-        svc = _build_service_for_job(db, cfg, payload)
-        res = svc.run_backtest(
-            start_date=payload.get("start_date"),
-            end_date=payload.get("end_date"),
-            initial_capital=payload.get("initial_capital"),
-            fill_mode=str(payload.get("fill_mode", "close")),
-            profile_name=payload.get("profile_name"),
-            account_for_fees=str(payload.get("account_for_fees", "paper")),
-            codes=payload.get("codes"),
-            scoring_mode=payload.get("scoring_mode"),
-            enable_intraday_stop=payload.get("enable_intraday_stop"),
-            use_pit_snapshots=bool(payload.get("use_pit_snapshots", True)),
-        )
-        _report(100, "completed")
-        return {
-            "start_date": res.start_date,
-            "end_date": res.end_date,
-            "profile_name": res.profile_name,
-            "scoring_mode": res.scoring_mode,
-            "fill_mode": res.fill_mode,
-            "metrics": res.metrics.model_dump(),
-        }
-
-    if jtype == "run_factor_lab":
-        _report(10, "running_factor_lab")
-        svc = _build_service_for_job(db, cfg, payload)
-        res = svc.run_factor_lab(
-            start_date=payload.get("start_date"),
-            end_date=payload.get("end_date"),
-            scoring_mode=payload.get("scoring_mode"),
-            codes=payload.get("codes"),
-            account_for_fees=str(payload.get("account_for_fees", "paper")),
-            top_k=payload.get("top_k"),
-            include_zoo=bool(payload.get("include_zoo", False)),
-        )
-        _report(100, "completed")
-        return {
-            "start_date": res.start_date,
-            "end_date": res.end_date,
-            "scoring_mode": res.scoring_mode,
-            "symbol_count": res.symbol_count,
-            "sample_days": res.sample_days,
-            "verdict": res.verdict,
-        }
-
-    if jtype == "vacuum_db":
-        _report(20, "vacuuming_db")
-        res = vacuum_sqlite_database(eff_db_path)
-        _report(100, "completed")
-        return res
-
-    if jtype == "restore_db":
-        backup_path = payload.get("backup_path")
-        if not backup_path:
-            raise ValueError("restore_db 作业缺少 backup_path 参数")
-        _report(20, "restoring_db")
-        res = restore_database_from_backup(
-            eff_db_path,
-            Path(str(backup_path)),
-            safety_backup_dir=cfg.resolve_backup_dir(),
-        )
-        _report(100, "completed")
-        return res
-
-    raise ValueError(f"Unsupported async job_type: {jtype!r}")
+    ctx = JobExecutionContext(
+        job=job,
+        db=db,
+        eff_db_path=eff_db_path,
+        eff_ops_db_path=eff_ops_db_path,
+        cfg=cfg,
+        payload=payload,
+        report=_report,
+        now_fn=now_fn,
+    )
+    return handler(ctx)
