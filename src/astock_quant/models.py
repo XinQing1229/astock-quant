@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class AssetType(str, Enum):
@@ -101,6 +101,18 @@ class InstrumentMeta(BaseModel):
     updated_at: str = ""
 
 
+class SecurityStatusRecord(BaseModel):
+    """Point-in-Time security status interval (ST / DELISTED / SUSPENDED)."""
+
+    code: str
+    status_type: str  # "ST" | "DELISTED" | "SUSPENDED"
+    effective_from: str
+    effective_to: str = "9999-12-31"
+    detail: str = ""
+    source: str = "system"
+    updated_at: str = ""
+
+
 class UniverseSnapshotRow(BaseModel):
     """Point-in-Time universe membership & risk metadata snapshot row."""
 
@@ -108,6 +120,7 @@ class UniverseSnapshotRow(BaseModel):
     universe_name: str
     code: str
     float_mv: float = 0.0
+    float_mv_status: str = "ok"  # "ok" | "data_missing"
     is_st: bool = False
     fundamental_risk: bool = False
     industry: str = ""
@@ -126,6 +139,7 @@ class SyncState(BaseModel):
     status: str = "ok"
     last_error: str = ""
     last_synced_at: str = ""
+    ca_checked_date: str = ""
 
 
 class IntradaySnapshot(BaseModel):
@@ -225,10 +239,6 @@ class RegimeStatus(BaseModel):
 
 
 class FactorBreakdown(BaseModel):
-    trend_quality_score: float = 50.0
-    tail_stability_score: float = 50.0
-    volume_price_score: float = 50.0
-    pullback_score: float = 50.0
     total_score: float
     component_scores: dict[str, float] = Field(default_factory=dict)
     component_labels: dict[str, str] = Field(default_factory=dict)
@@ -236,6 +246,47 @@ class FactorBreakdown(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     metrics: dict[str, float] = Field(default_factory=dict)
     family_weights: dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fold_legacy_component_scores(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        comps = dict(out.get("component_scores") or {})
+        legacy_map = (
+            ("trend_quality_score", "trend_quality"),
+            ("tail_stability_score", "tail_stability"),
+            ("volume_price_score", "volume_price_alpha"),
+            ("pullback_score", "pullback_control"),
+        )
+        for old_key, comp_key in legacy_map:
+            if old_key in out:
+                val = out.pop(old_key)
+                if val is not None and comp_key not in comps:
+                    comps[comp_key] = float(val)
+        out["component_scores"] = comps
+        return out
+
+    @property
+    def trend_quality_score(self) -> float:
+        return float(self.component_scores.get("trend_quality", 50.0))
+
+    @property
+    def tail_stability_score(self) -> float:
+        return float(self.component_scores.get("tail_stability", 50.0))
+
+    @property
+    def volume_price_score(self) -> float:
+        if "volume_price_alpha" in self.component_scores:
+            return float(self.component_scores["volume_price_alpha"])
+        return float(self.component_scores.get("volume_price", 50.0))
+
+    @property
+    def pullback_score(self) -> float:
+        if "pullback_control" in self.component_scores:
+            return float(self.component_scores["pullback_control"])
+        return float(self.component_scores.get("pullback", 50.0))
 
 
 class RiskEvaluation(BaseModel):
@@ -526,10 +577,14 @@ class BacktestMetrics(BaseModel):
     information_ratio: float = 0.0
     alpha: float = 0.0
     beta: float = 0.0
-    annual_turnover: float = 0.0
+    annual_turnover: float = 0.0  # One-way annualized turnover (0.5 * two-sided notional / avg_equity)
     profit_factor: float | None = None
     max_consecutive_losses: int = 0
     max_drawdown_recovery_days: int = 0
+    benchmark_return_type: str = "price_return"  # "price_return" | "total_return"
+    price_excess_return: float = 0.0
+    estimated_dividend_gap: float = 0.0
+    estimated_tr_excess_return: float = 0.0
 
 
 class BacktestResult(BaseModel):
@@ -546,6 +601,7 @@ class BacktestResult(BaseModel):
     out_of_sample_metrics: BacktestMetrics | None = None
     regime_breakdown: dict[str, RegimePerformance] = Field(default_factory=dict)
     risk_attribution: RiskAttributionSummary | None = None
+    execution_bias_note: str = ""
 
 
 class FactorMetricRow(BaseModel):

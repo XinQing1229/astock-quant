@@ -2,26 +2,42 @@
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+build/
+dist/
 
 # Tests and local tooling
 .pytest_cache/
 .pytest_tmp/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 .DS_Store
 
-# Local databases and backups
+# Local databases, backups, logs and runtime artifacts
 data/*.db
 data/*.sqlite
 data/*.sqlite3
 data/*.db-shm
 data/*.db-wal
+data/*.db-journal
 data/*.sqlite-shm
 data/*.sqlite-wal
+data/*.sqlite-journal
 data/*.sqlite3-shm
 data/*.sqlite3-wal
+data/*.sqlite3-journal
 data/backups/
+data/logs/
+data/exports/
+data/snapshots/
+data/.daily_runner.lock
+data/*.lock
 
 # Local configuration and secrets
 config/user.yaml
+config/*.tmp
 .env
 .env.*
 !.env.example

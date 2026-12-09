@@ -3,7 +3,7 @@
 
 database:
   path: "data/quant.db"
-  busy_timeout_ms: 5000            # SQLite 写锁等待超时（毫秒）
+  busy_timeout_ms: 15000           # SQLite 写锁等待超时（毫秒）
   synchronous: "NORMAL"            # WAL 模式下推荐 NORMAL 兼顾性能与安全
   auto_backup_enabled: true        # 每日首次记账前自动在线热备
   backup_dir: "data/backups"       # 在线热备目录
@@ -100,7 +100,7 @@ strategy:
   enter_rank_pct: null             # 可选：按有效池分位数新开仓门槛（如 0.02 表示前 2%）
   exit_rank_pct: null              # 可选：按有效池分位数保留门槛（如 0.20 表示前 20%）
   preclose_tail_bars: 260          # 尾盘计算截断窗口（覆盖 120d 因子 + 120d IC-IR 预热）
-  max_daily_turnover: 0.60         # 单日最大双边换手率上限
+  max_daily_turnover: 0.60         # 单日最大双边换手率上限（卖+买权重之和 <= T；回测 annual_turnover 为单边年化口径 0.5×双边成交额/均净值）
   cash_buffer_ratio: 0.005         # 预留 0.5% 价格波动缓冲防下单资金不足
   etf_max_premium_rate: 0.03       # 尾盘 ETF 溢价率 > 3% 暂停买入
   enable_pretrade_gate: true       # 启用事前风控网关

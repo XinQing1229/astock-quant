@@ -1,24 +1,45 @@
 from __future__ import annotations
 
+import logging
+import os
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default.yaml"
 USER_CONFIG_PATH = PROJECT_ROOT / "config" / "user.yaml"
 
+logger = logging.getLogger(__name__)
+
+# Runtime hook registered by strategy.bootstrap to eliminate config <-> strategy circular import (R1-3).
+_MODEL_OVERRIDES_PROVIDER: Callable[[str], dict[str, Any]] | None = None
+
+
+def register_model_default_overrides_provider(
+    provider: Callable[[str], dict[str, Any]] | None,
+) -> None:
+    """Register callback resolving per-model default_overrides without importing strategy from config."""
+    global _MODEL_OVERRIDES_PROVIDER
+    _MODEL_OVERRIDES_PROVIDER = provider
+
 
 class DatabaseConfig(BaseModel):
     path: str = "data/quant.db"
-    busy_timeout_ms: int = 5000
-    synchronous: str = "NORMAL"
+    busy_timeout_ms: int = Field(default=15000, ge=100, le=300_000)
+    synchronous: Literal["OFF", "NORMAL", "FULL", "EXTRA"] = "NORMAL"
     auto_backup_enabled: bool = True
     backup_dir: str = "data/backups"
-    backup_keep_count: int = 7
+    backup_keep_count: int = Field(default=7, ge=1, le=365)
+
+    @field_validator("synchronous", mode="before")
+    @classmethod
+    def _normalize_sync(cls, v: Any) -> str:
+        return str(v or "NORMAL").strip().upper()
 
 
 class MarketConfig(BaseModel):
@@ -31,25 +52,26 @@ class MarketConfig(BaseModel):
         }
     )
     history_start_date: str = "2020-01-01"
-    request_timeout_sec: float = 10.0
-    request_delay_sec: float = 0.25
+    request_timeout_sec: float = Field(default=10.0, gt=0.0, le=120.0)
+    request_delay_sec: float = Field(default=0.25, ge=0.0, le=30.0)
     history_provider_order: list[str] = Field(
         default_factory=lambda: ["tencent", "akshare", "baostock"]
     )
     source_stickiness: bool = True
-    cooldown_ttl_sec: int = 600
-    sync_max_workers: int = 8
+    cooldown_ttl_sec: int = Field(default=600, ge=0, le=86400)
+    sync_max_workers: int = Field(default=8, ge=1, le=32)
     validate_on_ingest: bool = True
     fetch_provider_corporate_actions: bool = False
-    provider_corporate_actions_mode: str = "on_demand"  # "off" | "on_demand" | "always"
+    provider_corporate_actions_mode: Literal["off", "on_demand", "always"] = "on_demand"
     record_intraday_snapshots: bool = True
+    reconcile_max_pool_symbols: int | None = Field(default=None, ge=0)
 
 
 class StrategyWeights(BaseModel):
-    trend_quality: float = 0.20
-    tail_stability: float = 0.30
-    volume_price_alpha: float = 0.35
-    pullback_control: float = 0.15
+    trend_quality: float = Field(default=0.20, ge=0.0)
+    tail_stability: float = Field(default=0.30, ge=0.0)
+    volume_price_alpha: float = Field(default=0.35, ge=0.0)
+    pullback_control: float = Field(default=0.15, ge=0.0)
 
 
 def _default_active_factors() -> dict[str, list[str]]:
@@ -64,8 +86,8 @@ def _default_active_factors() -> dict[str, list[str]]:
 class UniverseConfig(BaseModel):
     preset: str = "csi800_liq1000"
     exclude_beijing_exchange: bool = True
-    liquidity_bottom_pct: float = 0.20
-    min_avg_daily_amount: float = 50_000_000.0
+    liquidity_bottom_pct: float = Field(default=0.20, ge=0.0, lt=1.0)
+    min_avg_daily_amount: float = Field(default=50_000_000.0, ge=0.0)
     enable_fundamental_filter: bool = True
     use_float_mv_neutralize: bool = False  # D0-5: unify live & backtest on log(ADV20) until PIT float_mv exists
     defensive_etfs_only: bool = True
@@ -74,124 +96,130 @@ class UniverseConfig(BaseModel):
 class StrategyConfig(BaseModel):
     active_profile: str = "aggressive"
     scoring_mode: str = "alpha_static"  # Registered name in ALPHA_MODEL_REGISTRY
-    score_calibration: str = "logistic"  # "logistic" | "rank_percentile"
+    score_calibration: Literal["logistic", "rank_percentile"] = "logistic"
     model_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     weights: StrategyWeights = Field(default_factory=StrategyWeights)
     active_factors: dict[str, list[str]] = Field(default_factory=_default_active_factors)
-    alpha_ema_span: int = 8
-    neutralize_strength: float = 0.70
-    icir_lookback_days: int = 120
-    icir_horizon_days: int = 10
-    icir_shrinkage: float = 0.50
-    ml_horizon_days: int = 10
-    ml_retrain_interval_days: int = 60
-    ml_train_window_days: int = 500
-    ml_lgbm_weight: float = 0.65
-    rebalance_frequency: str = "weekly"  # "weekly" | "biweekly" | "daily"
-    rebalance_interval_days: int = 5
-    min_holding_days: int = 5
+    alpha_ema_span: int = Field(default=8, ge=1)
+    neutralize_strength: float = Field(default=0.70, ge=0.0, le=1.0)
+    icir_lookback_days: int = Field(default=120, ge=10)
+    icir_horizon_days: int = Field(default=10, ge=1)
+    icir_shrinkage: float = Field(default=0.50, ge=0.0, le=1.0)
+    ml_horizon_days: int = Field(default=10, ge=1)
+    ml_retrain_interval_days: int = Field(default=60, ge=1)
+    ml_train_window_days: int = Field(default=500, ge=20)
+    ml_lgbm_weight: float = Field(default=0.65, ge=0.0, le=1.0)
+    rebalance_frequency: Literal["weekly", "biweekly", "daily"] = "weekly"
+    rebalance_interval_days: int = Field(default=5, ge=1)
+    min_holding_days: int = Field(default=5, ge=0)
     enable_continuous_regime: bool = True
-    regime_breadth_ema_span: int = 3
-    defensive_etf_max_total_weight: float = 0.65
-    defensive_etf_max_single_weight: float = 0.28
-    defensive_etf_buy_threshold: float = 50.0
-    min_history_bars: int = 65
-    sell_score_threshold: float = 35.0
+    regime_breadth_ema_span: int = Field(default=3, ge=1)
+    defensive_etf_max_total_weight: float = Field(default=0.65, ge=0.0, le=1.0)
+    defensive_etf_max_single_weight: float = Field(default=0.28, ge=0.0, le=1.0)
+    defensive_etf_buy_threshold: float = Field(default=50.0, ge=0.0, le=100.0)
+    min_history_bars: int = Field(default=65, ge=1)
+    sell_score_threshold: float = Field(default=35.0, ge=0.0, le=100.0)
     no_average_down_pnl: float = -0.03
-    rebalance_deadband: float = 0.06
-    etf_rebalance_deadband: float | None = None
-    deleverage_deadband: float = 0.10
-    trim_deadband: float = 0.03
+    rebalance_deadband: float = Field(default=0.06, ge=0.0, le=1.0)
+    etf_rebalance_deadband: float | None = Field(default=None, ge=0.0, le=1.0)
+    deleverage_deadband: float = Field(default=0.10, ge=0.0, le=1.0)
+    trim_deadband: float = Field(default=0.03, ge=0.0, le=1.0)
     enable_single_weight_trim: bool = True
     enable_style_bucket_caps: bool = True
-    max_correlated_cluster_mult: float = 1.25
-    max_industry_weight: float = 0.30
-    max_positions: int = 8
-    max_positions_per_industry: int = 2
+    max_correlated_cluster_mult: float = Field(default=1.25, gt=0.0)
+    max_industry_weight: float = Field(default=0.30, gt=0.0, le=1.0)
+    max_positions: int = Field(default=8, ge=1)
+    max_positions_per_industry: int = Field(default=2, ge=1)
     enable_rank_hysteresis: bool = True
-    enter_rank_top_k: int = 12
-    exit_rank_top_k: int = 85
-    enter_rank_pct: float | None = None
-    exit_rank_pct: float | None = None
-    preclose_tail_bars: int = 260
-    max_daily_turnover: float = 0.60
-    cash_buffer_ratio: float = 0.005
-    etf_max_premium_rate: float = 0.03
+    enter_rank_top_k: int = Field(default=12, ge=1)
+    exit_rank_top_k: int = Field(default=85, ge=1)
+    enter_rank_pct: float | None = Field(default=None, gt=0.0, le=1.0)
+    exit_rank_pct: float | None = Field(default=None, gt=0.0, le=1.0)
+    preclose_tail_bars: int = Field(default=260, ge=60)
+    max_daily_turnover: float = Field(default=0.60, gt=0.0, le=2.0)
+    cash_buffer_ratio: float = Field(default=0.005, ge=0.0, lt=1.0)
+    etf_max_premium_rate: float = Field(default=0.03, ge=0.0)
     enable_pretrade_gate: bool = True
     block_st_buy: bool = True
-    min_listing_days: int = 60
-    min_avg_daily_amount: float = 30_000_000.0
-    max_order_adv_ratio: float = 0.02
+    min_listing_days: int = Field(default=60, ge=0)
+    min_avg_daily_amount: float = Field(default=30_000_000.0, ge=0.0)
+    max_order_adv_ratio: float = Field(default=0.02, gt=0.0, le=1.0)
     enable_price_anomaly_guard: bool = True
-    stop_loss_cooldown_days: int = 5
+    stop_loss_cooldown_days: int = Field(default=5, ge=0)
     enable_time_stop: bool = False
-    time_stop_days: int = 25
+    time_stop_days: int = Field(default=25, ge=1)
     time_stop_min_pnl: float = 0.02
-    time_stop_max_score: float = 60.0
+    time_stop_max_score: float = Field(default=60.0, ge=0.0, le=100.0)
     enable_correlation_penalty: bool = True
-    correlation_lookback_days: int = 60
-    correlation_threshold: float = 0.75
-    correlation_discount_min: float = 0.35
+    correlation_lookback_days: int = Field(default=60, ge=5)
+    correlation_threshold: float = Field(default=0.75, gt=0.0, le=1.0)
+    correlation_discount_min: float = Field(default=0.35, gt=0.0, le=1.0)
     enable_drawdown_guard: bool = True
-    drawdown_warn_pct: float = 0.15
-    drawdown_halt_pct: float = 0.22
-    drawdown_recover_pct: float = 0.10
-    drawdown_halt_cooldown_days: int = 10
-    drawdown_second_halt_extra_pct: float = 0.05
+    drawdown_warn_pct: float = Field(default=0.15, ge=0.0, lt=1.0)
+    drawdown_halt_pct: float = Field(default=0.22, ge=0.0, lt=1.0)
+    drawdown_recover_pct: float = Field(default=0.10, ge=0.0, lt=1.0)
+    drawdown_halt_cooldown_days: int = Field(default=10, ge=0)
+    drawdown_second_halt_extra_pct: float = Field(default=0.05, ge=0.0, lt=1.0)
     enable_vol_targeting: bool = True
-    vol_lookback_days: int = 60
-    limit_price_ticks: int = 1
-    max_spread_bps: float = 30.0
+    vol_lookback_days: int = Field(default=60, ge=5)
+    limit_price_ticks: int = Field(default=1, ge=0)
+    max_spread_bps: float = Field(default=30.0, ge=0.0)
 
 
 class RiskProfile(BaseModel):
     label: str
-    max_single_weight: float
-    min_exposure: float = 0.20
-    max_exposure: float = 1.00
-    target_annual_vol: float = 0.22
-    hard_stop_pct: float
-    hard_stop_min_pct: float = 0.04
-    hard_stop_atr_mult: float
-    trailing_activate_pct: float
-    trailing_drawdown_pct: float
-    trailing_min_pct: float = 0.035
-    trailing_atr_mult: float
+    max_single_weight: float = Field(gt=0.0, le=1.0)
+    min_exposure: float = Field(default=0.20, ge=0.0, le=1.0)
+    max_exposure: float = Field(default=1.00, gt=0.0, le=1.0)
+    target_annual_vol: float = Field(default=0.22, gt=0.0)
+    hard_stop_pct: float = Field(gt=0.0, lt=1.0)
+    hard_stop_min_pct: float = Field(default=0.04, gt=0.0, lt=1.0)
+    hard_stop_atr_mult: float = Field(gt=0.0)
+    trailing_activate_pct: float = Field(gt=0.0)
+    trailing_drawdown_pct: float = Field(gt=0.0, lt=1.0)
+    trailing_min_pct: float = Field(default=0.035, gt=0.0, lt=1.0)
+    trailing_atr_mult: float = Field(gt=0.0)
     regime_exposure: dict[str, float]
     regime_buy_threshold: dict[str, float]
 
 
 class FeeConfig(BaseModel):
-    stock_commission_rate: float = 0.00025
-    stock_min_commission: float = 5.0
-    stock_stamp_duty_rate: float = 0.0005
-    stock_transfer_fee_rate: float = 0.00001
-    etf_commission_rate: float = 0.0001
-    etf_min_commission: float = 5.0
+    stock_commission_rate: float = Field(default=0.00025, ge=0.0)
+    stock_min_commission: float = Field(default=5.0, ge=0.0)
+    stock_stamp_duty_rate: float = Field(default=0.0005, ge=0.0)
+    stock_transfer_fee_rate: float = Field(default=0.00001, ge=0.0)
+    etf_commission_rate: float = Field(default=0.0001, ge=0.0)
+    etf_min_commission: float = Field(default=5.0, ge=0.0)
     etf_exempt_min5: bool = False
 
 
 class AccountConfig(BaseModel):
     label: str
-    initial_capital: float
+    initial_capital: float = Field(gt=0.0)
     fees: FeeConfig = Field(default_factory=FeeConfig)
 
 
 class BacktestConfig(BaseModel):
-    slippage_rate: float = 0.001
+    slippage_rate: float = Field(default=0.001, ge=0.0, lt=0.2)
     use_differentiated_slippage: bool = True
-    etf_slippage_rate: float = 0.0004
-    main_board_slippage_rate: float = 0.001
-    growth_board_slippage_rate: float = 0.0018
+    etf_slippage_rate: float = Field(default=0.0004, ge=0.0, lt=0.2)
+    main_board_slippage_rate: float = Field(default=0.001, ge=0.0, lt=0.2)
+    growth_board_slippage_rate: float = Field(default=0.0018, ge=0.0, lt=0.2)
     default_start_date: str = "2023-01-01"
     enable_intraday_stop_sim: bool = False
-    intraday_stop_extra_slippage: float = 0.003
+    intraday_stop_extra_slippage: float = Field(default=0.003, ge=0.0, lt=0.2)
 
 
 class NotifyConfig(BaseModel):
     enabled: bool = False
-    provider: str = "generic"
+    provider: Literal["generic", "wecom", "feishu"] = "generic"
     webhook_url: str = ""
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, v: Any) -> str:
+        raw = str(v or "generic").strip().lower()
+        return raw if raw in {"generic", "wecom", "feishu"} else raw
 
 
 class WatchlistSeed(BaseModel):
@@ -239,13 +267,12 @@ class AppConfig(BaseModel):
         """Return an AppConfig with strategy-level default & user model_overrides applied."""
         eff_mode = str(scoring_mode or self.strategy.scoring_mode or "alpha_static").strip()
         spec_overrides: dict[str, Any] = {}
-        try:
-            from astock_quant.strategy.models import ALPHA_MODEL_REGISTRY
-
-            if ALPHA_MODEL_REGISTRY.has(eff_mode):
-                spec_overrides = dict(ALPHA_MODEL_REGISTRY.get_spec(eff_mode).default_overrides)
-        except Exception:
-            spec_overrides = {}
+        if _MODEL_OVERRIDES_PROVIDER is not None:
+            try:
+                spec_overrides = dict(_MODEL_OVERRIDES_PROVIDER(eff_mode) or {})
+            except Exception as exc:
+                logger.warning("Failed to resolve default_overrides for %s: %s", eff_mode, exc)
+                spec_overrides = {}
 
         user_overrides = dict((self.strategy.model_overrides or {}).get(eff_mode, {}))
         merged_overrides = _deep_merge(spec_overrides, user_overrides)
@@ -271,6 +298,63 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+def _parse_env_bool(raw: str) -> bool:
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
+    """Overlay ASTOCK_* environment variables onto loaded YAML config (R1-5)."""
+    overrides: dict[str, Any] = {}
+
+    def _set_nested(section: str, key: str, value: Any) -> None:
+        overrides.setdefault(section, {})[key] = value
+
+    webhook_url = os.getenv("ASTOCK_NOTIFY_WEBHOOK_URL")
+    if webhook_url is not None and webhook_url.strip():
+        _set_nested("notify", "webhook_url", webhook_url.strip())
+
+    notify_provider = os.getenv("ASTOCK_NOTIFY_PROVIDER")
+    if notify_provider is not None and notify_provider.strip():
+        _set_nested("notify", "provider", notify_provider.strip().lower())
+
+    notify_enabled = os.getenv("ASTOCK_NOTIFY_ENABLED")
+    if notify_enabled is not None and notify_enabled.strip():
+        _set_nested("notify", "enabled", _parse_env_bool(notify_enabled))
+
+    db_path = os.getenv("ASTOCK_DB_PATH")
+    if db_path is not None and db_path.strip():
+        _set_nested("database", "path", db_path.strip())
+
+    active_profile = os.getenv("ASTOCK_ACTIVE_PROFILE")
+    if active_profile is not None and active_profile.strip():
+        _set_nested("strategy", "active_profile", active_profile.strip())
+
+    scoring_mode = os.getenv("ASTOCK_SCORING_MODE")
+    if scoring_mode is not None and scoring_mode.strip():
+        _set_nested("strategy", "scoring_mode", scoring_mode.strip())
+
+    # Generic nested overrides: ASTOCK_CFG__<SECTION>__<KEY>=<yaml_scalar>
+    prefix = "ASTOCK_CFG__"
+    for env_key, env_val in os.environ.items():
+        if not env_key.startswith(prefix):
+            continue
+        parts = [p.strip().lower() for p in env_key[len(prefix) :].split("__") if p.strip()]
+        if len(parts) < 2:
+            continue
+        try:
+            parsed = yaml.safe_load(env_val)
+        except Exception:
+            parsed = env_val
+        cursor = overrides
+        for seg in parts[:-1]:
+            if not isinstance(cursor.get(seg), dict):
+                cursor[seg] = {}
+            cursor = cursor[seg]
+        cursor[parts[-1]] = parsed
+
+    return _deep_merge(raw, overrides) if overrides else raw
+
+
 def load_config(
     default_path: Path | None = None,
     user_path: Path | None = None,
@@ -285,18 +369,36 @@ def load_config(
         user_raw = yaml.safe_load(u_path.read_text(encoding="utf-8")) or {}
         if isinstance(user_raw, dict):
             raw = _deep_merge(raw, user_raw)
+    raw = _apply_env_overrides(raw)
     return AppConfig.model_validate(raw)
 
 
 def save_user_config(overrides: dict[str, Any], user_path: Path | None = None) -> Path:
+    """Atomically write merged user overrides via temp file + fsync + os.replace (R1-5)."""
     u_path = user_path or USER_CONFIG_PATH
     existing: dict[str, Any] = {}
     if u_path.exists():
         existing = yaml.safe_load(u_path.read_text(encoding="utf-8")) or {}
     merged = _deep_merge(existing, overrides)
     u_path.parent.mkdir(parents=True, exist_ok=True)
-    u_path.write_text(
-        yaml.safe_dump(merged, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
+    rendered = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False)
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{u_path.name}.",
+        suffix=".tmp",
+        dir=str(u_path.parent),
     )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(rendered)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, u_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return u_path
