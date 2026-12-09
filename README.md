@@ -19,7 +19,7 @@
 
 ```text
 1. 表现与交互层 (Presentation)
-   CLI (cli/app.py) | Streamlit Web 看板 (web/dashboard.py) | macOS launchd (scripts/launchd/)
+   CLI (cli/app.py) | FastAPI + React Web 前后台 (web_server/ + frontend/) | macOS launchd (scripts/launchd/)
          ↓
 2. 应用编排层 (Application Facade)
    QuantService (service.py) — 状态指纹缓存、双账本上下文复用、原子写事务与运维协调
@@ -48,7 +48,7 @@
 | 层级 | 包 / 文件 | 核心职责 |
 | :--- | :--- | :--- |
 | **表现与交互层** | `src/astock_quant/cli/app.py` | Typer + Rich 命令行入口（`astock`，支持 `-v/--verbose`），覆盖初始化、同步、复盘、尾盘、自动化调度、回测、Walk-Forward、因子研究、账务与数据运维 |
-| | `src/astock_quant/web/dashboard.py` | Streamlit + Plotly 本地可视化看板，提供今日决策、K 线诊断（指纹缓存）、双账本管理（批量止损计算）、回测/研究实验室与系统设置页面 |
+| | `src/astock_quant/web_server/` + `frontend/` | FastAPI 后端（API + 独立异步 Worker）与 React + TypeScript + TradingView Lightweight Charts + ECharts 前后台（`/front` 极简决策前台、`/admin` 发布治理与研究后台） |
 | **应用编排层** | `src/astock_quant/service.py` | `QuantService` 统一门面；协调行情同步、状态指纹缓存、双账本复用 `MarketContext`、事务落盘、数据运维（`restore`/`prune`/`vacuum`/`health`）与回测研究 |
 | | `src/astock_quant/scheduler/daily_runner.py` | 每日自动化工作流编排；提供 `fcntl.flock` 跨进程防重锁、在线交易日历门禁、`preclose`/`review` 状态机与 Webhook 告警 |
 | **数据层** | `src/astock_quant/data/providers.py` | 多数据源适配器（腾讯 HTTP、AKShare 东财、新浪、BaoStock 兜底，指数退避 + 抖动重试）与实时 L1 盘口快照拉取 |
@@ -90,8 +90,9 @@
 │   ├── research/                # 因子研究实验室、Walk-Forward 统计与实验记录
 │   ├── scheduler/               # 每日自动化调度与跨进程文件锁
 │   ├── storage/                 # SQLite 持久化、原子迁移与运维工具
+│   ├── jobs/                    # 独立异步作业队列 (ops.db) 与后台研究/刷新 Worker
 │   ├── strategy/                # 指标、因子库、Alpha 引擎、择时、流水线与风控纯函数
-│   ├── web/                     # Streamlit + Plotly 可视化看板
+│   ├── web_server/              # FastAPI REST/SSE 服务与双子进程托管器 (supervisor)
 │   ├── stats.py                 # DSR / 收益矩等纯统计工具（跨层共用）
 │   └── limit_price.py           # 交易时点与 L1 盘口限价建议（跨层共用）
 ├── tests/                       # 自动化回归、因果性与前瞻门禁测试集
@@ -130,7 +131,7 @@ uv run astock backtest --start 2024-01-16 --capital 200000 --scoring-mode alpha_
 uv run astock walk-forward --start 2024-01-16 --scoring-mode alpha_static --pit --save-exp
 uv run astock factor-lab --scoring-mode alpha_static
 
-# 8. 启动本地可视化 Web 看板（默认 http://localhost:8501）
+# 8. 启动本地 Web 前后台与异步 Worker（默认端口 8000，访问 /front）
 uv run astock ui
 ```
 
@@ -167,15 +168,14 @@ uv run astock ui
   - `uv run astock data prune` / `data vacuum`：清理过期信号缓存/盘中快照并执行 WAL 检查点与空间压缩
   - `uv run astock data backfill [--fetch-provider]` / `data export` / `data snapshot --dir data/snapshots [--asof YYYY-MM-DD]`：元数据回填、Parquet 导出与带 `dataset_hash` 的可复现快照导出
 
-## Web 可视化看板
+## Web 前后台（FastAPI + React）
 
-通过 `uv run astock ui [--host localhost] [--port 8501]` 启动本地 Streamlit 看板，包含 5 个核心页面：
+通过 `uv run astock ui [--host 127.0.0.1] [--port 8000]` 启动双子进程托管器（API + 独立异步 Worker），采用**前后台彻底分离 + 显式发布治理**架构：
 
-- `🎯 今日决策看板`：展示市场环境、账本汇总、买/卖/持有/观望行动指令、券商条件单与一键确认成交入口
-- `🔍 个股/ETF 诊断`：交互式 K 线、技术指标、因子拆解与临界价格诊断（按数据状态指纹缓存，切换图表区间不重复重算）
-- `📒 双账本与持仓管理`：查看并切换 `paper` / `live` 账本，批量计算持仓止损警戒位，支持持仓导入、成交录入、出入金流水、现金校准与待处理除权同步
-- `🧪 历史回测实验室`：支持策略回测（含四变体执行差距对比、参数敏感性 DSR）、因子研究实验室与 Walk-Forward 样本外验证
-- `⚙️ 自选池与系统设置`：管理自选池、切换交易档案与 Alpha 引擎、配置 Webhook 通知并原子保存 `config/user.yaml`
+- **极简决策前台（`/front` & `/front/review`）**：仅面向已发布生产版本（Release），提供模拟盘/实盘强视觉隔离、14:30 异步盘口刷新与 SSE 进度追踪、先卖后买一键确认成交、盘后盈亏归因与次日观察价
+- **发布治理与草稿中心（`/admin/releases` & `/admin/universe`）**：Schema 驱动配置表单、结构化 Diff、一键发布/回滚审计流水与草稿股票池管理
+- **数据运维与双账本管理（`/admin/ops` & `/admin/ledger`）**：SQLite 健康体检、热备/恢复、异步作业队列监控、持仓导入/手工交易/出入金与待处理除权同步
+- **个股诊断与研究实验室（`/admin/diagnostics` & `/admin/studio`）**：TradingView Lightweight Charts 日 K 线与 ECharts MACD/RSI 联动诊断，以及异步回测、4 变体执行差距对照、参数敏感性、因子实验室、Walk-Forward 样本外验证与按 `dataset_hash` 分组的 DSR 实验追踪台
 
 ## 配置与环境变量
 

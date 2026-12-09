@@ -201,12 +201,13 @@ Worker 子进程以单主循环轮询 `data/ops.db` 的 `async_jobs` 表，按 `
     *   `POST /api/admin/draft/universe/add|remove|toggle-regime|decouple-etfs`：编辑草稿逻辑标的池（不直接改生产）。
 *   **异步作业与数据运维**：
     *   `POST /api/admin/jobs`（提交同步/预设扩容/排雷/回填/回测/四变体对比/敏感性/因子研究/Walk-Forward/热备/清理/压缩/排他恢复）/ `GET /api/admin/jobs` / `GET /api/admin/jobs/{job_id}` / `GET /api/admin/jobs/{job_id}/events` / `POST /api/admin/jobs/{job_id}/cancel`。
-    *   `GET /api/admin/data/health` / `GET /api/admin/data/audit` / `GET /api/admin/data/backups`。
+    *   `GET /api/admin/data/health` / `GET /api/admin/data/audit` / `GET /api/admin/data/backups` / `POST /api/admin/data/backup` / `POST /api/admin/data/restore`。
 *   **双账本、诊断与研究实验台**：
     *   `GET /api/admin/accounts/{account}/summary|trades|nav|cashflows|pending-ca`。
     *   `POST /api/admin/accounts/{account}/import-pos|adjust-cash|cashflow|trade|apply-ca|corporate-action|fees|reset`。
+    *   `GET /api/admin/alpha-models`：返回已注册 Alpha 引擎列表及其对 Factor Lab 的支持标记。
     *   `GET /api/admin/diagnostics/{code}?range=120d|250d|all&source=release|draft`：返回 OHLCV、MA/BOLL/MACD/RSI 指标序列、因子得分拆解与参考止损线。
-    *   `GET /api/admin/experiments`（按 `dataset_hash` 分组展示历史实验与缩减夏普比率 Deflated Sharpe Ratio，DSR）。
+    *   `GET /api/admin/experiments`（按 `dataset_hash` 分组展示历史实验与缩减夏普比率 Deflated Sharpe Ratio，DSR）/ `DELETE /api/admin/experiments/{exp_id}`。
 
 ### 6. React 前端工程架构与双图表/Schema 表单方案
 

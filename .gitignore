@@ -41,3 +41,7 @@ config/*.tmp
 .env
 .env.*
 !.env.example
+
+# Frontend
+node_modules/
+.vite/
