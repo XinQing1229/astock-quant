@@ -1034,6 +1034,21 @@ class SkipOrderRequest(BaseModel):
     reason: str = ""
 
 
+class FrontSymbolSearchItemDTO(BaseModel):
+    code: str
+    name: str
+    asset_type: AssetType
+    industry: str = ""
+    in_watchlist: bool = False
+    is_held: bool = False
+    score: float | None = None
+    action: SignalAction | None = None
+    price: float | None = None
+    change_pct: float | None = None
+    suggested_limit_price: float | None = None
+    rank: int | None = None
+
+
 class FrontSymbolDetailDTO(BaseModel):
     code: str
     name: str
@@ -1042,7 +1057,26 @@ class FrontSymbolDetailDTO(BaseModel):
     score: float
     price: float
     change_pct: float
+    as_of_date: str = ""
+    industry: str = ""
+    in_watchlist: bool = False
+    rank: int | None = None
+    universe_size: int = 0
     protected_holding: bool = False
+    suggested_limit_price: float | None = None
+    buy_limit_price: float | None = None
+    sell_limit_price: float | None = None
+    limit_price_note: str = ""
+    bid1_price: float | None = None
+    ask1_price: float | None = None
+    spread_bps: float | None = None
+    position_shares: int = 0
+    available_shares: int = 0
+    avg_cost: float | None = None
+    unrealized_pnl_pct: float | None = None
+    order_side: OrderSide | None = None
+    suggested_shares: int = 0
+    target_weight: float | None = None
     hard_stop_price: float | None = None
     trailing_stop_price: float | None = None
     next_buy_trigger_price: float | None = None

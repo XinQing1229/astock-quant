@@ -10,7 +10,7 @@ import math
 
 from astock_quant.data.symbol import calc_limit_prices, infer_price_tick
 from astock_quant.models import AssetType, OrderSide, RealtimeQuote
-from astock_quant.utils import round_to_tick
+from astock_quant.core.utils import round_to_tick
 
 
 def _parse_quote_seconds(quote_time: str) -> int | None:

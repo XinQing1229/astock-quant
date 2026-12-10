@@ -32,7 +32,7 @@ from astock_quant.portfolio.conditional_orders import (
     export_conditional_orders_csv,
     export_conditional_orders_markdown,
 )
-from astock_quant.logging_config import setup_logging
+from astock_quant.core.logging_config import setup_logging
 from astock_quant.service import QuantService
 
 console = Console()

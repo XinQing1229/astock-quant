@@ -12,7 +12,7 @@ from typing import Any, Iterator
 from astock_quant.jobs.registry import DEFAULT_JOB_LOCK_CLASS, get_default_lock_class
 from astock_quant.models import AsyncJobRecord, JobLockClass, JobStatus
 from astock_quant.storage.maintenance import pid_is_alive
-from astock_quant.time_utils import CN_TZ, now_cn, now_cn_iso
+from astock_quant.core.time_utils import CN_TZ, now_cn, now_cn_iso
 
 _OPS_INIT_LOCK = threading.Lock()
 _INITIALIZED_OPS_DBS: set[Path] = set()

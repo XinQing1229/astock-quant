@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from astock_quant.storage.migrations import LATEST_SCHEMA_VERSION
-from astock_quant.time_utils import now_cn, now_cn_iso, today_cn
+from astock_quant.core.time_utils import now_cn, now_cn_iso, today_cn
 
 _HELD_LOCK_MUTEX = threading.Lock()
 _HELD_EXCLUSIVE_LOCKS: dict[tuple[Path, int], int] = {}

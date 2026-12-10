@@ -74,6 +74,7 @@ class StrategyWeights(BaseModel):
     tail_stability: float = Field(default=0.30, ge=0.0)
     volume_price_alpha: float = Field(default=0.35, ge=0.0)
     pullback_control: float = Field(default=0.15, ge=0.0)
+    fundamental_quality: float = Field(default=0.0, ge=0.0)
 
 
 def _default_active_factors() -> dict[str, list[str]]:
@@ -104,9 +105,11 @@ class StrategyConfig(BaseModel):
     active_factors: dict[str, list[str]] = Field(default_factory=_default_active_factors)
     alpha_ema_span: int = Field(default=8, ge=1)
     neutralize_strength: float = Field(default=0.70, ge=0.0, le=1.0)
+    family_neutralize_strength: dict[str, float] = Field(default_factory=dict)
     icir_lookback_days: int = Field(default=120, ge=10)
     icir_horizon_days: int = Field(default=10, ge=1)
     icir_shrinkage: float = Field(default=0.50, ge=0.0, le=1.0)
+    icir_use_neutralized_label: bool = False
     ml_horizon_days: int = Field(default=10, ge=1)
     ml_retrain_interval_days: int = Field(default=60, ge=1)
     ml_train_window_days: int = Field(default=500, ge=20)
@@ -137,6 +140,8 @@ class StrategyConfig(BaseModel):
     exit_rank_top_k: int = Field(default=85, ge=1)
     enter_rank_pct: float | None = Field(default=None, gt=0.0, le=1.0)
     exit_rank_pct: float | None = Field(default=None, gt=0.0, le=1.0)
+    filter_tradable_before_rank: bool = False
+    min_swap_score_delta: float = Field(default=0.0, ge=0.0)
     preclose_tail_bars: int = Field(default=260, ge=60)
     max_daily_turnover: float = Field(default=0.60, gt=0.0, le=2.0)
     cash_buffer_ratio: float = Field(default=0.005, ge=0.0, lt=1.0)
@@ -163,6 +168,7 @@ class StrategyConfig(BaseModel):
     drawdown_halt_cooldown_days: int = Field(default=10, ge=0)
     drawdown_second_halt_extra_pct: float = Field(default=0.05, ge=0.0, lt=1.0)
     enable_vol_targeting: bool = True
+    vol_targeting_active_deleverage: bool = True
     vol_lookback_days: int = Field(default=60, ge=5)
     limit_price_ticks: int = Field(default=1, ge=0)
     max_spread_bps: float = Field(default=30.0, ge=0.0)
@@ -279,15 +285,20 @@ class AppConfig(BaseModel):
         user_overrides = dict((self.strategy.model_overrides or {}).get(eff_mode, {}))
         merged_overrides = _deep_merge(spec_overrides, user_overrides)
         merged_overrides.pop("model_overrides", None)
+        universe_overrides = merged_overrides.pop("universe", None)
 
-        if not merged_overrides and eff_mode == self.strategy.scoring_mode:
+        if not merged_overrides and not universe_overrides and eff_mode == self.strategy.scoring_mode:
             return self
 
+        updates: dict[str, Any] = {}
         strat_dict = self.strategy.model_dump()
         strat_dict = _deep_merge(strat_dict, merged_overrides)
         strat_dict["scoring_mode"] = eff_mode
-        new_strat = StrategyConfig.model_validate(strat_dict)
-        return self.model_copy(update={"strategy": new_strat})
+        updates["strategy"] = StrategyConfig.model_validate(strat_dict)
+        if isinstance(universe_overrides, dict) and universe_overrides:
+            univ_dict = _deep_merge(self.universe.model_dump(), universe_overrides)
+            updates["universe"] = UniverseConfig.model_validate(univ_dict)
+        return self.model_copy(update=updates)
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -431,9 +442,9 @@ def export_config_json_schema() -> dict[str, Any]:
         "ui_schema": {
             "strategy": {
                 "groups": [
-                    {"id": "model", "title": "打分模型与校准", "fields": ["active_profile", "scoring_mode", "score_calibration", "alpha_ema_span", "neutralize_strength"]},
-                    {"id": "rebalance", "title": "调仓与仓位约束", "fields": ["rebalance_frequency", "rebalance_interval_days", "min_holding_days", "max_positions", "max_positions_per_industry", "max_industry_weight", "rebalance_deadband"]},
-                    {"id": "risk", "title": "风控与回撤护栏", "fields": ["enable_drawdown_guard", "drawdown_warn_pct", "drawdown_halt_pct", "drawdown_recover_pct", "enable_vol_targeting", "stop_loss_cooldown_days"]},
+                    {"id": "model", "title": "打分模型与校准", "fields": ["active_profile", "scoring_mode", "score_calibration", "alpha_ema_span", "neutralize_strength", "family_neutralize_strength", "icir_use_neutralized_label"]},
+                    {"id": "rebalance", "title": "调仓与仓位约束", "fields": ["rebalance_frequency", "rebalance_interval_days", "min_holding_days", "max_positions", "max_positions_per_industry", "max_industry_weight", "rebalance_deadband", "enter_rank_pct", "exit_rank_pct", "filter_tradable_before_rank", "min_swap_score_delta"]},
+                    {"id": "risk", "title": "风控与回撤护栏", "fields": ["enable_drawdown_guard", "drawdown_warn_pct", "drawdown_halt_pct", "drawdown_recover_pct", "enable_vol_targeting", "vol_targeting_active_deleverage", "stop_loss_cooldown_days"]},
                 ]
             },
             "risk_profile": {

@@ -17,7 +17,7 @@ from astock_quant.notify.webhook import (
     send_webhook,
 )
 from astock_quant.storage.maintenance import acquire_maintenance_lock
-from astock_quant.time_utils import now_cn, now_cn_iso, today_cn_str
+from astock_quant.core.time_utils import now_cn, now_cn_iso, today_cn_str
 
 if TYPE_CHECKING:
     from astock_quant.service import QuantService

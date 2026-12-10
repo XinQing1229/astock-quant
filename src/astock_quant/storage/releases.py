@@ -27,7 +27,7 @@ from astock_quant.models import (
     ReleaseMeta,
     WatchlistItem,
 )
-from astock_quant.time_utils import now_cn_iso
+from astock_quant.core.time_utils import now_cn_iso
 
 
 class MissingActiveReleaseError(RuntimeError):
