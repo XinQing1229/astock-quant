@@ -1,19 +1,22 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { AlertTriangle, ShieldAlert, Clock, RefreshCw } from "lucide-react";
 import type { AccountType, CorporateAction } from "../../api/client";
 import { formatAgeSeconds } from "../../theme/chartTokens";
+import { AppHeader } from "../common/AppHeader";
 
 interface FrontLayoutProps {
   account: AccountType;
   onAccountChange: (next: AccountType) => void;
   versionTag?: string;
+  asOfDate?: string;
   generatedAt?: string;
   ageSeconds?: number;
   hasNewerRelease?: boolean;
   isIntradayPreview?: boolean;
   pendingCorporateActions?: CorporateAction[];
   onRefreshForNewRelease?: () => void;
+  topNotice?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -21,31 +24,47 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
   account,
   onAccountChange,
   versionTag,
+  asOfDate,
   generatedAt,
   ageSeconds = 0,
   hasNewerRelease = false,
   isIntradayPreview = false,
   pendingCorporateActions = [],
   onRefreshForNewRelease,
+  topNotice,
   children,
 }) => {
   const location = useLocation();
   const isLive = account === "live";
   const isReview = location.pathname.startsWith("/front/review");
+  const isLookup = location.pathname.startsWith("/front/lookup");
+  const isPreclose = !isReview && !isLookup;
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+
+  useEffect(() => {
+    setElapsedSec(0);
+    if (!generatedAt) return;
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 15);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [generatedAt, ageSeconds]);
+
+  const liveAgeSeconds = ageSeconds + elapsedSec;
 
   return (
     <div
       data-testid="front-shell"
       data-account={account}
       className={`min-h-screen relative ${
-        isLive ? "bg-orange-50/40" : "bg-slate-50"
+        isLive ? "bg-orange-50/30" : "bg-[#F7F8FA]"
       }`}
     >
       {/* Subtle LIVE watermark to prevent mis-clicking paper vs live */}
       {isLive && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-0 flex items-center justify-center overflow-hidden select-none opacity-[0.04]"
+          className="pointer-events-none fixed inset-0 z-0 flex items-center justify-center overflow-hidden select-none opacity-[0.035]"
         >
           <span className="text-[120px] font-black tracking-widest text-red-700 -rotate-12">
             LIVE 实盘
@@ -53,82 +72,94 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
         </div>
       )}
 
-      {/* Top isolation header: strictly zero admin menus or config switches */}
-      <header
-        data-testid="front-header"
-        className={`sticky top-0 z-30 shadow-sm ${
-          isLive
-            ? "bg-gradient-to-r from-red-700 via-orange-600 to-red-700 text-white"
-            : "bg-slate-800 text-slate-100"
-        }`}
-      >
-        <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      <AppHeader
+        testId="front-header"
+        tone={isLive ? "live" : "default"}
+        workspace="front"
+        frontTo={`/front?account=${account}`}
+        badge={
+          <span
+            data-testid="account-badge"
+            className={`px-2 py-0.5 rounded text-[11px] font-semibold tracking-wider uppercase ${
+              isLive
+                ? "bg-white text-red-700 ring-1 ring-yellow-300"
+                : "bg-slate-700/80 text-slate-200 border border-slate-600/80"
+            }`}
+          >
+            {isLive ? "LIVE 实盘" : "PAPER 模拟盘"}
+          </span>
+        }
+        versionSlot={
+          versionTag && (
             <span
-              data-testid="account-badge"
-              className={`px-2.5 py-1 rounded-md text-xs font-bold tracking-wider uppercase ${
-                isLive
-                  ? "bg-white text-red-700 ring-2 ring-yellow-300"
-                  : "bg-slate-700 text-sky-200 border border-slate-600"
-              }`}
+              data-testid="release-version-badge"
+              className="text-[11px] font-mono text-white/60"
             >
-              {isLive ? "LIVE 实盘" : "PAPER 模拟盘"}
+              生产 {versionTag}
             </span>
-            <span className="font-semibold text-base tracking-tight">
-              AStock Quant
-            </span>
-            {versionTag && (
-              <span
-                data-testid="release-version-badge"
-                className="px-2 py-0.5 rounded text-xs font-mono bg-black/20"
-              >
-                生产 {versionTag}
-              </span>
-            )}
-          </div>
-
-          {/* Two daily front-desk tabs only */}
-          <nav className="flex items-center gap-1 bg-black/15 p-1 rounded-lg">
+          )
+        }
+        centerSlot={
+          <nav className="flex items-center gap-0.5 rounded-md bg-black/20 p-0.5">
             <Link
               to={`/front?account=${account}`}
-              className={`px-3 py-1.5 rounded-md text-sm font-medium transition ${
-                !isReview
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-white/85 hover:text-white"
+              className={`px-3 py-1 rounded text-xs font-medium transition ${
+                isPreclose
+                  ? "bg-white text-slate-900"
+                  : "text-white/75 hover:text-white"
               }`}
             >
               14:30 持仓建议
             </Link>
             <Link
               to={`/front/review?account=${account}`}
-              className={`px-3 py-1.5 rounded-md text-sm font-medium transition ${
+              className={`px-3 py-1 rounded text-xs font-medium transition ${
                 isReview
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-white/85 hover:text-white"
+                  ? "bg-white text-slate-900"
+                  : "text-white/75 hover:text-white"
               }`}
             >
               盘后复盘
             </Link>
+            <Link
+              to={`/front/lookup?account=${account}`}
+              data-testid="nav-front-lookup"
+              className={`px-3 py-1 rounded text-xs font-medium transition ${
+                isLookup
+                  ? "bg-white text-slate-900"
+                  : "text-white/75 hover:text-white"
+              }`}
+            >
+              个股查询
+            </Link>
           </nav>
-
-          {/* Paper / Live switcher + timestamp */}
-          <div className="flex items-center gap-3">
+        }
+        rightSlot={
+          <>
             {generatedAt && (
-              <div className="hidden sm:flex items-center gap-1.5 text-xs text-white/85">
-                <Clock className="w-3.5 h-3.5" />
-                <span>{generatedAt.slice(0, 19).replace("T", " ")}</span>
-                <span className="opacity-75">({formatAgeSeconds(ageSeconds)})</span>
+              <div
+                className="hidden sm:flex items-center gap-1.5 text-[11px] text-white/75"
+                title={`行情截至：${asOfDate || "-"} | 报告生成于：${generatedAt.slice(0, 19).replace("T", " ")}`}
+              >
+                <Clock className="w-3.5 h-3.5 opacity-70" />
+                {asOfDate && (
+                  <span className="font-mono text-white/90">
+                    {asOfDate}
+                  </span>
+                )}
+                <span className="text-white/40">·</span>
+                <span>{formatAgeSeconds(liveAgeSeconds)}</span>
               </div>
             )}
-            <div className="inline-flex rounded-lg bg-black/20 p-0.5 text-xs font-medium">
+            <div className="inline-flex rounded-md bg-black/20 p-0.5 text-[11px] font-medium">
               <button
                 type="button"
                 data-testid="switch-paper"
                 onClick={() => onAccountChange("paper")}
-                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                className={`px-2.5 py-1 rounded transition cursor-pointer ${
                   !isLive
-                    ? "bg-sky-500 text-white shadow-sm"
-                    : "text-white/80 hover:text-white"
+                    ? "bg-slate-100 text-slate-900 font-semibold"
+                    : "text-white/75 hover:text-white"
                 }`}
               >
                 模拟盘
@@ -137,31 +168,31 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
                 type="button"
                 data-testid="switch-live"
                 onClick={() => onAccountChange("live")}
-                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                className={`px-2.5 py-1 rounded transition cursor-pointer ${
                   isLive
-                    ? "bg-yellow-300 text-red-900 font-bold shadow-sm"
-                    : "text-white/80 hover:text-white"
+                    ? "bg-yellow-300 text-red-900 font-bold"
+                    : "text-white/75 hover:text-white"
                 }`}
               >
                 实盘
               </button>
             </div>
-          </div>
-        </div>
-      </header>
+          </>
+        }
+      />
 
-      <main className="relative z-10 max-w-6xl mx-auto px-4 py-5 space-y-4">
+      <main className="relative z-10 max-w-7xl mx-auto px-4 py-5 space-y-5">
         {/* Blocking CA alert banner */}
         {pendingCorporateActions.length > 0 && (
           <div
             data-testid="pending-ca-banner"
             role="alert"
-            className="rounded-xl border-2 border-red-500 bg-red-50 p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm"
+            className="rounded-md border border-red-200 border-l-2 border-l-red-600 bg-red-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
           >
-            <div className="flex items-start gap-3">
-              <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-              <div className="text-sm text-red-900">
-                <div className="font-bold">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div className="text-xs text-red-900">
+                <div className="font-semibold">
                   待处理除权除息阻断提醒（{pendingCorporateActions.length} 项）
                 </div>
                 <p className="mt-0.5 text-red-800">
@@ -178,7 +209,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
             </div>
             <Link
               to="/admin/ledger"
-              className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 transition"
+              className="px-2.5 py-1 rounded bg-red-600 text-white text-xs font-medium hover:bg-red-700 transition"
             >
               前往后台同步除权 →
             </Link>
@@ -189,10 +220,10 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
         {hasNewerRelease && (
           <div
             data-testid="newer-release-banner"
-            className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm text-amber-900"
+            className="rounded-md border border-amber-200/90 border-l-2 border-l-amber-500 bg-amber-50/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900"
           >
             <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               <span>
                 后台已发布更新的生产版本（当前展示快照来自 {versionTag || "旧版本"}），建议重算最新决策。
               </span>
@@ -201,9 +232,9 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               <button
                 type="button"
                 onClick={onRefreshForNewRelease}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-600 text-white text-xs font-medium hover:bg-amber-700 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-600 text-white text-xs font-medium hover:bg-amber-700 cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className="w-3 h-3" />
                 按新版本重算
               </button>
             )}
@@ -214,14 +245,16 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
         {isIntradayPreview && (
           <div
             data-testid="intraday-preview-banner"
-            className="rounded-xl border border-amber-400 bg-amber-50/90 px-4 py-3 text-sm text-amber-900 flex items-center gap-2"
+            className="rounded-md border border-amber-200/90 border-l-2 border-l-amber-500 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2"
           >
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span>
               当前为 14:30 前盘中预览态（已按 A 股 U 型曲线折算量能），确认成交按钮已锁定；请于 14:30–14:55 刷新确认最终指令。
             </span>
           </div>
         )}
+
+        {topNotice}
 
         {children}
       </main>

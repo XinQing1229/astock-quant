@@ -191,6 +191,76 @@
         }
       }
     },
+    "/api/front/decision/refresh/active": {
+      "get": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Get Active Front Refresh",
+        "description": "Return the latest queued/running preclose_refresh job for (account, mode), or None.",
+        "operationId": "get_active_front_refresh_api_front_decision_refresh_active_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "paper",
+                "live"
+              ],
+              "type": "string",
+              "default": "paper",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "preclose",
+                "review"
+              ],
+              "type": "string",
+              "default": "preclose",
+              "title": "Mode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AsyncJobRecord"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Active Front Refresh Api Front Decision Refresh Active Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/front/jobs/{job_id}": {
       "get": {
         "tags": [

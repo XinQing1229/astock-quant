@@ -1,6 +1,8 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { X, Shield, AlertCircle } from "lucide-react";
+import { X, Shield, AlertCircle, LineChart } from "lucide-react";
 import {
   fetchFrontSymbolDetail,
   type AccountType,
@@ -30,33 +32,51 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
 }) => {
   const { data, isLoading, error } = useQuery({
     queryKey: ["front-symbol-detail", code, account, mode],
-    queryFn: () => fetchFrontSymbolDetail(code!, account, mode),
+    queryFn: ({ signal }) => fetchFrontSymbolDetail(code!, account, mode, signal),
     enabled: Boolean(code),
   });
 
+  useEffect(() => {
+    if (!code) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [code, onClose]);
+
   if (!code) return null;
 
-  return (
-    <div
-      data-testid="symbol-detail-drawer"
-      className="fixed inset-y-0 right-0 z-40 w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col"
-    >
-      <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-        <div>
-          <div className="text-xs text-slate-500 font-mono">{code}</div>
-          <h3 className="text-base font-bold text-slate-900">
-            {data?.name || "标的诊断详情"}
-          </h3>
+  const drawerContent = (
+    <div className="fixed inset-0 z-50 flex justify-end">
+      <div
+        className="fixed inset-0 bg-slate-900/25 transition-opacity"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        data-testid="symbol-detail-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={data?.name ? `${data.name} 标的诊断详情` : "标的诊断详情"}
+        className="relative z-10 h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col"
+      >
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+          <div>
+            <div className="text-xs text-slate-500 font-mono">{code}</div>
+            <h3 className="text-base font-bold text-slate-900">
+              {data?.name || "标的诊断详情"}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-600 cursor-pointer"
+            aria-label="关闭详情"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-600 cursor-pointer"
-          aria-label="关闭详情"
-        >
-          <X className="w-5 h-5" />
-        </button>
-      </div>
 
       <div className="p-5 overflow-y-auto flex-1 space-y-5 text-sm">
         {isLoading && <div className="text-slate-500">正在加载标的止损位与因子详情...</div>}
@@ -101,18 +121,49 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
               </div>
             </div>
 
+            {data.suggested_limit_price != null && (
+              <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-sky-900">建议限价</span>
+                  <span className="text-lg font-bold font-mono text-sky-900">
+                    ¥{formatPrice(data.suggested_limit_price)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-800">
+                  <span>{data.limit_price_note || "参考最新价估算"}</span>
+                  {(data.buy_limit_price != null || data.sell_limit_price != null) && (
+                    <span className="font-mono">
+                      买 {formatPrice(data.buy_limit_price)} / 卖 {formatPrice(data.sell_limit_price)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl border border-slate-200 p-3">
                 <div className="text-xs text-slate-500">硬止损价</div>
-                <div className="text-base font-bold text-green-700 mt-0.5">
-                  {formatPrice(data.hard_stop_price)}
-                </div>
+                {data.hard_stop_price && data.hard_stop_price > 0 ? (
+                  <div className="text-base font-bold text-green-700 mt-0.5">
+                    {formatPrice(data.hard_stop_price)}
+                  </div>
+                ) : (
+                  <div className="text-xs font-medium text-slate-500 mt-1">
+                    {data.action === "BUY" ? "建仓后按成本设置" : "未持仓 / 暂无"}
+                  </div>
+                )}
               </div>
               <div className="rounded-xl border border-slate-200 p-3">
                 <div className="text-xs text-slate-500">移动止盈价</div>
-                <div className="text-base font-bold text-amber-700 mt-0.5">
-                  {formatPrice(data.trailing_stop_price)}
-                </div>
+                {data.trailing_stop_price && data.trailing_stop_price > 0 ? (
+                  <div className="text-base font-bold text-amber-700 mt-0.5">
+                    {formatPrice(data.trailing_stop_price)}
+                  </div>
+                ) : (
+                  <div className="text-xs font-medium text-slate-500 mt-1">
+                    {data.action === "BUY" ? "建仓盈利后激活" : "未触发移动止盈"}
+                  </div>
+                )}
               </div>
               <div className="rounded-xl border border-slate-200 p-3">
                 <div className="text-xs text-slate-500">临界买入触发价</div>
@@ -122,9 +173,15 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
               </div>
               <div className="rounded-xl border border-slate-200 p-3">
                 <div className="text-xs text-slate-500">临界止损触发价</div>
-                <div className="text-base font-bold text-green-600 mt-0.5">
-                  {formatPrice(data.next_sell_trigger_price)}
-                </div>
+                {data.next_sell_trigger_price && data.next_sell_trigger_price > 0 ? (
+                  <div className="text-base font-bold text-green-600 mt-0.5">
+                    {formatPrice(data.next_sell_trigger_price)}
+                  </div>
+                ) : (
+                  <div className="text-xs font-medium text-slate-500 mt-1">
+                    {data.action === "BUY" ? "建仓后生效" : "暂无触发价"}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -177,6 +234,22 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
           </>
         )}
       </div>
+
+      <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+        <Link
+          to={`/admin/diagnostics?code=${encodeURIComponent(code)}&account=${account}`}
+          onClick={onClose}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-900 transition"
+        >
+          <LineChart className="w-4 h-4" />
+          前往个股诊断查看完整 K 线与 MACD/RSI →
+        </Link>
+      </div>
+      </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(drawerContent, document.body)
+    : drawerContent;
 };

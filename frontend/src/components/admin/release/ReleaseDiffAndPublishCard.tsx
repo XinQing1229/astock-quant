@@ -1,0 +1,127 @@
+import React from "react";
+import type { DraftDiffResponse } from "@/api/client";
+import { DIFF_CHANGE_LABELS } from "@/theme/chartTokens";
+
+export interface ReleaseDiffAndPublishCardProps {
+  diff?: DraftDiffResponse;
+  dirty: boolean;
+  publishNote: string;
+  onPublishNoteChange: (note: string) => void;
+  publishPending: boolean;
+  onPublish: () => void;
+}
+
+export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps> = ({
+  diff,
+  dirty,
+  publishNote,
+  onPublishNoteChange,
+  publishPending,
+  onPublish,
+}) => (
+  <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 className="text-base font-bold text-slate-900">
+          草稿 vs 当前生产 ({diff?.active_version_tag ?? "-"}) 结构化差异
+        </h2>
+        <p className="text-xs text-slate-500">
+          共检测到 <strong className="text-slate-900">{diff?.total_changes ?? 0}</strong> 项差异
+          {diff &&
+            ((diff.universe_added ?? []).length > 0 ||
+              (diff.universe_removed ?? []).length > 0) && (
+              <span>
+                {" "}
+                · 标的池新增 {(diff.universe_added ?? []).length} 只 / 移除{" "}
+                {(diff.universe_removed ?? []).length} 只
+              </span>
+            )}
+        </p>
+      </div>
+    </div>
+
+    {diff && (diff.protected_holdings_warning ?? []).length > 0 && (
+      <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+        <strong>脱池持仓保护提醒：</strong>当前持仓标的{" "}
+        <span className="font-mono">
+          {(diff.protected_holdings_warning ?? []).join(", ")}
+        </span>{" "}
+        不在新草稿股票池中。发布后它们将自动进入「保护态」（仅监控硬止损/移动止盈与退出，禁止开仓或加仓）。
+      </div>
+    )}
+
+    {diff && (diff.items ?? []).length > 0 ? (
+      <div className="mb-4 max-h-64 overflow-auto rounded-lg border border-slate-200">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-slate-50 text-slate-600">
+            <tr>
+              <th className="px-3 py-2">分组</th>
+              <th className="px-3 py-2">字段路径</th>
+              <th className="px-3 py-2">变更类型</th>
+              <th className="px-3 py-2">旧值（生产）</th>
+              <th className="px-3 py-2">新值（草稿）</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {(diff.items ?? []).map((item, idx) => (
+              <tr key={`${item.section}-${item.path}-${idx}`}>
+                <td className="px-3 py-1.5 font-mono text-slate-500">{item.section}</td>
+                <td className="px-3 py-1.5 font-mono font-medium text-slate-900">{item.path}</td>
+                <td className="px-3 py-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                      item.change_type === "added"
+                        ? "bg-sky-50 text-sky-700"
+                        : item.change_type === "removed"
+                          ? "bg-slate-200 text-slate-700"
+                          : "bg-amber-50 text-amber-700"
+                    }`}
+                  >
+                    {DIFF_CHANGE_LABELS[item.change_type] || item.change_type}
+                  </span>
+                </td>
+                <td className="px-3 py-1.5 font-mono text-slate-500">
+                  {JSON.stringify(item.old_value)}
+                </td>
+                <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">
+                  {JSON.stringify(item.new_value)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ) : (
+      <p className="mb-4 text-xs text-slate-500">当前草稿与生产版本完全一致，无未发布变更。</p>
+    )}
+
+    <div className="flex flex-wrap items-center gap-3">
+      <input
+        type="text"
+        aria-label="发布变更说明"
+        placeholder="必填：填写本次发布变更说明（例如：收紧硬止损至 6%，剔除非防御 ETF）"
+        value={publishNote}
+        onChange={(e) => onPublishNoteChange(e.target.value)}
+        className="min-w-[280px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+      />
+      <button
+        type="button"
+        disabled={
+          publishPending ||
+          dirty ||
+          !publishNote.trim() ||
+          (diff?.total_changes ?? 0) === 0
+        }
+        onClick={onPublish}
+        className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-40"
+      >
+        {publishPending ? "发布中..." : "发布到生产"}
+      </button>
+    </div>
+    {dirty && (
+      <p className="mt-1.5 text-[11px] text-amber-700">
+        检测到表单有未保存修改，请先点击「保存草稿」后再执行发布。
+      </p>
+    )}
+  </section>
+);

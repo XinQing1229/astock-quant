@@ -2,6 +2,8 @@ import React, { Suspense, lazy } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { PreclosePage } from "./pages/front/PreclosePage";
 import { ReviewPage } from "./pages/front/ReviewPage";
+import { SymbolLookupPage } from "./pages/front/SymbolLookupPage";
+import { ErrorBoundary } from "./components/common/ErrorBoundary";
 
 const AdminLayout = lazy(() =>
   import("./components/admin/AdminLayout").then((m) => ({ default: m.AdminLayout }))
@@ -32,21 +34,23 @@ const AdminFallback: React.FC = () => (
 );
 
 const AdminRoutes: React.FC = () => (
-  <Suspense fallback={<AdminFallback />}>
-    <AdminLayout>
-      <Routes>
-        <Route index element={<Navigate to="/admin/releases" replace />} />
-        <Route path="releases" element={<ReleaseCenterPage />} />
-        <Route path="universe" element={<UniversePage />} />
-        <Route path="ops" element={<OpsJobsPage />} />
-        <Route path="ledger" element={<LedgerPage />} />
-        <Route path="diagnostics" element={<DiagnosticsPage />} />
-        <Route path="studio" element={<ResearchLabPage />} />
-        <Route path="research" element={<Navigate to="/admin/studio" replace />} />
-        <Route path="*" element={<Navigate to="/admin/releases" replace />} />
-      </Routes>
-    </AdminLayout>
-  </Suspense>
+  <ErrorBoundary scopeLabel="管理后台">
+    <Suspense fallback={<AdminFallback />}>
+      <AdminLayout>
+        <Routes>
+          <Route index element={<Navigate to="/admin/releases" replace />} />
+          <Route path="releases" element={<ReleaseCenterPage />} />
+          <Route path="universe" element={<UniversePage />} />
+          <Route path="ops" element={<OpsJobsPage />} />
+          <Route path="ledger" element={<LedgerPage />} />
+          <Route path="diagnostics" element={<DiagnosticsPage />} />
+          <Route path="studio" element={<ResearchLabPage />} />
+          <Route path="research" element={<Navigate to="/admin/studio" replace />} />
+          <Route path="*" element={<Navigate to="/admin/releases" replace />} />
+        </Routes>
+      </AdminLayout>
+    </Suspense>
+  </ErrorBoundary>
 );
 
 export const AppRouter: React.FC = () => {
@@ -55,6 +59,7 @@ export const AppRouter: React.FC = () => {
       <Route path="/" element={<Navigate to="/front" replace />} />
       <Route path="/front" element={<PreclosePage />} />
       <Route path="/front/review" element={<ReviewPage />} />
+      <Route path="/front/lookup" element={<SymbolLookupPage />} />
       <Route path="/admin/*" element={<AdminRoutes />} />
       <Route path="*" element={<Navigate to="/front" replace />} />
     </Routes>

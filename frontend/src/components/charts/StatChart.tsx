@@ -10,6 +10,7 @@ import {
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import type { EChartsCoreOption } from "echarts/core";
+import { canRenderCanvas } from "./canvasUtils";
 
 echarts.use([
   LineChart,
@@ -29,19 +30,6 @@ interface StatChartProps {
   testId?: string;
 }
 
-function canRenderCanvas(): boolean {
-  if (typeof document === "undefined") return false;
-  if (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)) {
-    return false;
-  }
-  try {
-    const c = document.createElement("canvas");
-    return Boolean(c && typeof c.getContext === "function" && c.getContext("2d"));
-  } catch {
-    return false;
-  }
-}
-
 export const StatChart: React.FC<StatChartProps> = ({
   option,
   height = 260,
@@ -56,7 +44,6 @@ export const StatChart: React.FC<StatChartProps> = ({
 
     const chart = echarts.init(el);
     instanceRef.current = chart;
-    chart.setOption(option, true);
 
     const ro =
       typeof ResizeObserver !== "undefined"
@@ -71,6 +58,12 @@ export const StatChart: React.FC<StatChartProps> = ({
       chart.dispose();
       instanceRef.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    if (instanceRef.current) {
+      instanceRef.current.setOption(option, { notMerge: true });
+    }
   }, [option]);
 
   return (

@@ -1,7 +1,8 @@
 import React from "react";
-import { NavLink, Link } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { fetchAdminDraftDiff, fetchAdminHealth } from "../../api/client";
+import { AppHeader } from "../common/AppHeader";
 
 const NAV_ITEMS = [
   { to: "/admin/releases", label: "发布治理中心" },
@@ -15,13 +16,13 @@ const NAV_ITEMS = [
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const healthQuery = useQuery({
     queryKey: ["admin-health"],
-    queryFn: fetchAdminHealth,
+    queryFn: ({ signal }) => fetchAdminHealth(signal),
     refetchInterval: 15_000,
   });
 
   const diffQuery = useQuery({
     queryKey: ["admin-draft-diff"],
-    queryFn: fetchAdminDraftDiff,
+    queryFn: ({ signal }) => fetchAdminDraftDiff(signal),
     refetchInterval: 15_000,
   });
 
@@ -31,64 +32,60 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Persistent Top Governance Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <span className="text-base font-bold tracking-tight text-slate-900">
-              AStock Quant · 后台治理与运维
-            </span>
+      <AppHeader
+        testId="admin-header"
+        workspace="admin"
+        badge={
+          <span
+            data-testid="admin-badge"
+            className="rounded-md border border-slate-600 bg-slate-700 px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-amber-200"
+          >
+            ADMIN 后台
+          </span>
+        }
+        versionSlot={
+          <>
             <span
               data-testid="active-release-badge"
-              className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700"
+              className="rounded bg-black/20 px-2 py-0.5 font-mono text-xs text-emerald-200"
             >
               生产版本：{activeRelease ? activeRelease.version_tag : "未初始化"}
             </span>
-            <span
-              data-testid="draft-changes-badge"
-              className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-                totalChanges > 0
-                  ? "border-amber-300 bg-amber-50 text-amber-800"
-                  : "border-slate-200 bg-slate-100 text-slate-600"
-              }`}
-            >
-              草稿未发布变更：{totalChanges} 项
-            </span>
             {maint?.in_maintenance && (
-              <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-semibold text-white">
+              <span className="rounded-md bg-red-600 px-2 py-0.5 text-xs font-semibold text-white">
                 维护模式中
               </span>
             )}
-          </div>
-
-          <div className="flex items-center gap-2 text-xs">
-            <Link
-              to="/front"
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-            >
-              返回决策前台 (/front)
-            </Link>
-          </div>
-        </div>
-
-        <nav className="mx-auto flex max-w-7xl gap-1 overflow-x-auto border-t border-slate-100 px-4 py-1.5">
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                `whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  isActive
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                }`
-              }
-            >
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
-      </header>
+          </>
+        }
+        rightSlot={
+          <span
+            data-testid="draft-changes-badge"
+            className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+              totalChanges > 0
+                ? "bg-amber-400/20 text-amber-200 ring-1 ring-inset ring-amber-400/40"
+                : "bg-black/20 text-slate-300"
+            }`}
+          >
+            草稿未发布变更：{totalChanges} 项
+          </span>
+        }
+        subNav={NAV_ITEMS.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            className={({ isActive }) =>
+              `whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                isActive
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-white/80 hover:bg-white/10 hover:text-white"
+              }`
+            }
+          >
+            {item.label}
+          </NavLink>
+        ))}
+      />
 
       <main className="mx-auto max-w-7xl px-4 py-5">{children}</main>
     </div>

@@ -138,52 +138,53 @@ const mockDiagnostics = {
   position: null,
 };
 
+const mockExperimentRows = [
+  {
+    id: 7,
+    run_at: "2026-04-01T11:00:00+08:00",
+    tag: "baseline_v1",
+    scoring_mode: "alpha_static",
+    profile_name: "aggressive",
+    fill_mode: "close",
+    start_date: "2023-01-01",
+    end_date: "2026-03-31",
+    split_type: "full",
+    params: { dataset_hash: "ds_abc123" },
+    metrics: { annual_return: 0.182, sharpe_ratio: 1.45, max_drawdown: -0.11 },
+    dsr: 0.912,
+    trial_count: 3,
+    notes: "",
+  },
+  {
+    id: 8,
+    run_at: "2026-04-02T09:30:00+08:00",
+    tag: "iter_v2",
+    scoring_mode: "alpha_icir",
+    profile_name: "aggressive",
+    fill_mode: "close",
+    start_date: "2023-01-01",
+    end_date: "2026-03-31",
+    split_type: "full",
+    params: { dataset_hash: "ds_abc123" },
+    metrics: { annual_return: 0.095, sharpe_ratio: 0.85, max_drawdown: -0.16 },
+    dsr: 0.512,
+    trial_count: 4,
+    notes: "",
+  },
+];
+
 const mockExperiments = {
   current_dataset_hash: "ds_abc123",
-  total: 1,
-  experiments: [
-    {
-      id: 7,
-      run_at: "2026-04-01T11:00:00+08:00",
-      tag: "baseline_v1",
-      scoring_mode: "alpha_static",
-      profile_name: "aggressive",
-      fill_mode: "close",
-      start_date: "2023-01-01",
-      end_date: "2026-03-31",
-      split_type: "full",
-      params: { dataset_hash: "ds_abc123" },
-      metrics: { annual_return: 0.182, sharpe_ratio: 1.45, max_drawdown: -0.11 },
-      dsr: 0.912,
-      trial_count: 3,
-      notes: "",
-    },
-  ],
+  total: 2,
+  experiments: mockExperimentRows,
   groups: [
     {
       dataset_hash: "ds_abc123",
       is_current_dataset: true,
-      count: 1,
+      count: 2,
       best_dsr: 0.912,
       best_sharpe: 1.45,
-      experiments: [
-        {
-          id: 7,
-          run_at: "2026-04-01T11:00:00+08:00",
-          tag: "baseline_v1",
-          scoring_mode: "alpha_static",
-          profile_name: "aggressive",
-          fill_mode: "close",
-          start_date: "2023-01-01",
-          end_date: "2026-03-31",
-          split_type: "full",
-          params: { dataset_hash: "ds_abc123" },
-          metrics: { annual_return: 0.182, sharpe_ratio: 1.45, max_drawdown: -0.11 },
-          dsr: 0.912,
-          trial_count: 3,
-          notes: "",
-        },
-      ],
+      experiments: mockExperimentRows,
     },
   ],
 };
@@ -282,12 +283,33 @@ describe("P3 Diagnostics & Research Lab smoke tests", () => {
     expect(screen.getByText("多头均线发散且量价配合良好")).toBeInTheDocument();
   });
 
-  it("renders ResearchLabPage with grouped DSR experiments and submits async backtest job", async () => {
+  it("renders ResearchLabPage with grouped DSR experiments, run_at column, sorting, and submits async backtest job", async () => {
     const user = userEvent.setup();
     renderRoute("/admin/studio");
     expect(await screen.findByText("策略研究实验室")).toBeInTheDocument();
     expect(await screen.findByText("baseline_v1")).toBeInTheDocument();
+    expect(screen.getByText("iter_v2")).toBeInTheDocument();
     expect(screen.getByText(/dataset: ds_abc123/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /实验时间/ })).toBeInTheDocument();
+
+    // Default sort is run_at desc -> iter_v2 (#8) before baseline_v1 (#7)
+    const getRowOrder = () =>
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => row.textContent ?? "");
+    expect(getRowOrder()[0]).toContain("iter_v2");
+    expect(getRowOrder()[1]).toContain("baseline_v1");
+
+    // Click 年化 column header -> baseline_v1 (+18.20%) before iter_v2 (+9.50%)
+    await user.click(screen.getByRole("button", { name: /年化/ }));
+    expect(getRowOrder()[0]).toContain("baseline_v1");
+    expect(getRowOrder()[1]).toContain("iter_v2");
+
+    // Toggle to asc -> iter_v2 before baseline_v1
+    await user.click(screen.getByRole("button", { name: "切换排序方向" }));
+    expect(getRowOrder()[0]).toContain("iter_v2");
+    expect(getRowOrder()[1]).toContain("baseline_v1");
 
     const submitBtn = screen.getByRole("button", { name: "提交异步研究任务" });
     await user.click(submitBtn);

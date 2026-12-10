@@ -1,4 +1,11 @@
 import React from "react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 interface SchemaProperty {
   type?: string;
@@ -104,6 +111,11 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
   disabled = false,
 }) => {
   const properties = jsonSchema?.properties ?? {};
+  const [numericDrafts, setNumericDrafts] = React.useState<Record<string, string>>({});
+
+  React.useEffect(() => {
+    setNumericDrafts({});
+  }, [value]);
 
   const updateField = (field: string, nextVal: unknown) => {
     onChange({
@@ -131,7 +143,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                 return (
                   <label
                     key={field}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs"
                   >
                     <span className="font-medium text-slate-700">{label}</span>
                     <input
@@ -140,34 +152,46 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                       disabled={disabled}
                       checked={Boolean(cur)}
                       onChange={(e) => updateField(field, e.target.checked)}
-                      className="h-4 w-4 accent-slate-900"
+                      className="h-4 w-4 cursor-pointer accent-slate-900"
                     />
                   </label>
                 );
               }
 
               if (meta.kind === "enum" && meta.enumValues) {
+                const nonEmptyOptions = meta.enumValues.filter((opt) => opt !== "");
+                const selectedVal =
+                  cur !== undefined && cur !== null && String(cur) !== "" ? String(cur) : undefined;
                 return (
-                  <label key={field} className="flex flex-col gap-1 text-xs">
+                  <div key={field} className="flex flex-col gap-1 text-xs">
                     <span className="font-medium text-slate-700">{label}</span>
-                    <select
-                      aria-label={label}
+                    <Select
                       disabled={disabled}
-                      value={String(cur ?? "")}
-                      onChange={(e) => updateField(field, e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      value={selectedVal}
+                      onValueChange={(v) => updateField(field, v)}
                     >
-                      {meta.enumValues.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      <SelectTrigger aria-label={label}>
+                        <SelectValue placeholder="请选择" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {nonEmptyOptions.map((opt) => (
+                          <SelectItem key={opt} value={opt}>
+                            {opt}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 );
               }
 
               if (meta.kind === "integer" || meta.kind === "number") {
+                const displayVal =
+                  field in numericDrafts
+                    ? numericDrafts[field]
+                    : cur === undefined || cur === null
+                      ? ""
+                      : String(cur);
                 return (
                   <label key={field} className="flex flex-col gap-1 text-xs">
                     <span className="font-medium text-slate-700">{label}</span>
@@ -178,14 +202,25 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                       step={meta.kind === "integer" ? 1 : "any"}
                       min={meta.min}
                       max={meta.max}
-                      value={cur === undefined || cur === null ? "" : Number(cur)}
+                      value={displayVal}
                       onChange={(e) => {
                         const raw = e.target.value;
-                        if (raw === "") return;
+                        setNumericDrafts((prev) => ({ ...prev, [field]: raw }));
+                        if (raw === "" || raw === "-" || raw === "." || raw === "-.") {
+                          return;
+                        }
                         const num = meta.kind === "integer" ? parseInt(raw, 10) : parseFloat(raw);
                         if (!Number.isNaN(num)) {
                           updateField(field, num);
                         }
+                      }}
+                      onBlur={() => {
+                        setNumericDrafts((prev) => {
+                          if (!(field in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[field];
+                          return next;
+                        });
                       }}
                       className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
                     />

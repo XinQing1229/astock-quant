@@ -7,31 +7,25 @@ import {
   removeDraftUniverseSymbol,
   submitAdminJob,
   toggleDraftUniverseRegime,
+  type DraftSymbolItem,
 } from "../../api/client";
+import { FeedbackBanner, type FeedbackMessage } from "../../components/common/FeedbackBanner";
 
-interface DraftSymbolItem {
-  code: string;
-  name?: string;
-  asset_type?: string;
-  limit_pct?: number;
-  use_market_regime?: boolean;
-  enabled?: boolean;
-  benchmark_code?: string;
-  notes?: string;
-}
+const PAGE_SIZE = 100;
 
 export const UniversePage: React.FC = () => {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [newCode, setNewCode] = useState("");
   const [newName, setNewName] = useState("");
   const [newRegime, setNewRegime] = useState(true);
   const [presetInput, setPresetInput] = useState("hs300,zz500");
-  const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
 
   const draftQuery = useQuery({
     queryKey: ["admin-draft"],
-    queryFn: fetchAdminDraft,
+    queryFn: ({ signal }) => fetchAdminDraft(signal),
   });
 
   const refreshAll = () => {
@@ -128,7 +122,7 @@ export const UniversePage: React.FC = () => {
     },
   });
 
-  const items = (draftQuery.data?.resolved_universe_json ?? []) as unknown as DraftSymbolItem[];
+  const items: DraftSymbolItem[] = draftQuery.data?.resolved_universe_json ?? [];
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return items;
@@ -141,27 +135,14 @@ export const UniversePage: React.FC = () => {
     );
   }, [items, search]);
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * PAGE_SIZE;
+  const pageItems = filtered.slice(pageStart, pageStart + PAGE_SIZE);
+
   return (
     <div className="space-y-6">
-      {feedback && (
-        <div
-          role="status"
-          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-sm ${
-            feedback.kind === "ok"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-red-200 bg-red-50 text-red-700"
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs underline opacity-75"
-          >
-            关闭
-          </button>
-        </div>
-      )}
+      <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />
 
       {/* Batch Operations & Async Jobs */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -281,15 +262,18 @@ export const UniversePage: React.FC = () => {
 
       {/* Symbol List */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-slate-800">
-            当前草稿标的明细（显示 {filtered.length} / {items.length}）
+            当前草稿标的明细（共 {filtered.length} / {items.length} 只，第 {safePage}/{totalPages} 页）
           </h3>
           <input
             type="search"
             placeholder="按代码或名称过滤..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             className="w-56 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
           />
         </div>
@@ -307,7 +291,7 @@ export const UniversePage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.slice(0, 200).map((it) => (
+              {pageItems.map((it) => (
                 <tr key={it.code}>
                   <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">{it.code}</td>
                   <td className="px-3 py-1.5 text-slate-700">{it.name || "-"}</td>
@@ -353,6 +337,32 @@ export const UniversePage: React.FC = () => {
             </tbody>
           </table>
         </div>
+
+        {totalPages > 1 && (
+          <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-600">
+            <span>
+              当前展示第 {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filtered.length)} 条，共 {filtered.length} 条
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded border border-slate-300 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded border border-slate-300 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
