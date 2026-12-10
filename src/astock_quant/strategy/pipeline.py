@@ -102,6 +102,8 @@ class DecisionPipeline:
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
+        corporate_actions_by_code: dict[str, list[Any]] | None = None,
     ) -> AlphaPanelOutput:
         return self.alpha_engine.compute_panel_scores(
             items=items,
@@ -113,6 +115,8 @@ class DecisionPipeline:
             pit_snapshots=pit_snapshots,
             security_status_history=security_status_history,
             dataset_hash=dataset_hash,
+            pit_financials=pit_financials,
+            corporate_actions_by_code=corporate_actions_by_code,
         )
 
     def score_cross_section(
@@ -126,6 +130,8 @@ class DecisionPipeline:
         scoring_mode: str | None = None,
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
+        corporate_actions_by_code: dict[str, list[Any]] | None = None,
     ) -> dict[str, FactorBreakdown]:
         return self.alpha_engine.score_cross_section(
             items=items,
@@ -136,6 +142,8 @@ class DecisionPipeline:
             scoring_mode=scoring_mode,
             security_status_history=security_status_history,
             dataset_hash=dataset_hash,
+            pit_financials=pit_financials,
+            corporate_actions_by_code=corporate_actions_by_code,
         )
 
     def score_single_symbol(

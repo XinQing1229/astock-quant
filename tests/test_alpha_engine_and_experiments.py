@@ -117,8 +117,8 @@ def _make_panel_universe(n_stocks: int = 18, n_days: int = 200, seed: int = 7) -
 
 
 def test_factor_zoo_registry_and_strict_causality() -> None:
-    """All 29 classic Zoo factors and AlphaEngine must have zero lookahead bias."""
-    assert len(FACTOR_REGISTRY.all_names()) == 29
+    """All 39 registered factors (29 classic Zoo + 5 Stage-2 structural + 5 Stage-3 PIT fundamental) and AlphaEngine must have zero lookahead bias."""
+    assert len(FACTOR_REGISTRY.all_names()) == 39
     items, bars_by_code, bench_df, insts, dates = _make_panel_universe(n_stocks=16, n_days=180)
     cutoff = 150
 

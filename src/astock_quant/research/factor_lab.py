@@ -547,6 +547,8 @@ def run_factor_research(
     decay_lags: tuple[int, ...] = (1, 3, 5, 10, 20),
     include_zoo: bool = False,
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+    pit_financials: list[dict[str, object]] | None = None,
+    corporate_actions_by_code: dict[str, dict[str, Any]] | None = None,
 ) -> FactorLabResult:
     """Evaluate AlphaEngine factor families + optional classic Zoo scan with Newey-West HAC & FDR."""
     req_mode = scoring_mode or config.strategy.scoring_mode
@@ -576,6 +578,8 @@ def run_factor_research(
         scoring_mode=eff_scoring_mode,
         compute_barra=False,
         pit_snapshots=pit_snapshots,
+        pit_financials=pit_financials,
+        corporate_actions_by_code=corporate_actions_by_code,
     )
 
     records: list[dict[str, object]] = []

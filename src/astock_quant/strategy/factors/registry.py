@@ -20,6 +20,7 @@ class FactorInputs:
     amount: pd.DataFrame
     ret1: pd.DataFrame
     bench_ret1: pd.Series | None = None
+    fundamentals: dict[str, pd.DataFrame] | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,7 @@ def build_factor_inputs(
     volume: pd.DataFrame,
     amount: pd.DataFrame,
     bench_ret1: pd.Series | None = None,
+    fundamentals: dict[str, pd.DataFrame] | None = None,
 ) -> FactorInputs:
     """Construct aligned FactorInputs with typical price VWAP proxy (clean against daily_bars quirks)."""
     tp = (high + low + close) / 3.0
@@ -123,6 +125,7 @@ def build_factor_inputs(
         amount=amount,
         ret1=ret1,
         bench_ret1=bench_ret1,
+        fundamentals=fundamentals,
     )
 
 

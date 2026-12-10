@@ -137,9 +137,9 @@ def test_r3_1_model_overrides_enable_corr_and_vol_matrices(
     }
     svc, _ = _seed_basic_service(tmp_path, cfg)
 
-    import astock_quant.service as svc_mod
+    import astock_quant.services.decision_service as decision_mod
 
-    real_alloc = svc_mod.allocate_orders
+    real_alloc = decision_mod.allocate_orders
     captured: dict[str, Any] = {}
 
     def _spy_alloc(*args: Any, **kwargs: Any) -> Any:
@@ -147,7 +147,7 @@ def test_r3_1_model_overrides_enable_corr_and_vol_matrices(
         captured["cov_matrix"] = kwargs.get("cov_matrix")
         return real_alloc(*args, **kwargs)
 
-    monkeypatch.setattr(svc_mod, "allocate_orders", _spy_alloc)
+    monkeypatch.setattr(decision_mod, "allocate_orders", _spy_alloc)
     svc.generate_decision(account="paper", mode="review", save_report=False)
 
     assert captured["corr_matrix"] is not None

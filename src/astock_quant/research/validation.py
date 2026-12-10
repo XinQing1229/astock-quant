@@ -44,6 +44,7 @@ def run_walk_forward_validation(
     instruments_by_code: dict[str, InstrumentMeta] | None = None,
     enable_intraday_stop: bool | None = None,
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+    pit_financials: list[dict[str, object]] | None = None,
 ) -> WalkForwardResult:
     """Run rolling or expanding Walk-Forward OOS backtests and stitch curves & yearly stats."""
     if window_mode not in ("expanding", "rolling"):
@@ -125,6 +126,7 @@ def run_walk_forward_validation(
             instruments_by_code=instruments_by_code,
             enable_intraday_stop=eff_intra_stop,
             pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
         )
 
         # Stitch equity & benchmark curves multiplicatively across OOS folds

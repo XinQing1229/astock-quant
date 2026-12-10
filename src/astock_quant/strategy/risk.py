@@ -14,7 +14,7 @@ from astock_quant.models import (
     RiskEvaluation,
     WatchlistItem,
 )
-from astock_quant.limit_price import (
+from astock_quant.core.limit_price import (
     _parse_quote_seconds,
     compute_suggested_limit_price,
     is_closing_call_auction_window,
@@ -24,7 +24,7 @@ from astock_quant.strategy.risk_rules import (
     evaluate_limit_tradability,
     evaluate_position_stops,
 )
-from astock_quant.utils import (
+from astock_quant.core.utils import (
     parse_iso_date as _parse_iso_date,
     round_to_tick as _round_to_tick,
     safe_bool as _safe_bool,

@@ -93,6 +93,10 @@ class BaseAlphaModel(ABC):
 
     spec: AlphaModelSpec
 
+    def required_history_bars(self, config: AppConfig) -> int:
+        """Minimum historical trading bars required for live/review scoring parity with backtest."""
+        return int(getattr(config.strategy, "min_history_bars", 65)) + 60
+
     @abstractmethod
     def compute_equity_z(self, ctx: AlphaContext) -> EquityAlphaResult:
         """Compute strictly causal raw cross-sectional composite Z-scores for equities."""
@@ -127,6 +131,13 @@ class AlphaModelRegistry:
 
     def create(self, name: str) -> BaseAlphaModel:
         return self.get_class(name)()
+
+    def required_history_bars(self, name: str, config: AppConfig) -> int:
+        """Resolve minimum historical bars needed by the named model (falls back safely if unknown)."""
+        floor = int(getattr(config.strategy, "min_history_bars", 65)) + 60
+        if not self.has(name):
+            return floor
+        return max(floor, int(self.create(name).required_history_bars(config)))
 
     def get_spec(self, name: str) -> AlphaModelSpec:
         return self.get_class(name).spec

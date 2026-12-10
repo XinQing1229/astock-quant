@@ -25,6 +25,34 @@ _DOWNGRADE_LADDER: dict[str, str] = {
 }
 
 
+def resolve_local_cov_top_k(config: AppConfig, valid_eq_count: int) -> int:
+    """Resolve local correlation/covariance focus pool size (risk scope ONLY, not stock selection).
+
+    Parameters
+    ----------
+    config:
+        Effective application config containing ``strategy`` rank parameters.
+    valid_eq_count:
+        Number of equity signals with ``use_market_regime == True`` and ``score > 0.0``.
+    """
+    n_valid = int(valid_eq_count)
+    if n_valid <= 0:
+        return 0
+    if n_valid < 30:
+        return n_valid
+
+    strat = config.strategy
+    enter_k = max(0, int(getattr(strat, "enter_rank_top_k", 12)))
+    exit_k = max(0, int(getattr(strat, "exit_rank_top_k", 85)))
+    enter_pct = getattr(strat, "enter_rank_pct", None)
+    exit_pct = getattr(strat, "exit_rank_pct", None)
+    if enter_pct is not None and float(enter_pct) > 0.0:
+        enter_k = max(1, int(round(n_valid * float(enter_pct))))
+    if exit_pct is not None and float(exit_pct) > 0.0:
+        exit_k = max(enter_k + 1, int(round(n_valid * float(exit_pct))))
+    return min(n_valid, 250, max(60, enter_k * 2, exit_k))
+
+
 def compute_return_correlation_matrix(
     bars_by_code: dict[str, pd.DataFrame],
     as_of_date: str | None = None,

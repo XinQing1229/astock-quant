@@ -18,7 +18,7 @@ from astock_quant.models import (
 )
 
 
-from astock_quant.utils import round_to_tick as _round_to_tick
+from astock_quant.core.utils import round_to_tick as _round_to_tick
 
 
 def _next_trading_weekday(as_of_date: str) -> str:

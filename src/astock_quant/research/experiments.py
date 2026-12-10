@@ -4,8 +4,8 @@ from typing import Any
 
 from astock_quant.config import AppConfig
 from astock_quant.models import BacktestResult, ExperimentRecord, WalkForwardResult
-from astock_quant.stats import compute_deflated_sharpe_ratio, compute_return_moments
-from astock_quant.time_utils import today_cn_str
+from astock_quant.core.stats import compute_deflated_sharpe_ratio, compute_return_moments
+from astock_quant.core.time_utils import today_cn_str
 
 
 def format_experiment_tag(
@@ -51,12 +51,17 @@ def build_experiment_record(
         "score_calibration": strat.score_calibration,
         "alpha_ema_span": strat.alpha_ema_span,
         "neutralize_strength": strat.neutralize_strength,
+        "family_neutralize_strength": dict(strat.family_neutralize_strength),
+        "icir_use_neutralized_label": strat.icir_use_neutralized_label,
         "rebalance_frequency": strat.rebalance_frequency,
         "min_holding_days": strat.min_holding_days,
         "enter_rank_top_k": strat.enter_rank_top_k,
         "exit_rank_top_k": strat.exit_rank_top_k,
         "enter_rank_pct": strat.enter_rank_pct,
         "exit_rank_pct": strat.exit_rank_pct,
+        "filter_tradable_before_rank": strat.filter_tradable_before_rank,
+        "min_swap_score_delta": strat.min_swap_score_delta,
+        "vol_targeting_active_deleverage": strat.vol_targeting_active_deleverage,
         "max_positions": strat.max_positions,
         "enable_continuous_regime": strat.enable_continuous_regime,
         "defensive_etf_max_total_weight": strat.defensive_etf_max_total_weight,
@@ -106,12 +111,17 @@ def build_walk_forward_experiment_record(
         "score_calibration": strat.score_calibration,
         "alpha_ema_span": strat.alpha_ema_span,
         "neutralize_strength": strat.neutralize_strength,
+        "family_neutralize_strength": dict(strat.family_neutralize_strength),
+        "icir_use_neutralized_label": strat.icir_use_neutralized_label,
         "rebalance_frequency": strat.rebalance_frequency,
         "min_holding_days": strat.min_holding_days,
         "enter_rank_top_k": strat.enter_rank_top_k,
         "exit_rank_top_k": strat.exit_rank_top_k,
         "enter_rank_pct": strat.enter_rank_pct,
         "exit_rank_pct": strat.exit_rank_pct,
+        "filter_tradable_before_rank": strat.filter_tradable_before_rank,
+        "min_swap_score_delta": strat.min_swap_score_delta,
+        "vol_targeting_active_deleverage": strat.vol_targeting_active_deleverage,
         "max_positions": strat.max_positions,
         "enable_continuous_regime": strat.enable_continuous_regime,
         "defensive_etf_max_total_weight": strat.defensive_etf_max_total_weight,

@@ -21,7 +21,7 @@ from astock_quant.strategy.alpha_engine import AlphaEngine
 from astock_quant.strategy.indicators import INDICATOR_COLUMNS, compute_indicators
 from astock_quant.strategy.pretrade_gate import PreTradeCheckResult
 from astock_quant.strategy.risk import apply_pending_ex_actions, evaluate_risk
-from astock_quant.utils import safe_float as _safe_float
+from astock_quant.core.utils import safe_float as _safe_float
 
 
 def _has_indicators(df: pd.DataFrame) -> bool:

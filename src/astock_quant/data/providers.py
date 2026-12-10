@@ -35,7 +35,7 @@ DEFAULT_USER_AGENT = (
 )
 
 
-from astock_quant.utils import safe_float as _safe_float
+from astock_quant.core.utils import safe_float as _safe_float
 
 
 def _jittered_backoff(base_delay: float, attempt: int, *, cap: float = 30.0) -> float:

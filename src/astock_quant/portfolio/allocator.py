@@ -26,7 +26,7 @@ from astock_quant.portfolio.risk_model import (
     compute_correlation_discounts,
     compute_effective_vol_cap,
 )
-from astock_quant.limit_price import compute_suggested_limit_price
+from astock_quant.core.limit_price import compute_suggested_limit_price
 
 _NO_AVG_DOWN_REASON = "触发浮亏禁补仓护栏，暂不加仓"
 _INSUFFICIENT_LOT_CASH_WARNING = "可用现金不足买入1手(100股)"
@@ -610,12 +610,16 @@ def allocate_orders(
         return 0.0
 
     # ---------- Step 1.2: Rank Hysteresis Exit (rebalance days only, equity pool, min_holding_days) ----------
+    min_swap_delta = max(0.0, float(getattr(config.strategy, "min_swap_score_delta", 0.0)))
+    sell_score_th = float(getattr(config.strategy, "sell_score_threshold", 35.0))
+    filter_tradable_entry = bool(getattr(config.strategy, "filter_tradable_before_rank", False))
     if (
         is_rebalance_day
         and use_rank_hyst
         and exit_rank_top_k > 0
         and len(equity_ranked) > exit_rank_top_k
     ):
+        rank_exit_candidates: list[tuple[Position, int, float]] = []
         for pos in sorted(summary.positions, key=lambda p: p.code):
             if pos.code in handled_codes or pos.total_shares <= 0:
                 continue
@@ -627,6 +631,62 @@ def allocate_orders(
             rank = rank_map.get(pos.code)
             if rank is None or rank <= exit_rank_top_k:
                 continue
+            sig = sig_map.get(pos.code)
+            h_score = float(sig.score) if sig is not None else 0.0
+            rank_exit_candidates.append((pos, rank, h_score))
+
+        replacements: list[SignalResult] = []
+        rep_idx = 0
+        if min_swap_delta > 0.0 and rank_exit_candidates:
+            rank_exit_candidates.sort(key=lambda item: (item[2], item[0].code))
+            cur_held_codes = {c for c, w in post_sell_weights.items() if w > 1e-9}
+            cur_ind_counts: dict[str, int] = {}
+            if industries:
+                for c in cur_held_codes:
+                    ind_v = str(industries.get(c, "") or "").strip()
+                    if ind_v:
+                        cur_ind_counts[ind_v] = cur_ind_counts.get(ind_v, 0) + 1
+            halt_buys = drawdown_guard is not None and drawdown_guard.halt_new_buys
+            if not halt_buys:
+                for s in equity_ranked:
+                    if s.code in cur_held_codes or s.code in handled_codes or s.code in protected_set:
+                        continue
+                    if s.action != SignalAction.BUY or not s.risk.can_buy_today:
+                        continue
+                    if style_by_bm:
+                        _, st_reg = _resolve_style_regime(
+                            s.code, s.asset_type, s.name, s, style_by_bm, config
+                        )
+                        if st_reg is not None and (
+                            st_reg.regime == MarketRegime.CRASH or st_reg.max_total_exposure <= 1e-9
+                        ):
+                            continue
+                    raw_r = rank_map.get(s.code, 999999)
+                    if filter_tradable_entry:
+                        if exit_rank_top_k > 0 and raw_r > exit_rank_top_k:
+                            continue
+                    else:
+                        if enter_rank_top_k > 0 and raw_r > enter_rank_top_k:
+                            continue
+                    px_s = _ref_price(s, None)
+                    one_lot_w = (100.0 * px_s / total_equity) if (px_s > 0.0 and total_equity > 0.0) else 0.0
+                    if one_lot_w > active_profile.max_single_weight + 1e-9:
+                        continue
+                    ind_s = str(industries.get(s.code, "") or "").strip() if industries else ""
+                    if max_ind_pos > 0 and ind_s and cur_ind_counts.get(ind_s, 0) >= max_ind_pos:
+                        continue
+                    replacements.append(s)
+                    if filter_tradable_entry and enter_rank_top_k > 0 and len(replacements) >= enter_rank_top_k:
+                        break
+
+        for pos, rank, h_score in rank_exit_candidates:
+            if min_swap_delta > 0.0 and h_score >= sell_score_th:
+                if rep_idx >= len(replacements):
+                    break
+                delta = float(replacements[rep_idx].score) - h_score
+                if delta < min_swap_delta:
+                    break
+                rep_idx += 1
             sig = sig_map.get(pos.code)
             price = _ref_price(sig, pos) if sig is not None else (pos.last_price if pos.last_price > 0 else pos.avg_cost)
             current_weight = post_sell_weights.get(pos.code, 0.0)
@@ -859,6 +919,7 @@ def allocate_orders(
     # ---------- Step 1.52: Active volatility-targeting de-leveraging for held equity ----------
     if (
         config.strategy.enable_vol_targeting
+        and bool(getattr(config.strategy, "vol_targeting_active_deleverage", True))
         and cov_matrix is not None
         and not cov_matrix.empty
         and total_equity > 0.0
@@ -1415,6 +1476,7 @@ def allocate_orders(
     held_buy_candidates: list[SignalResult] = []
     new_buy_candidates: list[SignalResult] = []
     defensive_buy_candidates: list[SignalResult] = []
+    raw_new_equity_candidates: list[SignalResult] = []
     for sig in sorted(buy_candidates, key=lambda s: (-s.score, s.code)):
         if not sig.use_market_regime:
             defensive_buy_candidates.append(sig)
@@ -1422,95 +1484,109 @@ def allocate_orders(
         if sig.code in active_held_codes:
             held_buy_candidates.append(sig)
             continue
-        rank = rank_map.get(sig.code, 999999)
-        price = _ref_price(sig, None)
-        if use_rank_hyst and enter_rank_top_k > 0 and rank > enter_rank_top_k:
-            msg = f"全池排名第{rank}名，超出新开仓门槛(Top{enter_rank_top_k})，暂不开仓"
-            if not fast_mode:
-                plans.append(
-                    OrderPlan(
-                        code=sig.code,
-                        name=sig.name,
-                        asset_type=sig.asset_type,
-                        action=SignalAction.WAIT,
-                        side=None,
-                        score=sig.score,
-                        current_shares=0,
-                        available_shares=0,
-                        target_shares=0,
-                        delta_shares=0,
-                        ref_price=price,
-                        est_gross_amount=0.0,
-                        est_fee=0.0,
-                        est_net_cash=0.0,
-                        current_weight=0.0,
-                        target_weight=0.0,
-                        executable=False,
-                        reasons=_dedupe([*sig.breakdown.reasons, msg]),
-                        warnings=_dedupe([*sig.risk.warnings, msg]),
-                        hard_stop_price=sig.risk.hard_stop_price,
-                        trailing_stop_price=sig.risk.trailing_stop_price,
-                        next_buy_trigger_price=sig.next_buy_trigger_price,
-                        next_sell_trigger_price=sig.next_sell_trigger_price,
-                    )
+        raw_new_equity_candidates.append(sig)
+
+    def _emit_step25_wait(sig: SignalResult, price: float, msg: str, rule_name: str, notional: float) -> None:
+        if not fast_mode:
+            plans.append(
+                OrderPlan(
+                    code=sig.code,
+                    name=sig.name,
+                    asset_type=sig.asset_type,
+                    action=SignalAction.WAIT,
+                    side=None,
+                    score=sig.score,
+                    current_shares=0,
+                    available_shares=0,
+                    target_shares=0,
+                    delta_shares=0,
+                    ref_price=price,
+                    est_gross_amount=0.0,
+                    est_fee=0.0,
+                    est_net_cash=0.0,
+                    current_weight=0.0,
+                    target_weight=0.0,
+                    executable=False,
+                    reasons=_dedupe([*sig.breakdown.reasons, msg]),
+                    warnings=_dedupe([*sig.risk.warnings, msg]),
+                    hard_stop_price=sig.risk.hard_stop_price,
+                    trailing_stop_price=sig.risk.trailing_stop_price,
+                    next_buy_trigger_price=sig.next_buy_trigger_price,
+                    next_sell_trigger_price=sig.next_sell_trigger_price,
                 )
-            _record_risk_event(
-                risk_events,
-                trade_date=sig.trade_date or event_trade_date,
-                code=sig.code,
-                rule_name="RANK_ENTER_FILTER",
-                action_taken="BLOCK_BUY",
-                ref_price=price,
-                notional_amount=round(active_profile.max_single_weight * total_equity, 2),
-                detail="" if fast_mode else msg,
-                fast_construct=fast_mode,
             )
-            handled_codes.add(sig.code)
-            continue
-        if max_pos > 0 and len(active_equity_held_codes) >= max_pos:
-            msg = f"当前持仓已达上限({max_pos}只)，暂不开新仓"
-            if not fast_mode:
-                plans.append(
-                    OrderPlan(
-                        code=sig.code,
-                        name=sig.name,
-                        asset_type=sig.asset_type,
-                        action=SignalAction.WAIT,
-                        side=None,
-                        score=sig.score,
-                        current_shares=0,
-                        available_shares=0,
-                        target_shares=0,
-                        delta_shares=0,
-                        ref_price=price,
-                        est_gross_amount=0.0,
-                        est_fee=0.0,
-                        est_net_cash=0.0,
-                        current_weight=0.0,
-                        target_weight=0.0,
-                        executable=False,
-                        reasons=_dedupe([*sig.breakdown.reasons, msg]),
-                        warnings=_dedupe([*sig.risk.warnings, msg]),
-                        hard_stop_price=sig.risk.hard_stop_price,
-                        trailing_stop_price=sig.risk.trailing_stop_price,
-                        next_buy_trigger_price=sig.next_buy_trigger_price,
-                        next_sell_trigger_price=sig.next_sell_trigger_price,
-                    )
+        _record_risk_event(
+            risk_events,
+            trade_date=sig.trade_date or event_trade_date,
+            code=sig.code,
+            rule_name=rule_name,
+            action_taken="BLOCK_BUY",
+            ref_price=price,
+            notional_amount=round(notional, 2),
+            detail="" if fast_mode else msg,
+            fast_construct=fast_mode,
+        )
+        handled_codes.add(sig.code)
+
+    if filter_tradable_entry:
+        # Section 3.2: Entry-only structural filter (1-lot cap, industry count cap, safety floor) before Top-K
+        struct_tradable_new: list[SignalResult] = []
+        for sig in raw_new_equity_candidates:
+            price = _ref_price(sig, None)
+            one_lot_w = (100.0 * price / total_equity) if (price > 0.0 and total_equity > 0.0) else 0.0
+            if one_lot_w > active_profile.max_single_weight + 1e-9:
+                msg = (
+                    f"1手金额超出单标的/组合仓位上限"
+                    f"（1手¥{100.0 * price:,.0f}，占比{one_lot_w:.1%} > 单标上限{active_profile.max_single_weight:.0%}），暂不开仓"
                 )
-            _record_risk_event(
-                risk_events,
-                trade_date=sig.trade_date or event_trade_date,
-                code=sig.code,
-                rule_name="MAX_POSITIONS_CAP",
-                action_taken="BLOCK_BUY",
-                ref_price=price,
-                notional_amount=round(active_profile.max_single_weight * total_equity, 2),
-                detail="" if fast_mode else msg,
-                fast_construct=fast_mode,
-            )
-            handled_codes.add(sig.code)
-            continue
-        new_buy_candidates.append(sig)
+                _emit_step25_wait(sig, price, msg, "ONE_LOT_EXCEEDS_CAP", 100.0 * price)
+                continue
+            ind_val = str(industries.get(sig.code, "") or "").strip() if industries else ""
+            if max_ind_pos > 0 and ind_val and held_industry_counts.get(ind_val, 0) >= max_ind_pos:
+                msg = f"同行业({ind_val})持仓只数已达上限({max_ind_pos}只)，暂不开新仓"
+                _emit_step25_wait(sig, price, msg, "INDUSTRY_COUNT_CAP", 100.0 * price)
+                continue
+            raw_rank = rank_map.get(sig.code, 999999)
+            if use_rank_hyst and exit_rank_top_k > 0 and raw_rank > exit_rank_top_k:
+                msg = f"全池排名第{raw_rank}名，超出入场安全底线(Top{exit_rank_top_k})，暂不开仓"
+                _emit_step25_wait(
+                    sig, price, msg, "RANK_ENTER_FILTER", active_profile.max_single_weight * total_equity
+                )
+                continue
+            struct_tradable_new.append(sig)
+
+        for t_rank, sig in enumerate(struct_tradable_new, start=1):
+            price = _ref_price(sig, None)
+            if use_rank_hyst and enter_rank_top_k > 0 and t_rank > enter_rank_top_k:
+                msg = f"可买池排名第{t_rank}名，超出新开仓门槛(Top{enter_rank_top_k})，暂不开仓"
+                _emit_step25_wait(
+                    sig, price, msg, "RANK_ENTER_FILTER", active_profile.max_single_weight * total_equity
+                )
+                continue
+            if max_pos > 0 and len(active_equity_held_codes) >= max_pos:
+                msg = f"当前持仓已达上限({max_pos}只)，暂不开新仓"
+                _emit_step25_wait(
+                    sig, price, msg, "MAX_POSITIONS_CAP", active_profile.max_single_weight * total_equity
+                )
+                continue
+            new_buy_candidates.append(sig)
+    else:
+        for sig in raw_new_equity_candidates:
+            rank = rank_map.get(sig.code, 999999)
+            price = _ref_price(sig, None)
+            if use_rank_hyst and enter_rank_top_k > 0 and rank > enter_rank_top_k:
+                msg = f"全池排名第{rank}名，超出新开仓门槛(Top{enter_rank_top_k})，暂不开仓"
+                _emit_step25_wait(
+                    sig, price, msg, "RANK_ENTER_FILTER", active_profile.max_single_weight * total_equity
+                )
+                continue
+            if max_pos > 0 and len(active_equity_held_codes) >= max_pos:
+                msg = f"当前持仓已达上限({max_pos}只)，暂不开新仓"
+                _emit_step25_wait(
+                    sig, price, msg, "MAX_POSITIONS_CAP", active_profile.max_single_weight * total_equity
+                )
+                continue
+            new_buy_candidates.append(sig)
 
     buy_candidates = [*held_buy_candidates, *new_buy_candidates, *defensive_buy_candidates]
     if max_pos > 0 and new_buy_candidates:
@@ -2113,7 +2189,23 @@ def allocate_orders(
                     )
                 )
         else:
-            if budget_cap <= 1e-9 or (
+            if one_lot_weight > eff_single_cap_limit + 1e-9:
+                wait_warn = (
+                    f"1手金额超出单标的/组合仓位上限"
+                    f"（1手¥{100.0 * price:,.0f}，占比{one_lot_weight:.1%} > 单标上限{eff_single_cap_limit:.0%}），暂不开仓"
+                )
+                _record_risk_event(
+                    risk_events,
+                    trade_date=sig.trade_date or event_trade_date,
+                    code=sig.code,
+                    rule_name="ONE_LOT_EXCEEDS_CAP",
+                    action_taken="BLOCK_BUY",
+                    ref_price=price,
+                    notional_amount=round(100.0 * price, 2),
+                    detail="" if fast_mode else wait_warn,
+                    fast_construct=fast_mode,
+                )
+            elif budget_cap <= 1e-9 or (
                 target_additions.get(sig.code, 0.0) <= 1e-9 and budget_cap < one_lot_weight - 1e-9
             ):
                 wait_warn = _REGIME_FULL_WAIT_WARNING

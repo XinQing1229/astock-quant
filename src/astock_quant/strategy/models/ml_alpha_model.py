@@ -26,6 +26,12 @@ from astock_quant.strategy.models.static_alpha import STATIC_FAMILY_LABELS
 class MLAlphaModel(BaseAlphaModel):
     """Strictly causal rolling LightGBM + Ridge excess-return model."""
 
+    def required_history_bars(self, config) -> int:
+        base_floor = int(getattr(config.strategy, "min_history_bars", 65)) + 60
+        train_win = int(getattr(config.strategy, "ml_train_window_days", 500) or 750)
+        horizon = max(1, int(getattr(config.strategy, "ml_horizon_days", 10)))
+        return max(base_floor, train_win + horizon + 150)
+
     def compute_equity_z(self, ctx: AlphaContext) -> EquityAlphaResult:
         static_fallback = pd.DataFrame(0.0, index=ctx.dates, columns=ctx.equity_codes, dtype=float)
         for fam, w in ctx.prior_weights.items():
@@ -42,18 +48,39 @@ class MLAlphaModel(BaseAlphaModel):
                 component_labels=dict(STATIC_FAMILY_LABELS),
             )
 
+        strat = ctx.config.strategy
+        ml_ov = (getattr(strat, "model_overrides", None) or {}).get("alpha_ml") or {}
+        feat_panels = dict(ctx.equity_atomic_z)
+        if bool(ml_ov.get("ml_exclude_risk_style", False)):
+            from astock_quant.strategy.factors import FACTOR_REGISTRY
+
+            feat_panels = {
+                k: v
+                for k, v in feat_panels.items()
+                if not (FACTOR_REGISTRY.has(k) and FACTOR_REGISTRY.get(k).status == "risk_style")
+            }
+
         ml_out = run_rolling_ml_alpha(
-            feature_panels=ctx.equity_atomic_z,
+            feature_panels=feat_panels,
             close_df=ctx.equity_close,
             valid_mask=ctx.equity_mask,
-            horizon_days=int(getattr(ctx.config.strategy, "ml_horizon_days", 10)),
-            retrain_interval_days=int(getattr(ctx.config.strategy, "ml_retrain_interval_days", 60)),
-            train_window_days=int(getattr(ctx.config.strategy, "ml_train_window_days", 500)),
-            lgbm_weight=float(getattr(ctx.config.strategy, "ml_lgbm_weight", 0.65)),
+            horizon_days=int(ml_ov.get("ml_horizon_days", getattr(strat, "ml_horizon_days", 10))),
+            retrain_interval_days=int(
+                ml_ov.get("ml_retrain_interval_days", getattr(strat, "ml_retrain_interval_days", 60))
+            ),
+            train_window_days=int(
+                ml_ov.get("ml_train_window_days", getattr(strat, "ml_train_window_days", 500))
+            ),
+            lgbm_weight=float(ml_ov.get("ml_lgbm_weight", getattr(strat, "ml_lgbm_weight", 0.65))),
             log_float_mv=ctx.log_float_mv,
             log_adv20=ctx.log_adv20,
             industry_map=ctx.industry_map,
             neutralize_strength=ctx.neutralize_strength,
+            select_top_k_features=ml_ov.get("ml_select_top_k_features"),
+            collinear_corr_threshold=float(ml_ov.get("ml_collinear_corr_threshold", 0.85)),
+            time_decay_halflife=ml_ov.get("ml_time_decay_halflife"),
+            lgbm_objective=str(ml_ov.get("ml_lgbm_objective", "regression")),
+            secondary_horizon_days=ml_ov.get("ml_secondary_horizon_days"),
         )
         comp = ml_out.pred_z.where(ml_out.pred_z.notna(), static_fallback)
         return EquityAlphaResult(

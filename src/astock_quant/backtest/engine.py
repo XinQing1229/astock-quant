@@ -18,7 +18,7 @@ from astock_quant.backtest.metrics import (
     index_bars_for_risk_attribution,
 )
 from astock_quant.config import AppConfig, FeeConfig, RiskProfile
-from astock_quant.stats import compute_deflated_sharpe_ratio, compute_return_moments
+from astock_quant.core.stats import compute_deflated_sharpe_ratio, compute_return_moments
 from astock_quant.data.corporate_actions import (
 
     calc_ex_reference_price,
@@ -63,6 +63,7 @@ from astock_quant.portfolio.risk_model import (
     compute_corr_from_returns,
     compute_shrunk_cov_from_returns,
     evaluate_drawdown_guard,
+    resolve_local_cov_top_k,
 )
 from astock_quant.strategy.indicators import compute_indicators
 from astock_quant.strategy.pipeline import DecisionPipeline
@@ -78,7 +79,7 @@ from astock_quant.strategy.risk_rules import (
     evaluate_position_stops,
 )
 from astock_quant.strategy.scorer import decide_action
-from astock_quant.utils import (
+from astock_quant.core.utils import (
     parse_iso_date as _parse_iso_date,
     safe_bool as _safe_bool,
     safe_float as _safe_float,
@@ -728,6 +729,7 @@ class BacktestEngine:
         eff_config: AppConfig | None = None,
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
     ) -> dict[str, np.ndarray]:
         cfg = eff_config or self.config.resolve_effective_config(scoring_mode)
         w = cfg.strategy.weights
@@ -737,6 +739,22 @@ class BacktestEngine:
             else None
         )
         status_key = len(security_status_history) if security_status_history else 0
+        pit_fin_key = len(pit_financials) if pit_financials else 0
+        fam_neut_key = tuple(
+            sorted(
+                (str(k), float(v))
+                for k, v in (getattr(cfg.strategy, "family_neutralize_strength", None) or {}).items()
+            )
+        )
+        active_fac_key = tuple(
+            sorted(
+                (str(k), tuple(v))
+                for k, v in (getattr(cfg.strategy, "active_factors", None) or {}).items()
+            )
+        )
+        mode_ov = (getattr(cfg.strategy, "model_overrides", None) or {}).get(scoring_mode) or {}
+        mode_ov_key = tuple(sorted((str(k), repr(v)) for k, v in mode_ov.items()))
+        uni_cfg = getattr(cfg, "universe", None)
         cache_key = (
             scoring_mode,
             (
@@ -744,18 +762,32 @@ class BacktestEngine:
                 float(w.tail_stability),
                 float(w.volume_price_alpha),
                 float(w.pullback_control),
+                float(getattr(w, "fundamental_quality", 0.0)),
             ),
+            active_fac_key,
             float(getattr(cfg.strategy, "neutralize_strength", 0.70)),
+            fam_neut_key,
             int(getattr(cfg.strategy, "alpha_ema_span", 5)),
             int(getattr(cfg.strategy, "icir_lookback_days", 120)),
+            bool(getattr(cfg.strategy, "icir_use_neutralized_label", False)),
+            mode_ov_key,
             str(getattr(cfg.strategy, "score_calibration", "logistic")),
+            float(getattr(uni_cfg, "min_avg_daily_amount", 0.0)) if uni_cfg else 0.0,
+            float(getattr(uni_cfg, "liquidity_bottom_pct", 0.0)) if uni_cfg else 0.0,
+            bool(getattr(uni_cfg, "use_float_mv_neutralize", True)) if uni_cfg else True,
             pit_key,
             status_key,
+            pit_fin_key,
         )
         cached = prepared.score_cache.get(cache_key)
         if cached is not None:
             return cached
 
+        ca_lists = (
+            {c: list(m.values()) for c, m in prepared.corporate_actions.items() if m}
+            if pit_financials
+            else None
+        )
         pipeline = DecisionPipeline.from_config(cfg)
         panel = pipeline.compute_panel_scores(
             items=items,
@@ -767,6 +799,8 @@ class BacktestEngine:
             pit_snapshots=pit_snapshots,
             security_status_history=security_status_history,
             dataset_hash=dataset_hash,
+            pit_financials=pit_financials,
+            corporate_actions_by_code=ca_lists,
         )
 
         scores_by_code: dict[str, np.ndarray] = {}
@@ -987,6 +1021,7 @@ class BacktestEngine:
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
     ) -> BacktestResult:
         if fill_mode not in ("close", "next_open"):
             raise ValueError(f"Unsupported fill_mode: {fill_mode!r}")
@@ -1100,6 +1135,7 @@ class BacktestEngine:
             eff_config=eff_config,
             security_status_history=eff_status_history,
             dataset_hash=eff_dataset_hash,
+            pit_financials=pit_financials,
         )
 
         bench_nav, bh_nav, ma20_nav = self._build_comparison_curves(
@@ -1136,7 +1172,6 @@ class BacktestEngine:
         enable_vol_tgt = bool(strat.enable_vol_targeting)
         vol_lookback = max(2, int(strat.vol_lookback_days))
         vol_min_obs = max(5, min(15, vol_lookback // 3))
-        local_top_k = max(25, int(getattr(strat, "exit_rank_top_k", 55)))
         rebal_freq = str(getattr(strat, "rebalance_frequency", "weekly") or "weekly").lower()
         rebal_interval = max(1, int(getattr(strat, "rebalance_interval_days", 5)))
         enable_continuous_reg = bool(getattr(strat, "enable_continuous_regime", True))
@@ -2212,8 +2247,14 @@ class BacktestEngine:
                 and pos_in_all is not None
             )
             if need_corr or need_cov:
+                valid_eq_count = sum(
+                    1 for s in signals if s.use_market_regime and float(s.score) > 0.0
+                )
+                local_top_k = resolve_local_cov_top_k(eff_config, valid_eq_count)
                 ranked_sig_codes = [s.code for s in sorted(signals, key=lambda s: (-s.score, s.code))]
-                local_focus = set(positions.keys()) | set(ranked_sig_codes[:local_top_k])
+                local_focus = set(positions.keys()) | (
+                    set(ranked_sig_codes[:local_top_k]) if local_top_k > 0 else set()
+                )
                 local_cols = [
                     code_to_col[c]
                     for c in prepared.item_codes
@@ -2521,6 +2562,7 @@ class BacktestEngine:
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
     ) -> BacktestResult:
         """Run a causal day-by-day backtest and compute full metrics & comparison curves."""
         if end_date and start_date > end_date:
@@ -2552,6 +2594,7 @@ class BacktestEngine:
             pit_snapshots=pit_snapshots,
             security_status_history=security_status_history,
             dataset_hash=dataset_hash,
+            pit_financials=pit_financials,
         )
 
     def compare_scoring_modes(
@@ -2571,6 +2614,7 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         enable_intraday_stop: bool | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
     ) -> tuple[BacktestResult, BacktestResult]:
         """Run alpha_static and alpha_icir backtests sharing one data preparation pass."""
         if end_date and start_date > end_date:
@@ -2600,6 +2644,7 @@ class BacktestEngine:
             instruments_by_code=instruments_by_code,
             enable_intraday_stop=enable_intraday_stop,
             pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
         )
         res_icir = self._run_prepared(
             items=items,
@@ -2615,6 +2660,7 @@ class BacktestEngine:
             instruments_by_code=instruments_by_code,
             enable_intraday_stop=enable_intraday_stop,
             pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
         )
         return res_static, res_icir
 
@@ -2635,6 +2681,7 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         enable_intraday_stop: bool | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
     ) -> tuple[BacktestResult, BacktestResult]:
         """Run close and next_open backtests sharing one data preparation and score pass."""
         if end_date and start_date > end_date:
@@ -2664,6 +2711,7 @@ class BacktestEngine:
             instruments_by_code=instruments_by_code,
             enable_intraday_stop=enable_intraday_stop,
             pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
         )
         res_open = self._run_prepared(
             items=items,
@@ -2679,6 +2727,7 @@ class BacktestEngine:
             instruments_by_code=instruments_by_code,
             enable_intraday_stop=enable_intraday_stop,
             pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
         )
         return res_close, res_open
 
@@ -2697,6 +2746,7 @@ class BacktestEngine:
         scoring_mode: str | None = None,
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
     ) -> ExecutionGapComparison:
         """Compare close vs next_open fills with and without intraday stop path simulation."""
         if end_date and start_date > end_date:
@@ -2736,6 +2786,7 @@ class BacktestEngine:
                 instruments_by_code=instruments_by_code,
                 enable_intraday_stop=intra_stop,
                 pit_snapshots=pit_snapshots,
+                pit_financials=pit_financials,
             )
             results_by_key[(f_mode, intra_stop)] = res
             rows.append(
@@ -2794,6 +2845,7 @@ class BacktestEngine:
         scoring_mode: str | None = None,
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
     ) -> list[dict[str, Any]]:
         """Run a compact 3x2 sensitivity grid over buy threshold offsets and hard stop offsets."""
         if end_date and start_date > end_date:
@@ -2846,6 +2898,7 @@ class BacktestEngine:
                     scoring_mode=scoring_mode,
                     instruments_by_code=instruments_by_code,
                     pit_snapshots=pit_snapshots,
+                    pit_financials=pit_financials,
                 )
                 raw_runs.append((buy_offset, new_stop_pct, res))
 

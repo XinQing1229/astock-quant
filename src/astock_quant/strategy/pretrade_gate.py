@@ -25,8 +25,8 @@ class PreTradeCheckResult(BaseModel):
     max_order_notional: float | None = None
 
 
-from astock_quant.utils import parse_iso_date as _parse_iso_date
-from astock_quant.utils import safe_float as _safe_float
+from astock_quant.core.utils import parse_iso_date as _parse_iso_date
+from astock_quant.core.utils import safe_float as _safe_float
 
 
 def evaluate_pretrade_gate(

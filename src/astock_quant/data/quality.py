@@ -5,7 +5,7 @@ from datetime import datetime
 
 from astock_quant.models import AssetType, DailyBar, DataQualityIssue, DataQualityReport
 from astock_quant.storage.db import QuantDB
-from astock_quant.time_utils import now_cn
+from astock_quant.core.time_utils import now_cn
 
 
 def _is_valid_date_str(value: str) -> bool:
@@ -565,7 +565,19 @@ def audit_database_quality(
             )
         )
 
-    bench_latest = cal_dates[-1] if cal_dates else latest_trade_date
+    today_str = now_cn().strftime("%Y-%m-%d")
+    elapsed_cal = [d for d in cal_dates if d <= today_str]
+    if elapsed_cal:
+        bench_latest = elapsed_cal[-1]
+        if (
+            bench_latest == today_str
+            and latest_trade_date
+            and latest_trade_date < today_str
+            and now_cn().strftime("%H:%M") < "15:15"
+        ):
+            bench_latest = elapsed_cal[-2] if len(elapsed_cal) >= 2 else latest_trade_date
+    else:
+        bench_latest = latest_trade_date
     # R2-2: Only emit per-symbol stale_symbol WARN for actively tracked symbols
     # (enabled watchlist, held positions, or benchmark); summarize untracked/historical stale symbols
     # into a single INFO issue to eliminate 2,000+ alert noise.

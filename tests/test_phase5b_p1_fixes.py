@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from astock_quant.backtest.metrics import compute_backtest_metrics, compute_risk_attribution
 from astock_quant.config import AppConfig, NotifyConfig, load_config, save_user_config
 from astock_quant.data.universe import audit_pit_snapshot_coverage
-from astock_quant.logging_config import resolve_log_level, setup_logging
+from astock_quant.core.logging_config import resolve_log_level, setup_logging
 from astock_quant.models import (
     AccountSummary,
     AssetType,
@@ -46,12 +46,12 @@ from astock_quant.service import QuantService
 from astock_quant.storage.db import QuantDB
 from astock_quant.storage.migrations import LATEST_SCHEMA_VERSION
 from astock_quant.strategy.bootstrap import bootstrap_strategies
-from astock_quant.limit_price import (
+from astock_quant.core.limit_price import (
     compute_suggested_limit_price,
     is_closing_call_auction_window,
 )
 from astock_quant.strategy.pipeline import DecisionPipeline
-from astock_quant.time_utils import CN_TZ, now_cn, now_cn_iso, today_cn_str
+from astock_quant.core.time_utils import CN_TZ, now_cn, now_cn_iso, today_cn_str
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

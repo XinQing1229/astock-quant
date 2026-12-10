@@ -120,19 +120,35 @@ def _zscore_row(arr: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 
 class _NumpyRidge:
-    """Zero-dependency closed-form Ridge regression fallback."""
+    """Zero-dependency closed-form Ridge regression fallback (with optional sample weights)."""
 
     def __init__(self, alpha: float = 300.0) -> None:
         self.alpha = float(alpha)
         self.coef_: np.ndarray = np.empty(0, dtype=float)
         self.intercept_: float = 0.0
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> _NumpyRidge:
+    def fit(self, X: np.ndarray, y: np.ndarray, sample_weight: np.ndarray | None = None) -> _NumpyRidge:
         n, p = X.shape
-        x_mean = np.mean(X, axis=0)
-        y_mean = float(np.mean(y))
-        Xc = X - x_mean
-        yc = y - y_mean
+        if sample_weight is not None and len(sample_weight) == n:
+            w = np.asarray(sample_weight, dtype=float)
+            w_sum = float(np.sum(w))
+            if w_sum > 1e-12:
+                w_norm = w * (float(n) / w_sum)
+                x_mean = np.average(X, axis=0, weights=w_norm)
+                y_mean = float(np.average(y, weights=w_norm))
+                sw = np.sqrt(np.maximum(w_norm, 0.0))
+                Xc = (X - x_mean) * sw[:, None]
+                yc = (y - y_mean) * sw
+            else:
+                x_mean = np.mean(X, axis=0)
+                y_mean = float(np.mean(y))
+                Xc = X - x_mean
+                yc = y - y_mean
+        else:
+            x_mean = np.mean(X, axis=0)
+            y_mean = float(np.mean(y))
+            Xc = X - x_mean
+            yc = y - y_mean
         gram = Xc.T @ Xc
         gram[np.diag_indices(p)] += self.alpha
         rhs = Xc.T @ yc
@@ -145,6 +161,96 @@ class _NumpyRidge:
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         return X @ self.coef_ + self.intercept_
+
+
+def _select_causal_orthogonal_features(
+    X_win: np.ndarray,
+    y_win: np.ndarray,
+    sub_mask: np.ndarray,
+    *,
+    max_features: int = 16,
+    corr_threshold: float = 0.85,
+) -> np.ndarray:
+    """Strictly causal in-window |ICIR| ranking + greedy collinearity pruning."""
+    W_t, _, F = X_win.shape
+    if F <= max_features and corr_threshold >= 0.999:
+        return np.arange(F, dtype=int)
+
+    ic_mat = np.full((W_t, F), np.nan, dtype=float)
+    for t in range(W_t):
+        m = sub_mask[t]
+        cnt = int(np.sum(m))
+        if cnt < 12:
+            continue
+        yt = y_win[t, m]
+        yc = yt - float(np.mean(yt))
+        yn = float(np.sqrt(np.sum(yc * yc)))
+        if yn <= 1e-12:
+            continue
+        Xt = X_win[t, m, :]
+        Xt_clean = np.where(np.isfinite(Xt), Xt, 0.0)
+        Xc = Xt_clean - np.mean(Xt_clean, axis=0, keepdims=True)
+        xn = np.sqrt(np.sum(Xc * Xc, axis=0))
+        valid_f = xn > 1e-12
+        if np.any(valid_f):
+            ic_mat[t, valid_f] = (Xc[:, valid_f].T @ yc) / (xn[valid_f] * yn)
+
+    abs_icir = np.zeros(F, dtype=float)
+    for f in range(F):
+        col = ic_mat[:, f]
+        fin = np.isfinite(col)
+        if int(np.sum(fin)) >= 10:
+            vals = col[fin]
+            abs_icir[f] = abs(float(np.mean(vals))) / (float(np.std(vals)) + 1e-6)
+
+    order = np.argsort(-abs_icir, kind="mergesort")
+
+    X_flat = np.where(np.isfinite(X_win[sub_mask]), X_win[sub_mask], 0.0)
+    if X_flat.shape[0] > 40000:
+        stride = max(1, X_flat.shape[0] // 40000)
+        X_flat = X_flat[::stride]
+    Xc_all = X_flat - np.mean(X_flat, axis=0, keepdims=True)
+    norms = np.sqrt(np.sum(Xc_all * Xc_all, axis=0))
+    norms = np.where(norms > 1e-12, norms, 1.0)
+    X_unit = Xc_all / norms
+
+    selected: list[int] = []
+    for f_idx in order:
+        if len(selected) >= max_features:
+            break
+        if not selected:
+            selected.append(int(f_idx))
+            continue
+        corrs = np.abs(X_unit[:, int(f_idx)] @ X_unit[:, selected])
+        if float(np.max(corrs)) <= corr_threshold:
+            selected.append(int(f_idx))
+
+    if not selected:
+        selected = [int(order[0])]
+    return np.asarray(selected, dtype=int)
+
+
+def _to_ranker_relevance(y_win: np.ndarray, sub_mask: np.ndarray) -> tuple[np.ndarray, list[int]]:
+    """Convert per-date continuous excess-return labels into 0..4 integer relevance grades + group sizes."""
+    W_t = y_win.shape[0]
+    rel_list: list[np.ndarray] = []
+    groups: list[int] = []
+    for t in range(W_t):
+        m = sub_mask[t]
+        cnt = int(np.sum(m))
+        if cnt == 0:
+            continue
+        yt = y_win[t, m]
+        order = np.argsort(yt, kind="mergesort")
+        ranks = np.empty(cnt, dtype=float)
+        ranks[order] = np.arange(cnt, dtype=float)
+        grades = np.floor((ranks / float(cnt)) * 5.0).astype(int)
+        grades = np.clip(grades, 0, 4)
+        rel_list.append(grades)
+        groups.append(cnt)
+    if not rel_list:
+        return np.empty(0, dtype=int), []
+    return np.concatenate(rel_list), groups
 
 
 @dataclass
@@ -169,14 +275,71 @@ def run_rolling_ml_alpha(
     industry_map: dict[str, str] | None = None,
     neutralize_strength: float = 0.70,
     min_train_rows: int = 300,
+    select_top_k_features: int | None = None,
+    collinear_corr_threshold: float = 0.85,
+    time_decay_halflife: float | None = None,
+    lgbm_objective: str = "regression",
+    secondary_horizon_days: int | None = None,
 ) -> MLAlphaOutput:
-    """Strictly causal rolling LightGBM + Ridge excess-return predictor with H+1 embargo.
+    """Strictly causal rolling LightGBM + Ridge excess-return predictor with H+1 embargo."""
+    if secondary_horizon_days is not None and int(secondary_horizon_days) != int(horizon_days):
+        primary_out = run_rolling_ml_alpha(
+            feature_panels=feature_panels,
+            close_df=close_df,
+            valid_mask=valid_mask,
+            horizon_days=horizon_days,
+            retrain_interval_days=retrain_interval_days,
+            train_window_days=train_window_days,
+            lgbm_weight=lgbm_weight,
+            log_float_mv=log_float_mv,
+            log_adv20=log_adv20,
+            industry_map=industry_map,
+            neutralize_strength=neutralize_strength,
+            min_train_rows=min_train_rows,
+            select_top_k_features=select_top_k_features,
+            collinear_corr_threshold=collinear_corr_threshold,
+            time_decay_halflife=time_decay_halflife,
+            lgbm_objective=lgbm_objective,
+            secondary_horizon_days=None,
+        )
+        sec_out = run_rolling_ml_alpha(
+            feature_panels=feature_panels,
+            close_df=close_df,
+            valid_mask=valid_mask,
+            horizon_days=int(secondary_horizon_days),
+            retrain_interval_days=retrain_interval_days,
+            train_window_days=train_window_days,
+            lgbm_weight=lgbm_weight,
+            log_float_mv=log_float_mv,
+            log_adv20=log_adv20,
+            industry_map=industry_map,
+            neutralize_strength=neutralize_strength,
+            min_train_rows=min_train_rows,
+            select_top_k_features=select_top_k_features,
+            collinear_corr_threshold=collinear_corr_threshold,
+            time_decay_halflife=time_decay_halflife,
+            lgbm_objective=lgbm_objective,
+            secondary_horizon_days=None,
+        )
+        p1 = primary_out.pred_z
+        p2 = sec_out.pred_z
+        both = p1.notna() & p2.notna()
+        blended = (0.5 * p1.fillna(0.0) + 0.5 * p2.fillna(0.0)).where(both, p1.combine_first(p2))
+        merged_imp: dict[str, float] = {}
+        all_f = set(primary_out.feature_importance) | set(sec_out.feature_importance)
+        for f in all_f:
+            merged_imp[f] = round(
+                0.5 * primary_out.feature_importance.get(f, 0.0)
+                + 0.5 * sec_out.feature_importance.get(f, 0.0),
+                4,
+            )
+        return MLAlphaOutput(
+            pred_z=blended,
+            feature_importance=merged_imp,
+            retrain_dates=primary_out.retrain_dates,
+            backend=f"{primary_out.backend}(dual_h={horizon_days}+{secondary_horizon_days})",
+        )
 
-    At every retrain anchor index `t_idx`, training rows strictly satisfy:
-      row_idx <= t_idx - (H + 2)
-    because label at row `s` uses `close[s + H + 1]`, so requiring `s + H + 1 <= t_idx - 1`
-    guarantees zero lookahead even at day `t_idx` open/preclose.
-    """
     dates = list(close_df.index)
     codes = list(close_df.columns)
     T, N = len(dates), len(codes)
@@ -202,15 +365,17 @@ def run_rolling_ml_alpha(
     )
     y_mat = label_df.to_numpy(dtype=float)
 
-    # Detect available ML backends cleanly
-    lgb_cls: Any = None
+    lgb_reg_cls: Any = None
+    lgb_rank_cls: Any = None
     ridge_cls: Any = None
     try:
-        from lightgbm import LGBMRegressor  # type: ignore[import-untyped]
+        from lightgbm import LGBMRanker, LGBMRegressor  # type: ignore[import-untyped]
 
-        lgb_cls = LGBMRegressor
+        lgb_reg_cls = LGBMRegressor
+        lgb_rank_cls = LGBMRanker
     except Exception:
-        lgb_cls = None
+        lgb_reg_cls = None
+        lgb_rank_cls = None
     try:
         from sklearn.linear_model import Ridge  # type: ignore[import-untyped]
 
@@ -218,83 +383,146 @@ def run_rolling_ml_alpha(
     except Exception:
         ridge_cls = None
 
+    obj_norm = str(lgbm_objective or "regression").lower().strip()
+    use_ranker = obj_norm == "lambdarank" and lgb_rank_cls is not None
+    lgb_available = (lgb_rank_cls is not None) if use_ranker else (lgb_reg_cls is not None)
     backend = (
-        "lgbm+ridge"
-        if (lgb_cls is not None and ridge_cls is not None)
-        else ("lgbm+numpy_ridge" if lgb_cls is not None else ("sklearn_ridge" if ridge_cls is not None else "numpy_ridge"))
+        f"lgbm_{obj_norm}+ridge"
+        if (lgb_available and ridge_cls is not None)
+        else (
+            f"lgbm_{obj_norm}+numpy_ridge"
+            if lgb_available
+            else ("sklearn_ridge" if ridge_cls is not None else "numpy_ridge")
+        )
     )
 
     h = max(1, int(horizon_days))
-    embargo = h + 2  # s + h + 1 <= t - 1 => s <= t - (h + 2)
+    embargo = h + 2
     step = max(5, int(retrain_interval_days))
     win = max(0, int(train_window_days))
-    w_lgb = float(np.clip(lgbm_weight, 0.0, 1.0)) if lgb_cls is not None else 0.0
+    w_lgb = float(np.clip(lgbm_weight, 0.0, 1.0)) if lgb_available else 0.0
 
     pred_arr = np.full((T, N), np.nan, dtype=float)
     retrain_dates: list[str] = []
     imp_accum = np.zeros(F, dtype=float)
     imp_count = 0
 
-    # Earliest index with enough history to attempt first fit
     min_start_idx = max(embargo + 40, 65)
     t_anchor = min_start_idx
     while t_anchor < T:
-        train_end_excl = t_anchor - embargo + 1  # inclusive last row is t_anchor - embargo
+        train_end_excl = t_anchor - embargo + 1
         if train_end_excl <= 0:
             t_anchor += step
             continue
         train_start = max(0, train_end_excl - win) if win > 0 else 0
 
-        # Flatten valid training samples
         sub_mask = mask_arr[train_start:train_end_excl] & np.isfinite(y_mat[train_start:train_end_excl])
         if int(np.sum(sub_mask)) < min_train_rows:
             t_anchor += step
             continue
 
-        X_tr_raw = X_cube[train_start:train_end_excl][sub_mask]
-        y_tr = y_mat[train_start:train_end_excl][sub_mask]
+        X_win = X_cube[train_start:train_end_excl]
+        y_win = y_mat[train_start:train_end_excl]
+        if select_top_k_features is not None and select_top_k_features > 0:
+            sel_idx = _select_causal_orthogonal_features(
+                X_win,
+                y_win,
+                sub_mask,
+                max_features=int(select_top_k_features),
+                corr_threshold=float(collinear_corr_threshold),
+            )
+        else:
+            sel_idx = np.arange(F, dtype=int)
 
-        # Impute missing standardized feature values with 0.0 (cross-sectional mean)
+        X_tr_raw = X_win[sub_mask][:, sel_idx]
+        y_tr = y_win[sub_mask]
+
+        sample_w: np.ndarray | None = None
+        if time_decay_halflife is not None and float(time_decay_halflife) > 0.0:
+            hl = float(time_decay_halflife)
+            W_t = train_end_excl - train_start
+            ages = np.arange(W_t - 1, -1, -1, dtype=float)
+            day_w = np.power(0.5, ages / hl)
+            row_day_w = np.broadcast_to(day_w[:, None], sub_mask.shape)
+            sample_w = row_day_w[sub_mask]
+
         X_tr = np.where(np.isfinite(X_tr_raw), X_tr_raw, 0.0)
 
-        # Fit Ridge model
         if ridge_cls is not None:
             ridge_model = ridge_cls(alpha=300.0)
+            if sample_w is not None:
+                ridge_model.fit(X_tr, y_tr, sample_weight=sample_w)
+            else:
+                ridge_model.fit(X_tr, y_tr)
         else:
             ridge_model = _NumpyRidge(alpha=300.0)
-        ridge_model.fit(X_tr, y_tr)
+            ridge_model.fit(X_tr, y_tr, sample_weight=sample_w)
 
-        # Fit shallow regularized LightGBM model when available
         lgb_model: Any = None
-        if lgb_cls is not None and w_lgb > 1e-6:
+        if lgb_available and w_lgb > 1e-6:
             min_leaf = max(20, min(300, len(y_tr) // 25))
-            lgb_model = lgb_cls(
-                n_estimators=160,
-                learning_rate=0.03,
-                max_depth=4,
-                num_leaves=12,
-                min_child_samples=min_leaf,
-                subsample=0.8,
-                subsample_freq=1,
-                colsample_bytree=0.7,
-                reg_alpha=5.0,
-                reg_lambda=10.0,
-                random_state=42,
-                n_jobs=1,
-                verbose=-1,
-            )
-            try:
-                lgb_model.fit(X_tr, y_tr)
+            if use_ranker:
+                y_rel, groups = _to_ranker_relevance(y_win, sub_mask)
+                lgb_model = lgb_rank_cls(
+                    objective="lambdarank",
+                    lambdarank_truncation_level=20,
+                    n_estimators=160,
+                    learning_rate=0.03,
+                    max_depth=4,
+                    num_leaves=12,
+                    min_child_samples=min_leaf,
+                    subsample=0.8,
+                    subsample_freq=1,
+                    colsample_bytree=0.7,
+                    reg_alpha=5.0,
+                    reg_lambda=10.0,
+                    random_state=42,
+                    n_jobs=1,
+                    verbose=-1,
+                )
+                try:
+                    fit_kwargs: dict[str, Any] = {"group": groups}
+                    if sample_w is not None:
+                        fit_kwargs["sample_weight"] = sample_w
+                    lgb_model.fit(X_tr, y_rel, **fit_kwargs)
+                except Exception as exc:
+                    logger.debug("LGBMRanker fit failed at %s, falling back to Ridge: %s", dates[t_anchor], exc)
+                    lgb_model = None
+            else:
+                reg_obj = "huber" if obj_norm == "huber" else "regression"
+                lgb_model = lgb_reg_cls(
+                    objective=reg_obj,
+                    n_estimators=160,
+                    learning_rate=0.03,
+                    max_depth=4,
+                    num_leaves=12,
+                    min_child_samples=min_leaf,
+                    subsample=0.8,
+                    subsample_freq=1,
+                    colsample_bytree=0.7,
+                    reg_alpha=5.0,
+                    reg_lambda=10.0,
+                    random_state=42,
+                    n_jobs=1,
+                    verbose=-1,
+                )
+                try:
+                    if sample_w is not None:
+                        lgb_model.fit(X_tr, y_tr, sample_weight=sample_w)
+                    else:
+                        lgb_model.fit(X_tr, y_tr)
+                except Exception as exc:
+                    logger.debug("LightGBM fit failed at %s, falling back to Ridge: %s", dates[t_anchor], exc)
+                    lgb_model = None
+
+            if lgb_model is not None:
                 fi = getattr(lgb_model, "feature_importances_", None)
-                if fi is not None and len(fi) == F:
+                if fi is not None and len(fi) == len(sel_idx):
                     fi_arr = np.asarray(fi, dtype=float)
                     s_fi = float(np.sum(fi_arr))
                     if s_fi > 0:
-                        imp_accum += fi_arr / s_fi
+                        imp_accum[sel_idx] += fi_arr / s_fi
                         imp_count += 1
-            except Exception as exc:
-                logger.debug("LightGBM fit failed at %s, falling back to Ridge: %s", dates[t_anchor], exc)
-                lgb_model = None
 
         retrain_dates.append(dates[t_anchor])
 
@@ -303,7 +531,7 @@ def run_rolling_ml_alpha(
             row_mask = mask_arr[t_p]
             if not np.any(row_mask):
                 continue
-            X_te_raw = X_cube[t_p, row_mask, :]
+            X_te_raw = X_cube[t_p, row_mask, :][:, sel_idx]
             X_te = np.where(np.isfinite(X_te_raw), X_te_raw, 0.0)
 
             p_ridge_sub = np.asarray(ridge_model.predict(X_te), dtype=float)

@@ -61,12 +61,23 @@ ALPHA_FAMILIES: tuple[str, ...] = (
     "pullback_control",
 )
 
+OPTIONAL_ALPHA_FAMILIES: tuple[str, ...] = ("fundamental_quality",)
+
 FAMILY_LABELS: dict[str, str] = {
     "trend_quality": "趋势质量",
     "tail_stability": "尾部稳健",
     "volume_price_alpha": "量价Alpha",
     "pullback_control": "回踩控制",
+    "fundamental_quality": "基本面质量",
 }
+
+
+def _active_families(config: AppConfig) -> tuple[str, ...]:
+    w_cfg = config.strategy.weights
+    fams = list(ALPHA_FAMILIES)
+    if float(getattr(w_cfg, "fundamental_quality", 0.0) or 0.0) > 0.0:
+        fams.append("fundamental_quality")
+    return tuple(fams)
 
 
 def _logistic_score_df(z_df: pd.DataFrame, slope: float = 1.15) -> pd.DataFrame:
@@ -85,6 +96,9 @@ def _prior_weights(config: AppConfig) -> dict[str, float]:
         "volume_price_alpha": max(0.0, float(w_cfg.volume_price_alpha)),
         "pullback_control": max(0.0, float(w_cfg.pullback_control)),
     }
+    fq_w = max(0.0, float(getattr(w_cfg, "fundamental_quality", 0.0) or 0.0))
+    if fq_w > 0.0:
+        raw["fundamental_quality"] = fq_w
     total = sum(raw.values())
     if total <= 0.0:
         return {fam: 0.25 for fam in ALPHA_FAMILIES}
@@ -112,6 +126,8 @@ class PanelSpec:
     config: AppConfig | None = None
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None
     security_status_history: list[SecurityStatusRecord] | None = None
+    pit_financials: list[dict[str, object]] | None = None
+    corporate_actions_by_code: dict[str, list[Any]] | None = None
 
 
 @dataclass
@@ -152,6 +168,8 @@ def build_panel(spec: PanelSpec) -> PanelBuildResult:
         config=spec.config,
         pit_snapshots=spec.pit_snapshots,
         security_status_history=spec.security_status_history,
+        pit_financials=spec.pit_financials,
+        corporate_actions_by_code=spec.corporate_actions_by_code,
     )
     return PanelBuildResult(
         inputs=inputs,
@@ -173,6 +191,8 @@ def _build_panel_matrices(
     config: AppConfig | None = None,
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
     security_status_history: list[SecurityStatusRecord] | None = None,
+    pit_financials: list[dict[str, object]] | None = None,
+    corporate_actions_by_code: dict[str, list[Any]] | None = None,
 ) -> tuple[FactorInputs, pd.DataFrame, pd.DataFrame, pd.DataFrame | None, pd.DataFrame, pd.DataFrame]:
     """Assemble aligned (T x N) panels and strictly causal pre-scoring tradability mask."""
     codes = [it.code for it in items]
@@ -190,11 +210,14 @@ def _build_panel_matrices(
                 "adj_close",
                 "volume",
                 "amount",
+                *(["raw_close"] if "raw_close" in df.columns else []),
                 *(["is_suspended"] if "is_suspended" in df.columns else []),
             ]
         ].copy()
         sub["trade_date"] = sub["trade_date"].astype(str)
         sub["code"] = it.code
+        if "raw_close" not in sub.columns:
+            sub["raw_close"] = sub["adj_close"]
         if "is_suspended" not in sub.columns:
             sub["is_suspended"] = False
         frames.append(sub)
@@ -225,6 +248,7 @@ def _build_panel_matrices(
     high = _piv("adj_high")
     low = _piv("adj_low")
     close = _piv("adj_close")
+    raw_close = _piv("raw_close")
     volume = _piv("volume", 0.0)
     amount = _piv("amount", 0.0)
     susp_raw = big.pivot(index="trade_date", columns="code", values="is_suspended")
@@ -346,6 +370,22 @@ def _build_panel_matrices(
             eq_valid = eq_valid & (q_cut.isna().to_numpy()[:, None] | (eq_adv >= q_cut.to_numpy()[:, None]))
         valid_mask[equity_codes] = eq_valid
 
+    fundamentals: dict[str, pd.DataFrame] | None = None
+    if pit_financials or corporate_actions_by_code:
+        from astock_quant.data.fundamentals import build_pit_fundamental_panels
+
+        fundamentals = build_pit_fundamental_panels(
+            pit_financials or [],
+            dates=dates_idx,
+            codes=codes,
+            raw_close=raw_close,
+            corporate_actions_by_code=corporate_actions_by_code,
+        )
+        pit_log_mc = fundamentals.get("log_mkt_cap")
+        if pit_log_mc is not None and pit_log_mc.notna().any().any():
+            mv_panel = mv_panel.combine_first(pit_log_mc)
+            has_any_mv = True
+
     log_float_mv = mv_panel if has_any_mv else None
 
     bench_ret1: pd.Series | None = None
@@ -366,6 +406,7 @@ def _build_panel_matrices(
         volume=volume,
         amount=amount,
         bench_ret1=bench_ret1,
+        fundamentals=fundamentals,
     )
     return inputs, valid_mask, log_adv20, log_float_mv, susp, bar_count_per_sym
 
@@ -400,12 +441,17 @@ class AlphaEngine:
         eff_cfg = cfg or self.config
         configured = getattr(eff_cfg.strategy, "active_factors", None) or {}
         out: dict[str, list[str]] = {}
-        for fam in ALPHA_FAMILIES:
+        for fam in _active_families(eff_cfg):
             names = [n for n in configured.get(fam, []) if FACTOR_REGISTRY.has(n)]
             if not names:
                 names = [
                     spec.name
                     for spec in FACTOR_REGISTRY.list_specs(family=fam, status="active")
+                ]
+            if not names and fam in OPTIONAL_ALPHA_FAMILIES:
+                names = [
+                    spec.name
+                    for spec in FACTOR_REGISTRY.list_specs(family=fam)
                 ]
             out[fam] = names
         return out
@@ -464,12 +510,15 @@ class AlphaEngine:
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
+        corporate_actions_by_code: dict[str, list[Any]] | None = None,
     ) -> AlphaPanelOutput:
         requested_mode = scoring_mode or self.config.strategy.scoring_mode
         eff_mode = requested_mode if ALPHA_MODEL_REGISTRY.has(requested_mode) else "alpha_static"
         eff_config = self.config.resolve_effective_config(eff_mode)
         model = ALPHA_MODEL_REGISTRY.create(eff_mode)
         model_spec = model.spec
+        active_fams = _active_families(eff_config)
 
         inputs, valid_mask, log_adv20, log_float_mv, _, _ = _build_panel_matrices(
             items=items,
@@ -479,6 +528,8 @@ class AlphaEngine:
             config=eff_config,
             pit_snapshots=pit_snapshots,
             security_status_history=security_status_history,
+            pit_financials=pit_financials,
+            corporate_actions_by_code=corporate_actions_by_code,
         )
         dates = [str(d) for d in inputs.close.index]
         codes = [it.code for it in items]
@@ -488,8 +539,8 @@ class AlphaEngine:
                 dates=[],
                 codes=codes,
                 total_scores=empty,
-                family_scores={fam: empty for fam in ALPHA_FAMILIES},
-                family_z={fam: empty for fam in ALPHA_FAMILIES},
+                family_scores={fam: empty for fam in active_fams},
+                family_z={fam: empty for fam in active_fams},
                 composite_z=empty,
                 atomic_z={},
                 weights_by_date={},
@@ -502,10 +553,12 @@ class AlphaEngine:
 
         active_map = self._resolve_active_factors(eff_config)
         needed_names: list[str] = []
-        for fam in ALPHA_FAMILIES:
+        for fam in active_fams:
             needed_names.extend(active_map[fam])
         if model_spec.needs_all_factors:
             for spec in FACTOR_REGISTRY.list_specs():
+                if spec.family in OPTIONAL_ALPHA_FAMILIES and not (pit_financials or corporate_actions_by_code):
+                    continue
                 if spec.name not in needed_names:
                     needed_names.append(spec.name)
         for base_name in ("sharpe_60d", "trend_er60", "neg_skew_60d", "rev_10d"):
@@ -527,6 +580,8 @@ class AlphaEngine:
                     str(len(dates)),
                     ",".join(codes),
                     "1" if (benchmark_df is not None and not benchmark_df.empty) else "0",
+                    str(len(pit_financials) if pit_financials else 0),
+                    str(len(corporate_actions_by_code) if corporate_actions_by_code else 0),
                 ]
             )
             cache_sig = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:24]
@@ -558,11 +613,11 @@ class AlphaEngine:
         composite_z = pd.DataFrame(0.0, index=dates, columns=codes, dtype=float)
         family_z: dict[str, pd.DataFrame] = {
             fam: pd.DataFrame(0.0, index=dates, columns=codes, dtype=float)
-            for fam in ALPHA_FAMILIES
+            for fam in active_fams
         }
         family_scores: dict[str, pd.DataFrame] = {
             fam: pd.DataFrame(50.0, index=dates, columns=codes, dtype=float)
-            for fam in ALPHA_FAMILIES
+            for fam in active_fams
         }
         atomic_z_out: dict[str, pd.DataFrame] = {}
         weights_by_date: dict[str, dict[str, float]] = {dt: dict(prior_w) for dt in dates}
@@ -592,23 +647,37 @@ class AlphaEngine:
                 eq_atomic_z: dict[str, pd.DataFrame] = {}
                 unique_active = {n for names in active_map.values() for n in names}
                 norm_targets = set(needed_names) if model_spec.needs_all_factors else unique_active
+                fam_neut_cfg = getattr(eff_config.strategy, "family_neutralize_strength", None) or {}
+                factor_to_family: dict[str, str] = {}
+                for fam, f_names in active_map.items():
+                    for f_n in f_names:
+                        factor_to_family[f_n] = fam
                 for f_name in norm_targets:
                     if f_name not in atomic_raw:
                         continue
+                    f_fam = factor_to_family.get(f_name, "")
+                    if not f_fam and FACTOR_REGISTRY.has(f_name):
+                        f_fam = str(FACTOR_REGISTRY.get(f_name).family or "")
+                    eff_neut = (
+                        float(fam_neut_cfg[f_fam])
+                        if (f_fam and f_fam in fam_neut_cfg)
+                        else neutralize_strength
+                    )
+                    eff_neut = max(0.0, min(1.0, eff_neut))
                     norm_panel = normalize_cross_section_panel(
                         atomic_raw[f_name][equity_codes],
                         valid_mask=eq_mask,
                         log_adv20=eq_adv,
                         log_float_mv=eq_mv,
                         industry_map=ind_map,
-                        neutralize_strength=neutralize_strength,
+                        neutralize_strength=eff_neut,
                     )
                     eq_atomic_z[f_name] = norm_panel
                     if f_name in unique_active:
                         atomic_z_out[f_name] = norm_panel
 
                 eq_family_z: dict[str, pd.DataFrame] = {}
-                for fam in ALPHA_FAMILIES:
+                for fam in active_fams:
                     f_names = active_map[fam]
                     panels = [eq_atomic_z[n] for n in f_names if n in eq_atomic_z]
                     if not panels:
@@ -671,7 +740,7 @@ class AlphaEngine:
                 )
                 total_scores[equity_codes] = calibrated_eq.where(eq_mask, 0.0)
 
-                for fam in ALPHA_FAMILIES:
+                for fam in active_fams:
                     fam_sm = (
                         eq_family_z[fam].ewm(span=ema_span, min_periods=1, adjust=False).mean()
                         if ema_span > 1
@@ -707,7 +776,7 @@ class AlphaEngine:
             composite_z[defensive_codes] = ((def_scores - 50.0) / 25.0).where(def_mask, 0.0)
 
         if not component_scores:
-            component_scores = {fam: family_scores[fam] for fam in ALPHA_FAMILIES}
+            component_scores = {fam: family_scores[fam] for fam in active_fams}
 
         barra_panels: dict[str, pd.DataFrame] = {}
         if compute_barra:
@@ -742,6 +811,8 @@ class AlphaEngine:
         scoring_mode: str | None = None,
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
+        corporate_actions_by_code: dict[str, list[Any]] | None = None,
     ) -> dict[str, FactorBreakdown]:
         """Score the latest (or `as_of_date`) cross-section for live/preclose/review decisions."""
         panel = self.compute_panel_scores(
@@ -753,6 +824,8 @@ class AlphaEngine:
             compute_barra=False,
             security_status_history=security_status_history,
             dataset_hash=dataset_hash,
+            pit_financials=pit_financials,
+            corporate_actions_by_code=corporate_actions_by_code,
         )
         if not panel.dates:
             return {}
@@ -788,12 +861,14 @@ class AlphaEngine:
                 reasons.append(f"跨类避险时序趋势评分 {tot:.1f}")
             else:
                 pct = float(eq_ranks.get(code, 0.5)) if code in eq_ranks.index else 0.5
+                top_pct = max(1, math.ceil(round((1.0 - pct) * 100.0, 6)))
+                bottom_pct = max(1, math.ceil(round(pct * 100.0, 6)))
                 if pct >= 0.90:
-                    reasons.append(f"截面Alpha全池前{(1.0 - pct):.0%} (Z={safe_comp_z:+.2f})")
+                    reasons.append(f"截面Alpha全池前{top_pct}% (Z={safe_comp_z:+.2f})")
                 elif pct >= 0.75:
-                    reasons.append(f"截面Alpha强势梯队 (前{(1.0 - pct):.0%})")
+                    reasons.append(f"截面Alpha强势梯队 (前{top_pct}%)")
                 elif pct <= 0.25:
-                    reasons.append(f"截面Alpha靠后 (后{pct:.0%})")
+                    reasons.append(f"截面Alpha靠后 (后{bottom_pct}%)")
 
             if tq >= 65.0:
                 reasons.append(f"风险调整趋势领先 ({tq:.1f})")

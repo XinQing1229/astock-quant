@@ -8,7 +8,7 @@ import pandas as pd
 from astock_quant.config import RiskProfile
 from astock_quant.models import MarketRegime, RegimeStatus
 from astock_quant.strategy.indicators import compute_indicators
-from astock_quant.utils import safe_float as _safe_float
+from astock_quant.core.utils import safe_float as _safe_float
 
 _REQUIRED_BENCH_COLS = ("ma20", "ma60", "ma20_slope5", "ret_10d", "ret_20d")
 
