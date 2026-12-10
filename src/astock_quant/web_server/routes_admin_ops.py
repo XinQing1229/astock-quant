@@ -9,7 +9,7 @@ from sse_starlette.sse import EventSourceResponse
 from astock_quant.jobs.registry import JobType, resolve_job_spec
 from astock_quant.models import AsyncJobRecord, DataQualityReport, JobStatus
 from astock_quant.storage.maintenance import restore_database_from_backup
-from astock_quant.time_utils import CN_TZ
+from astock_quant.core.time_utils import CN_TZ
 from astock_quant.web_server.common import (
     get_job_or_404,
     open_admin_service,

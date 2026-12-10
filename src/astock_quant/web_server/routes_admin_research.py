@@ -36,6 +36,14 @@ def list_admin_alpha_models(request: Request) -> AlphaModelsResponse:
     )
 
 
+@router.get("/data-range")
+def get_admin_research_data_range(request: Request) -> dict[str, str | None]:
+    """Return the local daily-bar date bounds used to guide research ranges."""
+    svc = open_admin_service(request)
+    earliest, latest = svc.db.get_global_bar_date_range()
+    return {"earliest_date": earliest, "latest_date": latest}
+
+
 @router.get("/diagnostics/{code}", response_model=DiagnosticsResponse)
 def get_admin_symbol_diagnostics(
     request: Request,

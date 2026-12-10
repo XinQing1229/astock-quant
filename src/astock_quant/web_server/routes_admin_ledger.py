@@ -13,7 +13,7 @@ from astock_quant.models import (
     Position,
     TradeRecord,
 )
-from astock_quant.time_utils import today_cn_str
+from astock_quant.core.time_utils import today_cn_str
 from astock_quant.web_server.common import open_admin_service, validate_account
 from astock_quant.web_server.schemas import (
     AdjustCashRequest,

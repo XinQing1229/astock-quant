@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from sse_starlette.sse import EventSourceResponse
@@ -13,6 +13,8 @@ from astock_quant.models import (
     DecisionReport,
     FrontDecisionDTO,
     FrontSymbolDetailDTO,
+    FrontSymbolSearchItemDTO,
+    JobStatus,
     OrderConfirmationRecord,
     SkipOrderRequest,
 )
@@ -21,7 +23,7 @@ from astock_quant.storage.releases import (
     ReleaseRepository,
     RevisionConflictError,
 )
-from astock_quant.time_utils import today_cn_str
+from astock_quant.core.time_utils import today_cn_str
 from astock_quant.web_server.common import (
     get_job_or_404,
     open_db,
@@ -90,19 +92,38 @@ def get_front_decision(
     return svc.build_front_decision_dto(report, top_n=15)
 
 
+@router.get("/symbols/search", response_model=list[FrontSymbolSearchItemDTO])
+def search_front_symbols(
+    request: Request,
+    q: str = Query(""),
+    account: Literal["paper", "live"] = Query("paper"),
+    mode: Literal["preclose", "review"] = Query("preclose"),
+    limit: int = Query(20, ge=1, le=100),
+) -> list[FrontSymbolSearchItemDTO]:
+    """Search stocks/ETFs by code, name, or industry with latest score and limit price."""
+    db = open_db(request)
+    svc = open_release_service(request, db)
+    return svc.search_front_symbols(q, account=account, mode=mode, limit=limit)
+
+
 @router.get("/decision/symbol/{code}", response_model=FrontSymbolDetailDTO)
 def get_front_symbol_detail(
     request: Request,
     code: str,
     account: Literal["paper", "live"] = Query("paper"),
     mode: Literal["preclose", "review"] = Query("preclose"),
+    live_quote: bool = Query(False),
 ) -> FrontSymbolDetailDTO:
-    """Return on-demand single-symbol stop levels, trigger prices, factor scores, and reasons."""
-    _ = mode  # Reserved for mode-specific future overlays
+    """Return on-demand single-symbol score, suggested limit price, stop levels, factor scores, and reasons."""
     db = open_db(request)
     svc = open_release_service(request, db)
     try:
-        dto = svc.get_symbol_diagnostics_dto(code, account=account)
+        dto = svc.get_symbol_diagnostics_dto(
+            code,
+            account=account,
+            mode=mode,
+            live_quote=live_quote,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if dto is None:
@@ -146,6 +167,25 @@ def refresh_front_decision(
         release_id=active.release_id,
         version_tag=active.version_tag,
     )
+
+
+@router.get("/decision/refresh/active", response_model=Optional[AsyncJobRecord])
+def get_active_front_refresh(
+    request: Request,
+    account: Literal["paper", "live"] = Query("paper"),
+    mode: Literal["preclose", "review"] = Query("preclose"),
+) -> Optional[AsyncJobRecord]:
+    """Return the latest queued/running preclose_refresh job for (account, mode), or None."""
+    queue = open_queue(request)
+    for job in queue.list_jobs(job_type="preclose_refresh", limit=20):
+        if job.status not in (JobStatus.QUEUED, JobStatus.RUNNING):
+            continue
+        payload = job.payload or {}
+        job_acct = str(payload.get("account", "paper"))
+        job_mode = str(payload.get("mode", "preclose"))
+        if job_acct == account and job_mode == mode:
+            return job
+    return None
 
 
 @router.get("/jobs/{job_id}", response_model=AsyncJobRecord)

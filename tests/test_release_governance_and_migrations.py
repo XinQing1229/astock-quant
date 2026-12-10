@@ -168,7 +168,7 @@ def test_v7_to_v8_migration_preserves_daily_signals_and_bootstraps_idempotently(
     _seed_v7_database(db_path)
 
     db = QuantDB(db_path)
-    assert db.get_schema_version() == LATEST_SCHEMA_VERSION == 8
+    assert db.get_schema_version() == LATEST_SCHEMA_VERSION >= 8
 
     with db._read_conn() as conn:
         tables = {

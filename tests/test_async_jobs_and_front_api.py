@@ -25,7 +25,7 @@ from astock_quant.models import (
 from astock_quant.service import QuantService
 from astock_quant.storage.db import QuantDB
 from astock_quant.storage.releases import ReleaseRepository
-from astock_quant.time_utils import CN_TZ, today_cn_str
+from astock_quant.core.time_utils import CN_TZ, today_cn_str
 from astock_quant.web_server.app import create_app
 from astock_quant.web_server.supervisor import ProcessSupervisor, SupervisorLockError
 
@@ -220,12 +220,36 @@ def test_front_decision_dto_symbol_detail_and_refresh_single_flight(front_env) -
     assert "reasons" in sym
 
     # 3. POST /api/front/decision/refresh single-flight dedupe bound to mode + account + active_release_id
+    # Initially no active refresh job
+    r_idle = client.get(
+        "/api/front/decision/refresh/active",
+        params={"account": "paper", "mode": "preclose"},
+    )
+    assert r_idle.status_code == 200
+    assert r_idle.json() is None
+
     r1 = client.post("/api/front/decision/refresh", json={"account": "paper", "mode": "preclose"})
     assert r1.status_code == 200, r1.text
     d1 = r1.json()
     assert d1["reused"] is False
     assert d1["release_id"] == 1
     assert d1["dedupe_key"] == f"preclose:paper:{today_cn_str()}:1"
+
+    # Active refresh endpoint restores the in-flight job for paper, while live remains idle
+    r_act_paper = client.get(
+        "/api/front/decision/refresh/active",
+        params={"account": "paper", "mode": "preclose"},
+    )
+    assert r_act_paper.status_code == 200
+    assert r_act_paper.json() is not None
+    assert r_act_paper.json()["job_id"] == d1["job_id"]
+
+    r_act_live_idle = client.get(
+        "/api/front/decision/refresh/active",
+        params={"account": "live", "mode": "preclose"},
+    )
+    assert r_act_live_idle.status_code == 200
+    assert r_act_live_idle.json() is None
 
     r2 = client.post("/api/front/decision/refresh", json={"account": "paper", "mode": "preclose"})
     assert r2.status_code == 200
@@ -538,3 +562,59 @@ def test_cli_get_service_fail_closed_without_release(tmp_path: Path, monkeypatch
 
     with pytest.raises(MissingActiveReleaseError):
         cli_mod._get_service(use_draft=False)
+
+
+def test_front_symbol_search_and_lookup_limit_prices(front_env) -> None:
+    client: TestClient = front_env["client"]
+
+    # Prime latest decision report so search & lookup can enrich score/rank/action
+    dec = client.get("/api/front/decision", params={"account": "paper", "mode": "review"})
+    assert dec.status_code == 200, dec.text
+
+    # 1. Search by Chinese name
+    s_name = client.get(
+        "/api/front/symbols/search",
+        params={"q": "茅台", "account": "paper", "mode": "review"},
+    )
+    assert s_name.status_code == 200, s_name.text
+    items = s_name.json()
+    assert len(items) >= 1
+    assert items[0]["code"] == "SH600519"
+    assert items[0]["name"] == "贵州茅台"
+    assert items[0]["score"] is not None
+    assert items[0]["rank"] is not None
+    assert items[0]["suggested_limit_price"] is not None
+
+    # 2. Search by 6-digit code
+    s_code = client.get(
+        "/api/front/symbols/search",
+        params={"q": "000858", "account": "paper", "mode": "review"},
+    )
+    assert s_code.status_code == 200, s_code.text
+    code_items = s_code.json()
+    assert any(it["code"] == "SZ000858" for it in code_items)
+
+    # 3. Lookup detail by 6-digit code returns score, rank, and suggested/buy/sell limit prices
+    detail_resp = client.get(
+        "/api/front/decision/symbol/600519",
+        params={"account": "paper", "mode": "review"},
+    )
+    assert detail_resp.status_code == 200, detail_resp.text
+    detail = detail_resp.json()
+    assert detail["code"] == "SH600519"
+    assert detail["name"] == "贵州茅台"
+    assert detail["score"] is not None
+    assert detail["rank"] is not None
+    assert detail["universe_size"] == 3
+    assert detail["suggested_limit_price"] is not None and detail["suggested_limit_price"] > 0
+    assert detail["buy_limit_price"] is not None and detail["buy_limit_price"] > 0
+    assert detail["sell_limit_price"] is not None and detail["sell_limit_price"] > 0
+    assert detail["limit_price_note"]
+
+    # 4. Lookup detail directly by exact Chinese name
+    by_name = client.get(
+        "/api/front/decision/symbol/贵州茅台",
+        params={"account": "paper", "mode": "review"},
+    )
+    assert by_name.status_code == 200, by_name.text
+    assert by_name.json()["code"] == "SH600519"

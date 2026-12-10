@@ -4,9 +4,9 @@ import logging
 import sqlite3
 from pathlib import Path
 
-from astock_quant.time_utils import now_cn
+from astock_quant.core.time_utils import now_cn
 
-LATEST_SCHEMA_VERSION = 8
+LATEST_SCHEMA_VERSION = 9
 
 logger = logging.getLogger(__name__)
 
@@ -809,6 +809,58 @@ def _migrate_to_v8(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_to_v9(conn: sqlite3.Connection) -> None:
+    """D2-1 / D2-2: Add PIT financial statements (preserving restatements) and historical industry table."""
+    _exec_statements(
+        conn,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS pit_financials (
+                code TEXT NOT NULL,
+                report_date TEXT NOT NULL,
+                announce_date TEXT NOT NULL,
+                eps REAL,
+                bps REAL,
+                roe REAL,
+                ocfps REAL,
+                revenue REAL,
+                net_profit REAL,
+                cfo REAL,
+                total_assets REAL,
+                total_equity REAL,
+                gross_margin REAL,
+                total_shares REAL,
+                source TEXT NOT NULL DEFAULT 'akshare_em',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (code, report_date, announce_date)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_pit_financials_announce
+            ON pit_financials (announce_date, code, report_date)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_pit_financials_code_announce
+            ON pit_financials (code, announce_date, report_date)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS industry_history (
+                code TEXT NOT NULL,
+                effective_from TEXT NOT NULL,
+                industry TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'snapshot',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (code, effective_from)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_industry_history_lookup
+            ON industry_history (effective_from, code)
+            """,
+        ],
+    )
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     db_path: Path | str | None = None,
@@ -830,6 +882,7 @@ def apply_migrations(
         (6, _migrate_to_v6),
         (7, _migrate_to_v7),
         (8, _migrate_to_v8),
+        (9, _migrate_to_v9),
     )
     for target_ver, fn in steps:
         if current < target_ver:

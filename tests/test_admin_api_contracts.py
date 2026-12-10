@@ -410,7 +410,7 @@ def test_supervisor_cold_maintenance_clock_jump_and_job_registry(admin_client, t
     from astock_quant.jobs.worker import JobWorker
     from astock_quant.models import JobLockClass, JobStatus
     from astock_quant.service import QuantService
-    from astock_quant.time_utils import CN_TZ
+    from astock_quant.core.time_utils import CN_TZ
     from astock_quant.web_server.supervisor import ProcessSupervisor
 
     _, db, db_path, ops_db_path, cfg = admin_client
