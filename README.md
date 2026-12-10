@@ -1,6 +1,6 @@
 # AStock Quant — A股自选股/ETF 量化决策与双账本管理系统
 
-面向个人 A 股交易者的本地日频量化决策工具，核心使用场景为：**交易日 14:30 提供可执行尾盘交易指南，盘后提供交易复盘**。系统支持 **模拟盘（默认 20 万，对齐同花顺模拟盘）** 与 **实盘（默认 10 万）** 双账本管理；既可用于轻量个人自选池，也支持「宽底层纯 A 股研究池（`csi800_liq1000` 预设 ~1,800 只 + 打分前动态过滤）与 4 只独立跨类避险 ETF 解耦、集中持有 Top 5–8 只」模式，并提供 **可插拔多因子 Alpha 引擎（`alpha_static` / `alpha_icir` / `alpha_ml`）**、**因子研究实验室** 与 **A 股高仿真回测**。
+面向个人 A 股交易者的本地日频量化决策工具，核心使用场景为：**交易日 14:30 提供可执行尾盘交易指南，盘后提供交易复盘**。系统支持 **模拟盘（默认 20 万，对齐同花顺模拟盘）** 与 **实盘（默认 10 万）** 双账本管理；既可用于轻量个人自选池，也支持「宽底层纯 A 股研究池（`csi800_liq1000` 预设 ~1,800 只 + 打分前动态过滤）与 4 只独立跨类避险 ETF 解耦、集中持有 Top 5–8 只」模式，并提供 **可插拔多因子 Alpha 引擎（默认 `alpha_static_pit`，也支持 `alpha_static` / `alpha_icir` / `alpha_ml`）**、**因子研究实验室** 与 **A 股高仿真回测**。
 
 > 免责声明：本系统为个人量化研究与交易纪律辅助工具，所有实盘委托请务必在券商 App 中人工核对盘口、停牌/除权状态与资金后确认下单，不构成任何投资建议。
 
@@ -9,7 +9,7 @@
 - **每日双时段工作流**：工作日 14:30 执行尾盘实时确认（盘中实时快照拼 K + 静态分资产 U 型量能折算 + L1 盘口限价建议与券商条件单导出）；15:35 盘后自动同步日线并执行双源对账，生成盘后复盘报告（含当日持仓 PnL 拆解、昨日信号 Delta 对比及次日观察价/止损警戒价）。
 - **标的池解耦与基本面排雷**：支持 `csi800_liq1000` 等指数预设扩容、31 类申万一级行业标准化、打分前动态流动性与可交易过滤（`valid_mask`）以及季度财务排雷；4 只跨类避险 ETF（国债 `SH511010` / 黄金 `SH518880` / 标普500 `SH513500` / 纳指 `SH513100`）独立关闭 A 股大盘环境过滤。
 - **双轨行情与严格数据治理**：免费多源拉取（腾讯 HTTP / AKShare 东财 / 新浪 / BaoStock 兜底，支持源粘性、限流冷却与指数退避抖动重试）；SQLite 同时缓存不复权真实价与标准乘法后复权连续价；内置双源对账与隔离（`data_quarantine`）、`data audit --strict` 质量门禁、PIT 成分快照（`universe_snapshots`）与 PIT 状态/涨跌停规则（`security_status_history` / `limit_rules`）。
-- **可插拔 Alpha 引擎（0~100 校准分）**：涵盖趋势效率 / 尾部稳健 / 量价背离 / 回踩控制 4 大先验家族、29 个经典因子储备（Core / Qlib158 / WQ101 / GTJA191 / BarraCNE5），以及 PIT 基本面质量和结构类研究因子；因子是否参与评分由模型与发布配置控制。支持 `alpha_static`（静态权重，默认）、`alpha_icir`（滚动 IC-IR 动态加权）、`alpha_ml`（LightGBM + Ridge 带 Embargo 滚动训练）及自定义插件，统一采用行业与规模中性化，并配合「指数趋势 + 市场宽度 + 波动阻尼」连续择时。
+- **可插拔 Alpha 引擎（0~100 校准分）**：涵盖趋势效率 / 尾部稳健 / 量价背离 / 回踩控制 4 大先验家族、29 个经典因子储备（Core / Qlib158 / WQ101 / GTJA191 / BarraCNE5），以及 PIT 基本面质量和结构类研究因子；因子是否参与评分由模型与发布配置控制。默认使用 `alpha_static_pit`（含 PIT 基本面与真实市值中性化），另支持 `alpha_static`、`alpha_icir`（滚动 IC-IR 动态加权）、`alpha_ml`（LightGBM + Ridge 带 Embargo 滚动训练）及自定义插件，并配合「指数趋势 + 市场宽度 + 波动阻尼」连续择时。
 - **多层次风控与双账本执行**：提供积极/均衡/防守三档配置，涵盖单标的/行业/风格桶上限、对称钳位硬止损（比例或 ATR）、盈利移动止盈、可选时间止损、浮亏禁补仓、事前风控网关（ST/次新/流动性/ETF 溢价率/单笔 ADV 占比/止损冷却）、T+1/跌停校验、100 股向下取整、排名防抖（Top-K / 分位数）与调仓死区、单日换手上限、波动率目标主动减仓、高相关软折扣与高相关簇上限、账户级回撤滞回熔断；支持份额法出入金净值（`unit_nav`）与 14:30 建议单一键确认入账。
 - **A 股高仿真回测与样本外验证**：严格零未来函数，实盘与回测共享成交内核 `apply_fill()`、纯函数个股风控 `risk_rules.py` 与截面面板构建器 `PanelBuilder`；支持 PIT 历史快照、`close`（显式标注尾盘执行偏差）vs `next_open` 撮合对比、涨跌停/停牌/T+1/除权除息/差异化滑点与真实费率、含 DSR 的参数敏感性分析、5/10/20 日 RankIC/ICIR 因子实验室、Walk-Forward 样本外验证及按 `dataset_hash` 隔离的实验追踪。
 
@@ -127,10 +127,11 @@ uv run astock preclose --account paper
 # 下单后一键确认或微调入账
 uv run astock trade confirm --account paper
 
-# 7. 运行历史回测、Walk-Forward 样本外验证与因子研究（支持 alpha_static / alpha_icir / alpha_ml）
-uv run astock backtest --start 2024-01-16 --capital 200000 --scoring-mode alpha_static
-uv run astock walk-forward --start 2024-01-16 --scoring-mode alpha_static --pit --save-exp
-uv run astock factor-lab --scoring-mode alpha_static
+# 7. 运行历史回测、Walk-Forward 样本外验证、PIT 分层归因与因子研究
+uv run astock backtest --start 2024-01-16 --capital 200000 --scoring-mode alpha_static_pit
+uv run astock walk-forward --start 2024-01-16 --scoring-mode alpha_static_pit --pit --save-exp
+uv run astock backtest-layered --pit
+uv run astock factor-lab --scoring-mode alpha_static_pit
 
 # 8. 启动本地 Web API 与异步 Worker（终端一，默认端口 8000）
 uv run astock ui
@@ -155,24 +156,31 @@ npm run dev
   - `uv run astock watchlist sync-universe --preset csi800_liq1000`：按指数预设扩容标的池并同步行业/市值元数据
   - `uv run astock watchlist decouple-etfs` / `enrich-meta` / `screen-fundamentals`：ETF 池解耦、申万一级行业补全与季度基本面排雷
   - `uv run astock watchlist backfill-snapshots --start 2020-01-01 --preset csi800`：按季度补录历史 PIT 快照
+  - `uv run astock watchlist backfill-pit-proxy --target csi800_liq1000`：因果回填宽池历史 PIT 代理快照
+  - `uv run astock watchlist sync-etf-ca`：同步避险 ETF 官方分红/折算公司行为记录；应核对每只 ETF 的实际覆盖结果
+  - `uv run astock watchlist sync-events`：刷新限售解禁和业绩预告风险事件
 - **双账本与成交 (`account` / `trade`)**：
   - `uv run astock account status --account paper`：查看账本资金、单位净值（`unit_nav`）、费率与持仓
   - `uv run astock account import-pos --account paper --code 510300 --shares 10000 --cost 4.00 --cash 160000`：导入已有持仓与现金
   - `uv run astock account adjust-cash --account paper --cash 200000`：校准可用现金与可选初始本金
   - `uv run astock account cashflow --account paper --amount 50000`：登记出入金流水并按份额法保持 `unit_nav` 连续
+  - `uv run astock account slippage --account paper`：查看成交相对参考价的执行缺口
+  - `uv run astock account import-csv --account paper <交割单.csv>`：预演并导入券商交割单，支持编码识别与幂等去重
   - `uv run astock account corporate-action` / `account apply-ca` / `account reset`：持仓分红送转除权校准、待处理除权同步与账本重置
   - `uv run astock trade confirm --account live [--all | --skip-all]`：极简确认当日 14:30 建议单并自动入账
   - `uv run astock trade record --account paper --side BUY --code 510300 --shares 5000 --price 4.10` / `trade list --account paper`：手动录入或查看历史成交流水
 - **回测与量化研究**：
-  - `uv run astock backtest --scoring-mode alpha_static|alpha_icir|alpha_ml|compare [--fill close|next_open] [--compare-fills] [--sensitivity] [--pit/--no-pit] [--save-exp]`：多模式回测与执行差距/敏感性评估
+  - `uv run astock backtest --scoring-mode alpha_static_pit|alpha_static|alpha_icir|alpha_ml|compare [--fill close|next_open] [--compare-fills] [--sensitivity] [--pit/--no-pit] [--save-exp]`：多模式回测与执行差距/敏感性评估
+  - `uv run astock backtest-layered --pit`：对齐 PIT 股票池并分解信号、组合风险和执行层收益
   - `uv run astock walk-forward --mode expanding|rolling --pit --save-exp`：滚动/扩展样本外验证并写入实验台
-  - `uv run astock factor-lab --scoring-mode alpha_static [--zoo]`：因子 RankIC/ICIR、相关性与分层检验（`--zoo` 扫描 29 经典因子储备库）
+  - `uv run astock factor-lab --scoring-mode alpha_static_pit [--zoo]`：因子 RankIC/ICIR、相关性与分层检验（`--zoo` 扫描 29 经典因子储备库）
   - `uv run astock experiments [--limit 20]`：查看按 `dataset_hash` 隔离的实验记录与 DSR（Deflated Sharpe Ratio）
 - **数据治理与运维 (`data`)**：
   - `uv run astock data audit --strict`：运行严格数据质量巡检（存在 `ERROR` 时返回非零退出码）
   - `uv run astock data health`：数据库健康体检（`quick_check`、Schema 版本、主库/WAL 体积与核心表统计）
   - `uv run astock data backup` / `data restore <备份路径>`：SQLite 在线热备与带完整性校验的原子恢复
   - `uv run astock data prune` / `data vacuum`：清理过期信号缓存/盘中快照并执行 WAL 检查点与空间压缩
+  - `uv run astock ops premarket-check` / `ops unfilled-reminder`：盘前数据与交易日历自检、未确认建议单提醒（异常时 fail-closed）
   - `uv run astock data backfill [--fetch-provider]` / `data export` / `data snapshot --dir data/snapshots [--asof YYYY-MM-DD]`：元数据回填、Parquet 导出与带 `dataset_hash` 的可复现快照导出
 
 ## Web 前后台（FastAPI + React）
