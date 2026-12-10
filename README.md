@@ -131,8 +131,14 @@ uv run astock backtest --start 2024-01-16 --capital 200000 --scoring-mode alpha_
 uv run astock walk-forward --start 2024-01-16 --scoring-mode alpha_static --pit --save-exp
 uv run astock factor-lab --scoring-mode alpha_static
 
-# 8. 启动本地 Web 前后台与异步 Worker（默认端口 8000，访问 /front）
+# 8. 启动本地 Web API 与异步 Worker（终端一，默认端口 8000）
 uv run astock ui
+
+# 9. 开发前端热更新（终端二；首次运行需要 npm install）
+cd frontend
+npm install
+npm run dev
+# 浏览器访问 http://127.0.0.1:5173/front
 ```
 
 ## 常用命令行
@@ -170,7 +176,11 @@ uv run astock ui
 
 ## Web 前后台（FastAPI + React）
 
-通过 `uv run astock ui [--host 127.0.0.1] [--port 8000]` 启动双子进程托管器（API + 独立异步 Worker），采用**前后台彻底分离 + 显式发布治理**架构：
+通过 `uv run astock ui [--host 127.0.0.1] [--port 8000]` 启动双子进程托管器（API + 独立异步 Worker），默认 API 地址为 `http://127.0.0.1:8000`。开发前端时，在另一个终端执行 `cd frontend && npm run dev`，然后访问 Vite 地址 `http://127.0.0.1:5173/front`。Vite 已启用 React Fast Refresh，并将 `/api` 请求代理到后端 `127.0.0.1:8000`；保存 `frontend/src` 下的页面、组件或样式文件后，浏览器会自动更新。前端代码热更新不需要重启 API/Worker；修改 Python 后端代码时，需重启 `uv run astock ui`。
+
+如果只使用已构建的前端静态文件，则运行 `cd frontend && npm run build` 后再启动 `uv run astock ui`，并访问 `http://127.0.0.1:8000/front`。静态模式不会提供前端热更新。
+
+系统采用**前后台彻底分离 + 显式发布治理**架构：
 
 - **极简决策前台（`/front` & `/front/review`）**：仅面向已发布生产版本（Release），提供模拟盘/实盘强视觉隔离、14:30 异步盘口刷新与 SSE 进度追踪、先卖后买一键确认成交、盘后盈亏归因与次日观察价
 - **发布治理与草稿中心（`/admin/releases` & `/admin/universe`）**：Schema 驱动配置表单、结构化 Diff、一键发布/回滚审计流水与草稿股票池管理

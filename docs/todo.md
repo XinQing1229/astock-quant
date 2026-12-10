@@ -7,8 +7,8 @@
 ## 一、当前待办（D2 规划项，P2）
 
 - [ ] **[D2-3] ETF 公司行为完整化（优先）**：接入基金公告 / 交易所官方分红拆分数据，与个股完全统一乘法复权链路。*（2026-12-09 抽查：`SH513500`、`SH513100` 仅有 `inferred` 来源；`SH518880` 无 CA 记录且复权因子存在日常微小变化；补齐前样本外 ETF 调整需谨慎解释。）*
-- [ ] **[D2-1] 基本面 PIT**：由 `stock_yjbb_em` 二值排雷升级为按 `announce_date` 对齐的财务报表数据（利润表 / 资产负债表 / 现金流量表），保留重述版本。
-- [ ] **[D2-2] 行业历史**：建立 `industry_history(code, effective_from, industry)`（至少年度快照），供行业中性化 PIT 使用。
+- [x] **[D2-1] 基本面 PIT**（2026-12-09 完成）：升级 Schema v9 新增 `pit_financials(code, report_date, announce_date)` 保留重述版本，已全量同步 2018Q1–2026Q3 共 35 报告期 `59,922` 行（0 错误），并完成严格因果 `fundamental_quality` 因子家族接入与阶段 3 9/9 门禁验证（`S3-Fund20-F3`）。
+- [x] **[D2-2] 行业历史**（2026-12-09 完成）：升级 Schema v9 新增 `industry_history(code, effective_from, industry)`，已初始化同步 `1,856` 行（`1,856` 只标的）并接入 PIT 行业与真实市值中性化链路。
 - [ ] **[D2-4] 数据契约**：为 `DailyBar` / `CorporateAction` / `UniverseSnapshot` 定义 schema 版本与空值语义（`0` vs `NULL` vs 缺失），写入前强制校验。
 
 ## 二、已完成阶段归档（Gate 0–4 全部达成）
