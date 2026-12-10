@@ -75,6 +75,13 @@ class QuantDB(
         conn.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms};")
         conn.execute(f"PRAGMA synchronous={self.synchronous};")
         conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA cache_size=-65536;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        if str(self.db_path) != ":memory:":
+            try:
+                conn.execute("PRAGMA mmap_size=536870912;")
+            except sqlite3.Error:
+                pass
         return conn
 
     @contextmanager

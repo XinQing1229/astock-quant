@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from astock_quant.data.symbol import LotRule, resolve_lot_rule
 from astock_quant.models import AssetType, OrderSide, Position
 
 
@@ -33,11 +34,12 @@ def apply_fill(
     entry_atr: float = 0.0,
     override_t1: bool = False,
     enforce_lot_100: bool = True,
+    lot_rule: LotRule | None = None,
 ) -> FillOutcome:
-    """Pure fill kernel shared by LedgerManager and BacktestEngine (R2-1).
+    """Pure fill kernel shared by LedgerManager and BacktestEngine (R2-1, P0-2).
 
-    Enforces A-share BUY 100-share lots, cash sufficiency, buy-fee capitalization into
-    avg_cost, and SELL T+1 availability.
+    Enforces A-share board-specific BUY lot rules (Main/ChiNext/ETF 100+100, STAR 200+1,
+    BSE 100+1), cash sufficiency, buy-fee capitalization into avg_cost, and SELL T+1 availability.
     """
     if shares <= 0:
         raise ValueError(f"Trade shares must be positive, got {shares}")
@@ -50,8 +52,17 @@ def apply_fill(
     eff_fee = round(float(total_fee), 2)
 
     if side == OrderSide.BUY:
-        if enforce_lot_100 and shares % 100 != 0:
-            raise ValueError(f"BUY shares must be a multiple of 100, got {shares}")
+        if enforce_lot_100:
+            rule = lot_rule or resolve_lot_rule(code, asset_type)
+            if not rule.is_valid_buy_shares(shares):
+                if rule.min_buy_shares == 100 and rule.buy_step == 100:
+                    raise ValueError(
+                        f"BUY shares for {code} ({rule.board}) must be a positive multiple of 100, got {shares}"
+                    )
+                raise ValueError(
+                    f"BUY shares for {code} ({rule.board}) must be >= {rule.min_buy_shares} "
+                    f"with step {rule.buy_step}, got {shares}"
+                )
         total_cost = round(gross_amount + eff_fee, 2)
         if float(current_cash) + 1e-9 < total_cost:
             raise ValueError(

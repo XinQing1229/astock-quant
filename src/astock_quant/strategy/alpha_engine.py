@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from bisect import bisect_left
 import hashlib
 import math
+import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -12,19 +15,120 @@ import pandas as pd
 
 _FACTOR_MATRIX_CACHE: OrderedDict[tuple[str, str], Any] = OrderedDict()
 _FACTOR_MATRIX_CACHE_MAX = 8
+_FACTOR_DISK_CACHE_MAX = 16
+_FACTOR_DISK_MIN_CELLS = 20_000
+
+
+def _resolve_factor_disk_cache_dir() -> Path | None:
+    env_val = os.environ.get("ASTOCK_FACTOR_CACHE_DIR")
+    if env_val is not None:
+        v = env_val.strip()
+        if not v or v.lower() in ("0", "off", "false", "none"):
+            return None
+        return Path(v)
+    default_data = Path("data")
+    if default_data.is_dir():
+        return default_data / "cache" / "factors"
+    return None
+
+
+def _factor_disk_cache_path(dataset_hash: str, config_sig: str) -> Path | None:
+    cache_dir = _resolve_factor_disk_cache_dir()
+    if cache_dir is None:
+        return None
+    digest = hashlib.sha256(f"{dataset_hash}|{config_sig}".encode("utf-8")).hexdigest()[:32]
+    return cache_dir / f"factors_{digest}.npz"
+
+
+def _load_factor_matrix_from_disk(dataset_hash: str, config_sig: str) -> dict[str, pd.DataFrame] | None:
+    path = _factor_disk_cache_path(dataset_hash, config_sig)
+    if path is None or not path.exists():
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as npz:
+            if "__dates__" not in npz or "__codes__" not in npz:
+                return None
+            dates = [str(x) for x in npz["__dates__"].tolist()]
+            codes = [str(x) for x in npz["__codes__"].tolist()]
+            out: dict[str, pd.DataFrame] = {}
+            for k in npz.files:
+                if k.startswith("f__"):
+                    name = k[3:]
+                    out[name] = pd.DataFrame(npz[k], index=dates, columns=codes, dtype=float)
+        if not out:
+            return None
+        try:
+            os.utime(path, None)
+        except OSError:
+            pass
+        return out
+    except Exception:
+        return None
+
+
+def _save_factor_matrix_to_disk(dataset_hash: str, config_sig: str, value: Any) -> None:
+    if not isinstance(value, dict) or not value:
+        return
+    path = _factor_disk_cache_path(dataset_hash, config_sig)
+    if path is None:
+        return
+    try:
+        first_df = next(iter(value.values()))
+        if not isinstance(first_df, pd.DataFrame) or first_df.empty:
+            return
+        if first_df.shape[0] * first_df.shape[1] < _FACTOR_DISK_MIN_CELLS:
+            return
+        dates = [str(x) for x in first_df.index]
+        codes = [str(x) for x in first_df.columns]
+        payload: dict[str, np.ndarray] = {
+            "__dates__": np.asarray(dates, dtype=str),
+            "__codes__": np.asarray(codes, dtype=str),
+        }
+        for name, df in value.items():
+            if not isinstance(df, pd.DataFrame):
+                return
+            payload[f"f__{name}"] = df.to_numpy(dtype=np.float64, copy=False)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+        with open(tmp_path, "wb") as fh:
+            np.savez(fh, **payload)
+        os.replace(tmp_path, path)
+        # Bounded LRU eviction by mtime
+        files = sorted(
+            path.parent.glob("factors_*.npz"),
+            key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+        )
+        while len(files) > _FACTOR_DISK_CACHE_MAX:
+            oldest = files.pop(0)
+            if oldest != path:
+                try:
+                    oldest.unlink()
+                except OSError:
+                    pass
+    except Exception:
+        return
 
 
 def get_cached_factor_matrix(dataset_hash: str, config_sig: str) -> Any | None:
-    """Return cached factor matrix keyed by (dataset_hash, config_sig) without extra storage engines (R2-2)."""
+    """Return cached factor matrix keyed by (dataset_hash, config_sig) with cross-process disk persistence."""
     key = (str(dataset_hash or ""), str(config_sig or ""))
-    if not key[0] or key not in _FACTOR_MATRIX_CACHE:
+    if not key[0]:
         return None
-    _FACTOR_MATRIX_CACHE.move_to_end(key)
-    return _FACTOR_MATRIX_CACHE[key]
+    if key in _FACTOR_MATRIX_CACHE:
+        _FACTOR_MATRIX_CACHE.move_to_end(key)
+        return _FACTOR_MATRIX_CACHE[key]
+    disk_val = _load_factor_matrix_from_disk(key[0], key[1])
+    if disk_val is not None:
+        _FACTOR_MATRIX_CACHE[key] = disk_val
+        _FACTOR_MATRIX_CACHE.move_to_end(key)
+        while len(_FACTOR_MATRIX_CACHE) > _FACTOR_MATRIX_CACHE_MAX:
+            _FACTOR_MATRIX_CACHE.popitem(last=False)
+        return disk_val
+    return None
 
 
 def set_cached_factor_matrix(dataset_hash: str, config_sig: str, value: Any) -> None:
-    """Store factor matrix in bounded process-level LRU cache keyed by (dataset_hash, config_sig)."""
+    """Store factor matrix in bounded process-level LRU cache and optional cross-process disk cache."""
     key = (str(dataset_hash or ""), str(config_sig or ""))
     if not key[0]:
         return
@@ -32,11 +136,20 @@ def set_cached_factor_matrix(dataset_hash: str, config_sig: str, value: Any) -> 
     _FACTOR_MATRIX_CACHE.move_to_end(key)
     while len(_FACTOR_MATRIX_CACHE) > _FACTOR_MATRIX_CACHE_MAX:
         _FACTOR_MATRIX_CACHE.popitem(last=False)
+    _save_factor_matrix_to_disk(key[0], key[1], value)
 
 
-def clear_factor_matrix_cache() -> None:
-    """Clear the process-level factor matrix cache."""
+def clear_factor_matrix_cache(clear_disk: bool = False) -> None:
+    """Clear the process-level factor matrix cache (and optionally the disk cache)."""
     _FACTOR_MATRIX_CACHE.clear()
+    if clear_disk:
+        cache_dir = _resolve_factor_disk_cache_dir()
+        if cache_dir is not None and cache_dir.is_dir():
+            for p in cache_dir.glob("factors_*.npz"):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
 
 from astock_quant.config import AppConfig
 from astock_quant.models import FactorBreakdown, InstrumentMeta, SecurityStatusRecord, UniverseSnapshotRow, WatchlistItem
@@ -46,13 +159,14 @@ from astock_quant.strategy.factors import (
     build_factor_inputs,
     compute_factor_panels,
     normalize_cross_section_panel,
+    normalize_cross_section_panels_batch,
 )
 from astock_quant.strategy.models import (
     ALPHA_MODEL_REGISTRY,
     AlphaContext,
     ScoreCalibrator,
 )
-from astock_quant.strategy.models.icir_alpha import spearman_row_ic
+
 
 ALPHA_FAMILIES: tuple[str, ...] = (
     "trend_quality",
@@ -82,6 +196,51 @@ def _active_families(config: AppConfig) -> tuple[str, ...]:
 
 def _logistic_score_df(z_df: pd.DataFrame, slope: float = 1.15) -> pd.DataFrame:
     return ScoreCalibrator.logistic(z_df, slope=slope)
+
+
+def _rank_row_avg_ties(vals: np.ndarray) -> np.ndarray:
+    """Average-tie ranking matching pandas Series.rank(method='average')."""
+    n = len(vals)
+    order = np.argsort(vals, kind="mergesort")
+    sorted_v = vals[order]
+    ranks = np.empty(n, dtype=float)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and sorted_v[j] == sorted_v[i]:
+            j += 1
+        avg_r = 0.5 * (i + j - 1) + 1.0
+        ranks[order[i:j]] = avg_r
+        i = j
+    return ranks
+
+
+def spearman_row_ic(factor_df: pd.DataFrame, fwd_df: pd.DataFrame, min_valid: int = 12) -> pd.Series:
+    if factor_df.empty or fwd_df.empty:
+        return pd.Series(dtype=float, index=factor_df.index)
+    aligned_fwd = fwd_df.reindex(index=factor_df.index, columns=factor_df.columns)
+    f_arr = factor_df.to_numpy(dtype=float, copy=False)
+    r_arr = aligned_fwd.to_numpy(dtype=float, copy=False)
+    mask = np.isfinite(f_arr) & np.isfinite(r_arr)
+    T = f_arr.shape[0]
+    ic_out = np.full(T, np.nan, dtype=float)
+
+    for t in range(T):
+        m = mask[t]
+        cnt = int(np.sum(m))
+        if cnt < min_valid:
+            continue
+        fv = f_arr[t, m]
+        rv = r_arr[t, m]
+        fr = _rank_row_avg_ties(fv)
+        rr = _rank_row_avg_ties(rv)
+        fc = fr - float(np.mean(fr))
+        rc = rr - float(np.mean(rr))
+        denom = float(np.sqrt(np.sum(fc * fc) * np.sum(rc * rc)))
+        if denom > 1e-12:
+            ic_out[t] = float(np.sum(fc * rc)) / denom
+
+    return pd.Series(ic_out, index=factor_df.index, dtype=float)
 
 
 def _spearman_row_ic(factor_df: pd.DataFrame, fwd_df: pd.DataFrame, min_valid: int = 12) -> pd.Series:
@@ -196,33 +355,20 @@ def _build_panel_matrices(
 ) -> tuple[FactorInputs, pd.DataFrame, pd.DataFrame, pd.DataFrame | None, pd.DataFrame, pd.DataFrame]:
     """Assemble aligned (T x N) panels and strictly causal pre-scoring tradability mask."""
     codes = [it.code for it in items]
-    frames: list[pd.DataFrame] = []
-    for it in items:
+    n_codes = len(codes)
+
+    all_dates_set: set[str] = set()
+    sym_payloads: list[tuple[int, pd.DataFrame, list[str]]] = []
+    for col_idx, it in enumerate(items):
         df = bars_by_code.get(it.code)
         if df is None or df.empty:
             continue
-        sub = df[
-            [
-                "trade_date",
-                "adj_open",
-                "adj_high",
-                "adj_low",
-                "adj_close",
-                "volume",
-                "amount",
-                *(["raw_close"] if "raw_close" in df.columns else []),
-                *(["is_suspended"] if "is_suspended" in df.columns else []),
-            ]
-        ].copy()
-        sub["trade_date"] = sub["trade_date"].astype(str)
-        sub["code"] = it.code
-        if "raw_close" not in sub.columns:
-            sub["raw_close"] = sub["adj_close"]
-        if "is_suspended" not in sub.columns:
-            sub["is_suspended"] = False
-        frames.append(sub)
+        td_s = df["trade_date"]
+        td_list = [str(d) for d in td_s.to_numpy().tolist()]
+        all_dates_set.update(td_list)
+        sym_payloads.append((col_idx, df, td_list))
 
-    if not frames:
+    if not sym_payloads or not all_dates_set:
         empty_df = pd.DataFrame()
         empty_inputs = build_factor_inputs(
             open_=empty_df,
@@ -234,42 +380,64 @@ def _build_panel_matrices(
         )
         return empty_inputs, empty_df, empty_df, None, empty_df, empty_df
 
-    big = pd.concat(frames, ignore_index=True)
-    big = big.drop_duplicates(subset=["trade_date", "code"], keep="last")
+    dates_idx = sorted(all_dates_set)
+    n_dates = len(dates_idx)
+    date_to_row = {d: i for i, d in enumerate(dates_idx)}
 
-    def _piv(col: str, fill_val: float | None = None) -> pd.DataFrame:
-        p = big.pivot(index="trade_date", columns="code", values=col)
-        p = p.sort_index().reindex(columns=codes)
-        if fill_val is not None:
-            p = p.fillna(fill_val)
-        return p.astype(float)
+    open_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
+    high_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
+    low_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
+    close_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
+    raw_close_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
+    vol_arr = np.zeros((n_dates, n_codes), dtype=np.float64)
+    amt_arr = np.zeros((n_dates, n_codes), dtype=np.float64)
+    susp_arr = np.zeros((n_dates, n_codes), dtype=bool)
 
-    open_ = _piv("adj_open")
-    high = _piv("adj_high")
-    low = _piv("adj_low")
-    close = _piv("adj_close")
-    raw_close = _piv("raw_close")
-    volume = _piv("volume", 0.0)
-    amount = _piv("amount", 0.0)
-    susp_raw = big.pivot(index="trade_date", columns="code", values="is_suspended")
-    susp = (
-        susp_raw.sort_index()
-        .reindex(index=close.index, columns=codes)
-        .astype(float)
-        .fillna(0.0)
-        .astype(bool)
-    )
+    for col_idx, df, td_list in sym_payloads:
+        row_idx = np.fromiter((date_to_row[d] for d in td_list), dtype=np.int64, count=len(td_list))
+        open_arr[row_idx, col_idx] = df["adj_open"].to_numpy(dtype=np.float64, copy=False)
+        high_arr[row_idx, col_idx] = df["adj_high"].to_numpy(dtype=np.float64, copy=False)
+        low_arr[row_idx, col_idx] = df["adj_low"].to_numpy(dtype=np.float64, copy=False)
+        c_vals = df["adj_close"].to_numpy(dtype=np.float64, copy=False)
+        close_arr[row_idx, col_idx] = c_vals
+        if "raw_close" in df.columns:
+            raw_close_arr[row_idx, col_idx] = df["raw_close"].to_numpy(dtype=np.float64, copy=False)
+        else:
+            raw_close_arr[row_idx, col_idx] = c_vals
+        v_vals = df["volume"].to_numpy(dtype=np.float64, copy=False)
+        vol_arr[row_idx, col_idx] = np.where(np.isnan(v_vals), 0.0, v_vals)
+        a_vals = df["amount"].to_numpy(dtype=np.float64, copy=False)
+        amt_arr[row_idx, col_idx] = np.where(np.isnan(a_vals), 0.0, a_vals)
+        if "is_suspended" in df.columns:
+            s_vals = df["is_suspended"].to_numpy(copy=False)
+            if s_vals.dtype == bool:
+                susp_arr[row_idx, col_idx] = s_vals
+            else:
+                susp_arr[row_idx, col_idx] = np.nan_to_num(s_vals.astype(np.float64), nan=0.0) != 0.0
 
-    bar_count_per_sym = close.notna().cumsum(axis=0)
+    idx_obj = pd.Index(dates_idx, name="trade_date")
+    col_obj = pd.Index(codes, name="code")
+    open_ = pd.DataFrame(open_arr, index=idx_obj, columns=col_obj)
+    high = pd.DataFrame(high_arr, index=idx_obj, columns=col_obj)
+    low = pd.DataFrame(low_arr, index=idx_obj, columns=col_obj)
+    close = pd.DataFrame(close_arr, index=idx_obj, columns=col_obj)
+    raw_close = pd.DataFrame(raw_close_arr, index=idx_obj, columns=col_obj)
+    volume = pd.DataFrame(vol_arr, index=idx_obj, columns=col_obj)
+    amount = pd.DataFrame(amt_arr, index=idx_obj, columns=col_obj)
+    susp = pd.DataFrame(susp_arr, index=idx_obj, columns=col_obj)
+
+    not_na_close = ~np.isnan(close_arr)
+    bar_count_arr = np.cumsum(not_na_close, axis=0)
+    bar_count_per_sym = pd.DataFrame(bar_count_arr, index=idx_obj, columns=col_obj)
     min_bars = 20
-    valid_mask = close.notna() & (close > 0.0) & (~susp) & (bar_count_per_sym >= min_bars)
+    vm_arr = not_na_close & (close_arr > 0.0) & (~susp_arr) & (bar_count_arr >= min_bars)
     adv20 = amount.rolling(window=20, min_periods=10).mean()
     log_adv20 = np.log(adv20.clip(lower=1.0))
 
     # Build optional log(float_mv) panel and apply pre-scoring causal filters
-    dates_idx = [str(d) for d in close.index]
     equity_codes = [it.code for it in items if it.use_market_regime]
-    mv_panel = pd.DataFrame(np.nan, index=close.index, columns=codes, dtype=float)
+    code_to_col_idx = {c: idx for idx, c in enumerate(codes)}
+    mv_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
     has_any_mv = False
 
     status_records_by_code: dict[str, list[SecurityStatusRecord]] = {}
@@ -292,68 +460,96 @@ def _build_panel_matrices(
             meta = instruments_by_code.get(code)
             if meta is None:
                 continue
+            ci = code_to_col_idx[code]
             if use_meta_mv and meta.float_mv > 0.0:
-                mv_panel[code] = math.log(max(1.0, float(meta.float_mv)))
+                mv_arr[:, ci] = math.log(max(1.0, float(meta.float_mv)))
                 has_any_mv = True
             if block_st and meta.is_st and code not in status_records_by_code:
-                valid_mask[code] = False
+                vm_arr[:, ci] = False
             if enable_fund_filter and meta.fundamental_risk:
-                valid_mask[code] = False
+                vm_arr[:, ci] = False
             if meta.delist_date:
                 delist_cut = str(meta.delist_date)[:10]
-                valid_mask.loc[valid_mask.index >= delist_cut, code] = False
+                cut_t = bisect_left(dates_idx, delist_cut)
+                if cut_t < n_dates:
+                    vm_arr[cut_t:, ci] = False
             if min_list_days > 0 and meta.list_date:
                 ldt = _parse_iso_dt(meta.list_date)
                 if ldt is not None:
                     ok_from = (ldt + timedelta(days=min_list_days)).isoformat()
-                    valid_mask.loc[valid_mask.index < ok_from, code] = False
+                    ok_t = bisect_left(dates_idx, ok_from)
+                    if ok_t > 0:
+                        vm_arr[:ok_t, ci] = False
 
     if status_records_by_code and equity_codes:
         block_st = bool(getattr(getattr(config, "strategy", None), "block_st_buy", True))
-        idx_str = valid_mask.index.astype(str)
         for code in equity_codes:
             recs = status_records_by_code.get(code)
             if not recs:
                 continue
-            blocked = pd.Series(False, index=valid_mask.index, dtype=bool)
+            ci = code_to_col_idx[code]
+            blocked = np.zeros(n_dates, dtype=bool)
             for rec in recs:
                 st_type = str(rec.status_type or "").upper()
                 eff_from = str(rec.effective_from or "")[:10]
                 eff_to = str(rec.effective_to or "9999-12-31")[:10]
-                in_win = (idx_str >= eff_from) & (idx_str <= eff_to)
+                t0 = bisect_left(dates_idx, eff_from)
+                # eff_to is inclusive, so find first date > eff_to
+                t1 = bisect_left(dates_idx, eff_to + "\xff")
+                if t1 <= t0:
+                    continue
                 if st_type in ("DELISTED", "SUSPENDED") or (st_type == "ST" and block_st):
-                    blocked.loc[in_win] = True
+                    blocked[t0:t1] = True
                 elif st_type == "NORMAL":
-                    blocked.loc[in_win] = False
-            if blocked.any():
-                valid_mask.loc[blocked, code] = False
+                    blocked[t0:t1] = False
+            if np.any(blocked):
+                vm_arr[blocked, ci] = False
 
-    # Apply Point-in-Time universe snapshots if provided
+    # Apply Point-in-Time universe snapshots if provided (vectorized interval slicing)
     if pit_snapshots and equity_codes:
         snap_dates = sorted(pit_snapshots.keys())
         enable_fund_filter = bool(
             getattr(getattr(config, "universe", None), "enable_fundamental_filter", True)
         )
         block_st = bool(getattr(getattr(config, "strategy", None), "block_st_buy", True))
-        snap_ptr = -1
-        for dt in dates_idx:
-            while snap_ptr + 1 < len(snap_dates) and snap_dates[snap_ptr + 1] <= dt:
-                snap_ptr += 1
-            if snap_ptr < 0:
+        eq_col_idx = np.array([code_to_col_idx[c] for c in equity_codes], dtype=np.int64)
+        n_snaps = len(snap_dates)
+        for s_idx, s_date in enumerate(snap_dates):
+            start_t = bisect_left(dates_idx, s_date)
+            if start_t >= n_dates:
+                break
+            end_t = (
+                bisect_left(dates_idx, snap_dates[s_idx + 1])
+                if (s_idx + 1) < n_snaps
+                else n_dates
+            )
+            if end_t <= start_t:
                 continue
-            snap_map = pit_snapshots[snap_dates[snap_ptr]]
-            for code in equity_codes:
+            snap_map = pit_snapshots[s_date]
+            allow_vec = np.ones(len(equity_codes), dtype=bool)
+            mv_vec = np.full(len(equity_codes), np.nan, dtype=float)
+            snap_has_mv = False
+            for j, code in enumerate(equity_codes):
                 row = snap_map.get(code)
                 if row is None:
-                    valid_mask.at[dt, code] = False
+                    allow_vec[j] = False
                     continue
                 if block_st and row.is_st:
-                    valid_mask.at[dt, code] = False
+                    allow_vec[j] = False
                 if enable_fund_filter and row.fundamental_risk:
-                    valid_mask.at[dt, code] = False
+                    allow_vec[j] = False
                 if row.float_mv > 0.0:
-                    mv_panel.at[dt, code] = math.log(max(1.0, float(row.float_mv)))
-                    has_any_mv = True
+                    mv_vec[j] = math.log(max(1.0, float(row.float_mv)))
+                    snap_has_mv = True
+            vm_arr[start_t:end_t, eq_col_idx] &= allow_vec[None, :]
+            if snap_has_mv:
+                has_any_mv = True
+                fin_mv = np.isfinite(mv_vec)
+                if np.any(fin_mv):
+                    mv_arr[start_t:end_t, eq_col_idx[fin_mv]] = mv_vec[fin_mv][None, :]
+
+    valid_mask = pd.DataFrame(vm_arr, index=idx_obj, columns=col_obj)
+    mv_panel = pd.DataFrame(mv_arr, index=idx_obj, columns=col_obj)
 
     # Cross-sectional liquidity tail filter (only on large equity pools >= 30 symbols)
     if config is not None and len(equity_codes) >= 30:
@@ -652,7 +848,8 @@ class AlphaEngine:
                 for fam, f_names in active_map.items():
                     for f_n in f_names:
                         factor_to_family[f_n] = fam
-                for f_name in norm_targets:
+                neut_groups: dict[float, dict[str, pd.DataFrame]] = {}
+                for f_name in sorted(norm_targets):
                     if f_name not in atomic_raw:
                         continue
                     f_fam = factor_to_family.get(f_name, "")
@@ -663,18 +860,22 @@ class AlphaEngine:
                         if (f_fam and f_fam in fam_neut_cfg)
                         else neutralize_strength
                     )
-                    eff_neut = max(0.0, min(1.0, eff_neut))
-                    norm_panel = normalize_cross_section_panel(
-                        atomic_raw[f_name][equity_codes],
+                    eff_neut = round(max(0.0, min(1.0, eff_neut)), 6)
+                    neut_groups.setdefault(eff_neut, {})[f_name] = atomic_raw[f_name][equity_codes]
+
+                for eff_neut, group_panels in neut_groups.items():
+                    norm_batch = normalize_cross_section_panels_batch(
+                        group_panels,
                         valid_mask=eq_mask,
                         log_adv20=eq_adv,
                         log_float_mv=eq_mv,
                         industry_map=ind_map,
                         neutralize_strength=eff_neut,
                     )
-                    eq_atomic_z[f_name] = norm_panel
-                    if f_name in unique_active:
-                        atomic_z_out[f_name] = norm_panel
+                    for f_name, norm_panel in norm_batch.items():
+                        eq_atomic_z[f_name] = norm_panel
+                        if f_name in unique_active:
+                            atomic_z_out[f_name] = norm_panel
 
                 eq_family_z: dict[str, pd.DataFrame] = {}
                 for fam in active_fams:

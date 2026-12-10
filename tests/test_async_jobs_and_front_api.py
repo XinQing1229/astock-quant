@@ -618,3 +618,58 @@ def test_front_symbol_search_and_lookup_limit_prices(front_env) -> None:
     )
     assert by_name.status_code == 200, by_name.text
     assert by_name.json()["code"] == "SH600519"
+
+
+def test_front_decision_reflects_live_holdings_immediately_after_confirm(front_env) -> None:
+    """Confirming a buy on front-desk immediately updates holdings, cash, and stops without snapshot refresh."""
+    client: TestClient = front_env["client"]
+    db: QuantDB = front_env["db"]
+    from astock_quant.models import OrderConfirmationRecord
+
+    # 1. Prime cached decision snapshot while account is empty
+    before_resp = client.get("/api/front/decision", params={"account": "paper", "mode": "review"})
+    assert before_resp.status_code == 200, before_resp.text
+    before = before_resp.json()
+    assert before["holdings"] == []
+    initial_cash = float(before["account_summary"]["cash"])
+    trade_date = before["as_of_date"]
+
+    # 2. Seed an order confirmation and confirm BUY 100 shares of SH601318
+    db.upsert_order_confirmation(
+        OrderConfirmationRecord(
+            account="paper",
+            trade_date=trade_date,
+            release_id=1,
+            code="SH601318",
+            side=OrderSide.BUY,
+            suggested_shares=100,
+            confirmed_shares=0,
+            remaining_shares=100,
+            status="pending",
+        )
+    )
+    confirm_resp = client.post(
+        "/api/front/trades/confirm",
+        json={
+            "account": "paper",
+            "trade_date": trade_date,
+            "expected_active_release_id": 1,
+            "submission_batch_uuid": str(uuid.uuid4()),
+            "entries": [{"code": "SH601318", "side": "BUY", "shares": 100, "price": 48.0}],
+        },
+    )
+    assert confirm_resp.status_code == 200, confirm_resp.text
+
+    # 3. Re-fetching /api/front/decision reflects the new holding & updated cash immediately
+    after_resp = client.get("/api/front/decision", params={"account": "paper", "mode": "review"})
+    assert after_resp.status_code == 200, after_resp.text
+    after = after_resp.json()
+    assert len(after["holdings"]) == 1
+    h = after["holdings"][0]
+    assert h["code"] == "SH601318"
+    assert h["total_shares"] == 100
+    assert h["hard_stop_price"] is not None and h["hard_stop_price"] > 0
+    assert float(after["account_summary"]["cash"]) < initial_cash
+    assert float(after["account_summary"]["position_ratio"]) > 0.0
+    assert all(c["code"] != "SH601318" for c in after["top_candidates"])
+

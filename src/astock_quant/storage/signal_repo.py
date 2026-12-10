@@ -141,6 +141,39 @@ class SignalResearchRepoMixin:
             r = conn.execute(sql, params).fetchone()
         return _decode_signal_payload(str(r["payload_json"])) if r else None
 
+    def list_signal_reports(
+        self,
+        account: str,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        mode: str | None = None,
+    ) -> list[dict]:
+        """List decoded signal reports for an account in [start_date, end_date] ordered by trade_date."""
+        sql = "SELECT trade_date, mode, payload_json, created_at FROM daily_signals WHERE account = ?"
+        params: list[object] = [account]
+        if start_date:
+            sql += " AND trade_date >= ?"
+            params.append(str(start_date)[:10])
+        if end_date:
+            sql += " AND trade_date <= ?"
+            params.append(str(end_date)[:10])
+        if mode:
+            sql += " AND mode = ?"
+            params.append(mode)
+        sql += " ORDER BY trade_date ASC, created_at DESC"
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        out: list[dict] = []
+        for r in rows:
+            try:
+                payload = _decode_signal_payload(str(r["payload_json"]))
+            except Exception:
+                continue
+            payload.setdefault("trade_date", str(r["trade_date"]))
+            payload.setdefault("mode", str(r["mode"]))
+            out.append(payload)
+        return out
+
     def get_previous_signal_report(
         self,
         account: str,

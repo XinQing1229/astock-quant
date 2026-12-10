@@ -224,7 +224,26 @@ class DiagnosticsAndDtoServiceMixin:
             it.code for it in self._collect_tracked_items(account=report.account) if getattr(it, "protected_holding", False)
         }
         sig_map = {s.code: s for s in report.signals}
-        pos_codes = {p.code for p in report.summary.positions if p.total_shares > 0}
+
+        # Overlay live ledger positions & account summary so front-desk holdings/cash
+        # reflect newly confirmed trades immediately without waiting for a full snapshot refresh.
+        try:
+            live_positions = self.db.list_positions(report.account)
+            live_prices = (
+                self.db.get_latest_prices([p.code for p in live_positions])
+                if live_positions
+                else {}
+            )
+            for p in live_positions:
+                sig = sig_map.get(p.code)
+                if sig is not None and sig.price > 0:
+                    live_prices[p.code] = float(sig.price)
+            live_summary = self.ledger.get_account_summary(report.account, live_prices)
+        except Exception as exc:
+            logger.warning("Failed to load live account summary for FrontDecisionDTO: %s", exc)
+            live_summary = report.summary
+
+        pos_codes = {p.code for p in live_summary.positions if p.total_shares > 0}
 
         eff_rel = int(report.release_id or self.release_id or 0)
         conf_map = {
@@ -265,16 +284,40 @@ class DiagnosticsAndDtoServiceMixin:
         # Sells before buys for clear operator execution sequence
         actionable.sort(key=lambda x: (0 if x.get("side") == "SELL" else 1, -float(x.get("score", 0.0))))
 
+        missing_stop_positions = [
+            p
+            for p in live_summary.positions
+            if p.total_shares > 0
+            and (
+                p.code not in sig_map
+                or sig_map[p.code].risk.hard_stop_price is None
+            )
+        ]
+        computed_hard_stops: dict[str, float | None] = {}
+        if missing_stop_positions:
+            try:
+                computed_hard_stops = self.compute_positions_hard_stops(
+                    missing_stop_positions,
+                    profile_name=report.profile_name,
+                )
+            except Exception as exc:
+                logger.warning("Failed to compute hard stops for live positions: %s", exc)
+
         holdings = [
             {
                 **p.model_dump(),
                 "protected_holding": p.code in protected_codes,
                 "signal_action": sig_map[p.code].action.value if p.code in sig_map else "",
                 "signal_score": sig_map[p.code].score if p.code in sig_map else 0.0,
-                "hard_stop_price": sig_map[p.code].risk.hard_stop_price if p.code in sig_map else None,
+                "hard_stop_price": (
+                    sig_map[p.code].risk.hard_stop_price
+                    if (p.code in sig_map and sig_map[p.code].risk.hard_stop_price is not None)
+                    else computed_hard_stops.get(p.code)
+                ),
                 "trailing_stop_price": sig_map[p.code].risk.trailing_stop_price if p.code in sig_map else None,
             }
-            for p in report.summary.positions
+            for p in live_summary.positions
+            if p.total_shares > 0
         ]
         ranked = sorted(
             [s for s in report.signals if s.code not in pos_codes and s.code not in protected_codes],
@@ -306,7 +349,7 @@ class DiagnosticsAndDtoServiceMixin:
             generated_at=report.generated_at,
             age_seconds=age_sec,
             is_intraday_preview=report.is_intraday_preview,
-            account_summary=report.summary.model_dump(exclude={"positions"}),
+            account_summary=live_summary.model_dump(exclude={"positions"}),
             market_regime=report.regime.model_dump(),
             dd_guard=report.drawdown_guard.model_dump() if report.drawdown_guard else None,
             pending_corporate_actions=list(report.pending_corporate_actions),

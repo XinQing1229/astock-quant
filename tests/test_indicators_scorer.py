@@ -545,7 +545,7 @@ def test_symmetric_stop_floor_and_alpha_causal_scoring(app_config: AppConfig) ->
         compute_triggers=False,
         scoring_mode="alpha_static",
     )
-    sig_icir = score_symbol(
+    sig_pit = score_symbol(
         etf_item,
         df,
         bench_df,
@@ -554,10 +554,10 @@ def test_symmetric_stop_floor_and_alpha_causal_scoring(app_config: AppConfig) ->
         app_config,
         profile,
         compute_triggers=False,
-        scoring_mode="alpha_icir",
+        scoring_mode="alpha_static_pit",
     )
     assert sig_static.scoring_mode == "alpha_static"
-    assert sig_icir.scoring_mode == "alpha_icir"
+    assert sig_pit.scoring_mode == "alpha_static_pit"
     assert "composite_z" in sig_static.breakdown.metrics
     assert sig_static.score > 55.0
 

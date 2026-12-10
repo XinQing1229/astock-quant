@@ -1070,6 +1070,71 @@ def _latest_report_dates(as_of: date) -> tuple[str, str, str]:
     return latest_q, ann1, ann2
 
 
+def build_fundamental_risk_map_from_pit_db(
+    db: QuantDB,
+    codes: list[str] | None = None,
+    *,
+    as_of_date: str | None = None,
+) -> dict[str, tuple[bool, str]]:
+    """Causal local fallback for fundamental risk screening using `pit_financials` in SQLite."""
+    ref_dt = date.fromisoformat(as_of_date[:10]) if as_of_date else date.today()
+    ref_iso = ref_dt.isoformat()
+    _, ann1_compact, ann2_compact = _latest_report_dates(ref_dt)
+    ann1_iso = f"{ann1_compact[:4]}-{ann1_compact[4:6]}-{ann1_compact[6:8]}"
+    ann2_iso = f"{ann2_compact[:4]}-{ann2_compact[4:6]}-{ann2_compact[6:8]}"
+    wanted = {normalize_code(c) for c in codes} if codes else None
+
+    naps_map: dict[str, float] = {}
+    profit_y1: dict[str, float] = {}
+    profit_y2: dict[str, float] = {}
+
+    with db._read_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT code, report_date, announce_date, bps, net_profit
+            FROM pit_financials
+            WHERE announce_date <= ?
+            ORDER BY code ASC, report_date ASC, announce_date ASC
+            """,
+            (ref_iso,),
+        ).fetchall()
+
+    for r in rows:
+        code = str(r["code"])
+        if wanted is not None and code not in wanted:
+            continue
+        rdate = str(r["report_date"])[:10]
+        bps = r["bps"]
+        np_val = r["net_profit"]
+        if bps is not None:
+            try:
+                f_bps = float(bps)
+                if f_bps == f_bps:
+                    naps_map[code] = f_bps
+            except (TypeError, ValueError):
+                pass
+        if np_val is not None:
+            try:
+                f_np = float(np_val)
+                if f_np == f_np:
+                    if rdate == ann1_iso:
+                        profit_y1[code] = f_np
+                    elif rdate == ann2_iso:
+                        profit_y2[code] = f_np
+            except (TypeError, ValueError):
+                pass
+
+    all_seen = set(naps_map) | set(profit_y1) | set(profit_y2)
+    out: dict[str, tuple[bool, str]] = {}
+    for code in all_seen:
+        out[code] = evaluate_fundamental_risk(
+            net_assets_per_share=naps_map.get(code),
+            net_profit_y1=profit_y1.get(code),
+            net_profit_y2=profit_y2.get(code),
+        )
+    return out
+
+
 def fetch_fundamental_risk_map(
     codes: list[str] | None = None,
     *,
@@ -1083,6 +1148,7 @@ def fetch_fundamental_risk_map(
     naps_map: dict[str, float] = {}
     profit_y1: dict[str, float] = {}
     profit_y2: dict[str, float] = {}
+    audit_map: dict[str, str] = {}
 
     def _safe_num(val: object) -> float | None:
         try:
@@ -1096,12 +1162,14 @@ def fetch_fundamental_risk_map(
 
         fn = getattr(ak, "stock_yjbb_em", None)
         if fn is None:
+            logger.warning("AKShare missing stock_yjbb_em; fundamental screening returned empty")
             return {}
 
-        def _load_period(dt_str: str) -> list[tuple[str, float | None, float | None]]:
+        def _load_period(dt_str: str) -> list[tuple[str, float | None, float | None, str]]:
             try:
                 df = fn(date=dt_str)
-            except Exception:
+            except Exception as exc:
+                logger.warning("stock_yjbb_em(%s) failed: %s", dt_str, exc)
                 return []
             if df is None or df.empty:
                 return []
@@ -1109,9 +1177,10 @@ def fetch_fundamental_risk_map(
             c_col = _pick_col(cols, ("股票代码", "代码", "code"))
             naps_col = _pick_col(cols, ("每股净资产", "bps"))
             prof_col = _pick_col(cols, ("净利润-净利润", "归属净利润", "扣非净利润", "净利润"))
+            audit_col = _pick_col(cols, ("审计意见", "意见类型", "audit_opinion"))
             if c_col is None:
                 return []
-            res: list[tuple[str, float | None, float | None]] = []
+            res: list[tuple[str, float | None, float | None, str]] = []
             for _, r in df.iterrows():
                 try:
                     norm = normalize_code(str(r.get(c_col, "") or "").strip(), is_index=False)
@@ -1121,31 +1190,39 @@ def fetch_fundamental_risk_map(
                     continue
                 naps = _safe_num(r.get(naps_col)) if naps_col else None
                 prof = _safe_num(r.get(prof_col)) if prof_col else None
-                res.append((norm, naps, prof))
+                aud = str(r.get(audit_col, "") or "").strip() if audit_col else ""
+                if aud.lower() in ("nan", "none"):
+                    aud = ""
+                res.append((norm, naps, prof, aud))
             return res
 
-        for norm, naps, _ in _load_period(latest_q):
+        for norm, naps, _, aud in _load_period(latest_q):
             if naps is not None:
                 naps_map[norm] = naps
-        for norm, naps, prof in _load_period(ann1):
+            if aud:
+                audit_map[norm] = aud
+        for norm, naps, prof, aud in _load_period(ann1):
             if naps is not None and norm not in naps_map:
                 naps_map[norm] = naps
             if prof is not None:
                 profit_y1[norm] = prof
-        for norm, _, prof in _load_period(ann2):
+            if aud and norm not in audit_map:
+                audit_map[norm] = aud
+        for norm, _, prof, _ in _load_period(ann2):
             if prof is not None:
                 profit_y2[norm] = prof
     except Exception as exc:
-        logger.debug("AKShare fundamental risk fetch failed: %s", exc)
+        logger.warning("AKShare fundamental risk fetch failed: %s", exc)
         return {}
 
-    all_seen = set(naps_map) | set(profit_y1) | set(profit_y2)
+    all_seen = set(naps_map) | set(profit_y1) | set(profit_y2) | set(audit_map)
     out: dict[str, tuple[bool, str]] = {}
     for code in all_seen:
         out[code] = evaluate_fundamental_risk(
             net_assets_per_share=naps_map.get(code),
             net_profit_y1=profit_y1.get(code),
             net_profit_y2=profit_y2.get(code),
+            audit_opinion=audit_map.get(code, ""),
         )
     return out
 
@@ -1221,16 +1298,50 @@ def refresh_fundamental_risk_to_db(
     as_of_date: str | None = None,
     risk_fetcher: Callable[[list[str] | None], dict[str, tuple[bool, str]]] | None = None,
     update_latest_snapshot: bool = True,
+    use_pit_db_fallback: bool = True,
+    min_coverage_warn_ratio: float = 0.80,
 ) -> dict[str, object]:
     """Run quarterly fundamental risk screening and persist flags to `instruments` & latest snapshot."""
     resolved_items = _items_from_codes_or_db(db, codes=codes, items=items)
     stock_items = [it for it in resolved_items if it.asset_type == AssetType.STOCK]
     if not stock_items:
-        return {"total": 0, "evaluated": 0, "flagged": 0, "flagged_codes": []}
+        return {"total": 0, "evaluated": 0, "flagged": 0, "flagged_codes": [], "coverage_ratio": 0.0, "source": "none", "warnings": []}
 
     stock_codes = [it.code for it in stock_items]
+    warnings: list[str] = []
+    source = "akshare_em"
     fetcher = risk_fetcher or (lambda cs: fetch_fundamental_risk_map(cs, as_of_date=as_of_date))
-    risk_map = fetcher(stock_codes) or {}
+    fetcher_failed = False
+    try:
+        risk_map = fetcher(stock_codes) or {}
+    except Exception as exc:
+        logger.warning("Online fundamental risk fetcher failed (%s); will fallback if enabled.", exc)
+        risk_map = {}
+        fetcher_failed = True
+    if (risk_fetcher is None or fetcher_failed) and use_pit_db_fallback and len(risk_map) < int(len(stock_codes) * min_coverage_warn_ratio):
+        pit_map = build_fundamental_risk_map_from_pit_db(db, stock_codes, as_of_date=as_of_date)
+        if pit_map:
+            if not risk_map:
+                source = "pit_financials_db"
+                warnings.append("AKShare 业绩报表拉取为空，已自动回退至本地 pit_financials 完成因果排雷")
+            else:
+                source = "akshare_em+pit_financials_db"
+                warnings.append(
+                    f"AKShare 业绩报表覆盖偏低({len(risk_map)}/{len(stock_codes)})，已用本地 pit_financials 补齐缺失标的"
+                )
+            merged = dict(pit_map)
+            merged.update(risk_map)
+            risk_map = merged
+
+    coverage_ratio = round(len(risk_map) / len(stock_codes), 4) if stock_codes else 0.0
+    if coverage_ratio < min_coverage_warn_ratio:
+        msg = (
+            f"基本面排雷覆盖率偏低：{len(risk_map)}/{len(stock_codes)} ({coverage_ratio:.1%}) "
+            f"< {min_coverage_warn_ratio:.0%}"
+        )
+        logger.warning(msg)
+        warnings.append(msg)
+
     existing_inst = db.get_instruments_batch(stock_codes)
 
     updates: list[InstrumentMeta] = []
@@ -1240,6 +1351,9 @@ def refresh_fundamental_risk_to_db(
         if it.code not in risk_map:
             continue
         is_risky, reason = risk_map[it.code]
+        if "ST" in (it.name or "").upper() and not is_risky:
+            is_risky = True
+            reason = "ST/退市警示"
         if is_risky:
             flagged_codes.append(it.code)
         base_meta = old or build_instrument_meta(
@@ -1280,6 +1394,9 @@ def refresh_fundamental_risk_to_db(
         "evaluated": len(updates),
         "flagged": len(flagged_codes),
         "flagged_codes": sorted(flagged_codes),
+        "coverage_ratio": coverage_ratio,
+        "source": source,
+        "warnings": warnings,
     }
 
 
@@ -1463,7 +1580,7 @@ def fetch_historical_index_constituents(
 def backfill_universe_snapshots_to_db(
     db: QuantDB,
     *,
-    start_date: str = "2020-01-01",
+    start_date: str = "2015-01-01",
     end_date: str | None = None,
     presets: list[str] | None = None,
     universe_name: str | None = None,
@@ -1677,4 +1794,140 @@ def audit_pit_snapshot_coverage(
         "latest_snapshot_only_codes": sorted(latest_members - enabled_stocks),
         "enabled_only_codes": sorted(enabled_stocks - latest_members),
         "per_date": per_date,
+    }
+
+
+def backfill_csi800_liq1000_pit_proxy(
+    db: QuantDB,
+    *,
+    start_date: str = "2015-01-01",
+    end_date: str | None = None,
+    base_universe: str = "csi800",
+    target_universe: str = "csi800_liq1000",
+    liq_top_n: int = 1000,
+    adv_window: int = 20,
+) -> dict[str, object]:
+    """Build strictly causal historical PIT proxy snapshots for `csi800_liq1000` (P1-3).
+
+    For each historical `as_of_date` in `base_universe` (e.g. quarterly `csi800` snapshots):
+    1. Keep all `base_universe` members.
+    2. Rank all non-base A-share stocks present in local `daily_bars` on/before `as_of_date`
+       by trailing `adv_window`-day average daily `amount` (strictly causal: `trade_date <= as_of_date`).
+    3. Take top `liq_top_n` liquid stocks and persist the combined snapshot under `target_universe`.
+    """
+    all_base_snaps = db.list_universe_snapshots_range(
+        universe_name=base_universe,
+        end_date=end_date,
+    )
+    base_snaps = {
+        dt: members
+        for dt, members in all_base_snaps.items()
+        if not start_date or dt >= start_date
+    }
+    if not base_snaps:
+        return {
+            "base_universe": base_universe,
+            "target_universe": target_universe,
+            "snapshot_count": 0,
+            "total_rows": 0,
+            "date_range": [],
+            "avg_members_per_date": 0.0,
+            "warning": f"未找到基础快照 {base_universe!r}（{start_date} ~ {end_date or 'latest'}）",
+        }
+
+    all_inst = {m.code: m for m in db.list_instruments()}
+    stock_codes = {
+        code
+        for code, meta in all_inst.items()
+        if meta.asset_type == AssetType.STOCK
+    }
+    sorted_dates = sorted(base_snaps.keys())
+    lookback_cal_days = max(45, int(adv_window * 2.5) + 15)
+    total_rows = 0
+    per_date_counts: list[int] = []
+
+    for dt in sorted_dates:
+        base_map = base_snaps[dt]
+        rows: list[UniverseSnapshotRow] = []
+        seen: set[str] = set()
+        for code, row in base_map.items():
+            seen.add(code)
+            rows.append(
+                row.model_copy(update={"universe_name": target_universe, "as_of_date": dt})
+            )
+
+        from datetime import timedelta
+
+        try:
+            dt_obj = date.fromisoformat(dt[:10])
+            win_start = (dt_obj - timedelta(days=lookback_cal_days)).isoformat()
+        except ValueError:
+            win_start = "2000-01-01"
+
+        # Strictly causal SQLite query: last `adv_window` active bars per stock with trade_date <= dt
+        sql = """
+            WITH ranked AS (
+                SELECT
+                    code,
+                    amount,
+                    ROW_NUMBER() OVER (PARTITION BY code ORDER BY trade_date DESC) AS rn
+                FROM daily_bars
+                WHERE trade_date > ? AND trade_date <= ?
+                  AND volume > 0 AND amount > 0
+            )
+            SELECT code, AVG(amount) AS adv, COUNT(*) AS cnt
+            FROM ranked
+            WHERE rn <= ?
+            GROUP BY code
+            HAVING cnt >= ?
+            ORDER BY adv DESC, code ASC
+        """
+        min_active_bars = max(5, min(10, adv_window // 2))
+        with db._read_conn() as conn:
+            cur = conn.execute(sql, (win_start, dt[:10], int(adv_window), int(min_active_bars)))
+            ranked_rows = cur.fetchall()
+
+        added_liq = 0
+        for rec in ranked_rows:
+            if added_liq >= int(liq_top_n):
+                break
+            c = str(rec["code"])
+            if c in seen:
+                continue
+            if stock_codes:
+                if c not in stock_codes:
+                    continue
+            else:
+                # Fallback prefix filter if instruments table is sparse
+                if not (c.startswith(("SH60", "SH68", "SZ00", "SZ30", "BJ"))):
+                    continue
+            meta = all_inst.get(c)
+            fmv = float(meta.float_mv) if meta is not None else 0.0
+            rows.append(
+                UniverseSnapshotRow(
+                    as_of_date=dt,
+                    universe_name=target_universe,
+                    code=c,
+                    float_mv=fmv,
+                    float_mv_status="ok" if fmv > 0.0 else "data_missing",
+                    is_st=bool(meta.is_st) if meta is not None else False,
+                    fundamental_risk=bool(meta.fundamental_risk) if meta is not None else False,
+                    industry=str(meta.industry or "") if meta is not None else "",
+                )
+            )
+            seen.add(c)
+            added_liq += 1
+
+        if rows:
+            db.upsert_universe_snapshots(rows)
+            total_rows += len(rows)
+            per_date_counts.append(len(rows))
+
+    return {
+        "base_universe": base_universe,
+        "target_universe": target_universe,
+        "snapshot_count": len(per_date_counts),
+        "total_rows": total_rows,
+        "date_range": [sorted_dates[0], sorted_dates[-1]] if sorted_dates else [],
+        "avg_members_per_date": round(total_rows / len(per_date_counts), 1) if per_date_counts else 0.0,
     }

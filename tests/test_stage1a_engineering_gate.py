@@ -102,7 +102,7 @@ def test_l2_model_required_history_bars() -> None:
     cfg.strategy.preclose_tail_bars = 260
 
     assert ALPHA_MODEL_REGISTRY.required_history_bars("alpha_static", cfg) == 125
-    assert ALPHA_MODEL_REGISTRY.required_history_bars("alpha_icir", cfg) == 260
+    assert ALPHA_MODEL_REGISTRY.required_history_bars("alpha_static_pit", cfg) == 125
     assert ALPHA_MODEL_REGISTRY.required_history_bars("alpha_ml", cfg) == 660
     assert ALPHA_MODEL_REGISTRY.required_history_bars("nonexistent_model", cfg) == 125
 

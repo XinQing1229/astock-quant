@@ -224,7 +224,7 @@ def _handle_backfill_snapshots(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(15, "backfilling_snapshots")
     svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
     res = svc.backfill_universe_snapshots(
-        start_date=str(ctx.payload.get("start_date", "2020-01-01")),
+        start_date=str(ctx.payload.get("start_date", "2015-01-01")),
         end_date=ctx.payload.get("end_date"),
         presets=ctx.payload.get("presets"),
         universe_name=ctx.payload.get("universe_name"),
@@ -285,6 +285,9 @@ def _handle_run_backtest(ctx: JobExecutionContext) -> dict[str, Any]:
             "regime_breakdown": {
                 k: v.model_dump(mode="json") for k, v in res.regime_breakdown.items()
             },
+            "stress_scenarios": [
+                s.model_dump(mode="json") for s in res.stress_scenarios
+            ],
             "risk_attribution": (
                 res.risk_attribution.model_dump(mode="json")
                 if res.risk_attribution is not None

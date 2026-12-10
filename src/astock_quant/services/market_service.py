@@ -248,9 +248,32 @@ class MarketDataServiceMixin:
             update_latest_snapshot=update_latest_snapshot,
         )
 
+    def sync_event_risks(
+        self,
+        codes: list[str] | None = None,
+        *,
+        as_of_date: str | None = None,
+        unlock_lookahead_calendar_days: int = 35,
+        ak_module: Any = None,
+    ) -> dict[str, Any]:
+        """Sync upcoming restricted share unlocks and recent earnings forecasts from Eastmoney."""
+        from astock_quant.data.event_risk import sync_event_risks_to_db
+
+        target_codes = codes
+        if target_codes is None:
+            tracked = self._collect_tracked_items()
+            target_codes = [it.code for it in tracked if it.asset_type == AssetType.STOCK]
+        return sync_event_risks_to_db(
+            self.db,
+            as_of_date=as_of_date,
+            unlock_lookahead_calendar_days=unlock_lookahead_calendar_days,
+            codes=target_codes or None,
+            ak_module=ak_module,
+        )
+
     def backfill_universe_snapshots(
         self,
-        start_date: str = "2020-01-01",
+        start_date: str = "2015-01-01",
         end_date: str | None = None,
         presets: list[str] | None = None,
         universe_name: str | None = None,
@@ -270,6 +293,45 @@ class MarketDataServiceMixin:
             include_fundamental_risk=include_fundamental_risk,
             historical_constituent_fetcher=historical_constituent_fetcher,
             risk_fetcher=risk_fetcher,
+        )
+
+    def sync_etf_corporate_actions(
+        self,
+        codes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Sync official dividend & split corporate actions for defensive/watchlist ETFs (P1-2)."""
+        from astock_quant.data.corporate_actions import sync_etf_corporate_actions_to_db
+
+        target_codes = codes
+        if target_codes is None:
+            tracked = self._collect_tracked_items()
+            target_codes = [it.code for it in tracked if it.asset_type == AssetType.ETF]
+        return sync_etf_corporate_actions_to_db(
+            self.db,
+            codes=target_codes or None,
+        )
+
+    def backfill_csi800_liq1000_pit_proxy(
+        self,
+        start_date: str = "2015-01-01",
+        end_date: str | None = None,
+        *,
+        base_universe: str = "csi800",
+        target_universe: str = "csi800_liq1000",
+        liq_top_n: int = 1000,
+        adv_window: int = 20,
+    ) -> dict[str, Any]:
+        """Backfill causal historical PIT proxy snapshots for csi800_liq1000 from local bars (P1-3)."""
+        from astock_quant.data.universe import backfill_csi800_liq1000_pit_proxy as _backfill_pit_proxy
+
+        return _backfill_pit_proxy(
+            self.db,
+            start_date=start_date,
+            end_date=end_date,
+            base_universe=base_universe,
+            target_universe=target_universe,
+            liq_top_n=liq_top_n,
+            adv_window=adv_window,
         )
 
     def _collect_tracked_items(self, account: str | None = None) -> list[WatchlistItem]:

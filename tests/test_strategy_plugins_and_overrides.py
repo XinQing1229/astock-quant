@@ -91,8 +91,9 @@ def _make_synthetic_universe(n_syms: int = 16, n_days: int = 140) -> tuple[list[
 def test_builtin_models_registered_in_single_source_of_truth() -> None:
     names = ALPHA_MODEL_REGISTRY.all_names()
     assert "alpha_static" in names
-    assert "alpha_icir" in names
+    assert "alpha_static_pit" in names
     assert "alpha_ml" in names
+    assert "alpha_icir" not in names
 
     labels = ALPHA_MODEL_REGISTRY.labels_map()
     assert "alpha_static" in labels
@@ -202,7 +203,7 @@ def test_model_overrides_three_layer_merge_and_backtest_isolation() -> None:
     cfg = load_config()
     cfg.strategy.rebalance_frequency = "weekly"
     cfg.strategy.model_overrides = {
-        "alpha_icir": {
+        "alpha_static_pit": {
             "rebalance_frequency": "daily",
             "alpha_ema_span": 2,
             "enter_rank_pct": 0.25,
@@ -211,12 +212,12 @@ def test_model_overrides_three_layer_merge_and_backtest_isolation() -> None:
     }
 
     static_eff = cfg.resolve_effective_config("alpha_static")
-    icir_eff = cfg.resolve_effective_config("alpha_icir")
+    pit_eff = cfg.resolve_effective_config("alpha_static_pit")
     assert static_eff.strategy.rebalance_frequency == "weekly"
     assert static_eff.strategy.enter_rank_pct is None
-    assert icir_eff.strategy.rebalance_frequency == "daily"
-    assert icir_eff.strategy.alpha_ema_span == 2
-    assert icir_eff.strategy.enter_rank_pct == 0.25
+    assert pit_eff.strategy.rebalance_frequency == "daily"
+    assert pit_eff.strategy.alpha_ema_span == 2
+    assert pit_eff.strategy.enter_rank_pct == 0.25
 
     items, bars_by_code, bench_df = _make_synthetic_universe(n_syms=16, n_days=130)
     bt = BacktestEngine(cfg)
@@ -227,17 +228,17 @@ def test_model_overrides_three_layer_merge_and_backtest_isolation() -> None:
         start_date="2024-04-15",
         scoring_mode="alpha_static",
     )
-    res_icir = bt.run(
+    res_pit = bt.run(
         items=items,
         bars_by_code=bars_by_code,
         benchmark_df=bench_df,
         start_date="2024-04-15",
-        scoring_mode="alpha_icir",
+        scoring_mode="alpha_static_pit",
     )
     static_rebal_days = sum(1 for pt in res_static.equity_curve if pt["is_rebalance_day"])
-    icir_rebal_days = sum(1 for pt in res_icir.equity_curve if pt["is_rebalance_day"])
-    assert icir_rebal_days == len(res_icir.equity_curve)
-    assert static_rebal_days < icir_rebal_days
+    pit_rebal_days = sum(1 for pt in res_pit.equity_curve if pt["is_rebalance_day"])
+    assert pit_rebal_days == len(res_pit.equity_curve)
+    assert static_rebal_days < pit_rebal_days
 
 
 def test_unified_rebalance_helpers() -> None:

@@ -18,6 +18,7 @@ from astock_quant.models import (
     RiskAttributionSummary,
     RiskEventRecord,
     RiskRuleAttribution,
+    StressScenarioPerformance,
     TradeRecord,
 )
 
@@ -496,6 +497,99 @@ def compute_regime_breakdown(
     return result
 
 
+DEFAULT_STRESS_SCENARIOS: tuple[tuple[str, str, str, str], ...] = (
+    ("bear_2022", "2022 全年熊市", "2022-01-01", "2022-12-31"),
+    ("microcap_crisis_2024q1", "2024.01-02 小微盘流动性危机", "2024-01-01", "2024-02-29"),
+    ("whipsaw_2024q3q4", "2024.09-10 急涨急跌风格切换", "2024-09-20", "2024-10-31"),
+    ("tariff_shock_2025q2", "2025.04 关税外部冲击", "2025-03-20", "2025-05-15"),
+)
+
+
+def compute_stress_scenarios(
+    equity_curve: list[dict[str, Any]],
+    scenarios: tuple[tuple[str, str, str, str], ...] | list[tuple[str, str, str, str]] | None = None,
+    min_trading_days: int = 10,
+) -> list[StressScenarioPerformance]:
+    """Slice backtest equity curve across canonical A-share extreme stress regimes."""
+    if not equity_curve:
+        return []
+    specs = scenarios if scenarios is not None else DEFAULT_STRESS_SCENARIOS
+    min_days = max(2, int(min_trading_days))
+    out: list[StressScenarioPerformance] = []
+
+    for sc_id, sc_name, sc_start, sc_end in specs:
+        first_idx: int | None = None
+        last_idx: int | None = None
+        for idx, pt in enumerate(equity_curve):
+            td = str(pt.get("trade_date", ""))[:10]
+            if sc_start <= td <= sc_end:
+                if first_idx is None:
+                    first_idx = idx
+                last_idx = idx
+        if first_idx is None or last_idx is None:
+            continue
+        sub = equity_curve[first_idx : last_idx + 1]
+        n_days = len(sub)
+        if n_days < min_days:
+            continue
+
+        # Anchor base equity & benchmark to the day immediately preceding the window when available
+        prev_pt = equity_curve[first_idx - 1] if first_idx > 0 else sub[0]
+        base_eq = float(prev_pt.get("equity", 0.0))
+        base_bm = float(prev_pt.get("benchmark_nav", 0.0))
+        end_eq = float(sub[-1].get("equity", 0.0))
+        end_bm = float(sub[-1].get("benchmark_nav", 0.0))
+
+        total_ret = ((end_eq / base_eq) - 1.0) if base_eq > 0.0 else 0.0
+        bench_ret = ((end_bm / base_bm) - 1.0) if base_bm > 0.0 else 0.0
+        excess_ret = total_ret - bench_ret
+
+        # Window max drawdown (starting from base_eq)
+        peak = base_eq if base_eq > 0.0 else float(sub[0].get("equity", 0.0))
+        max_dd = 0.0
+        daily_rets: list[float] = []
+        prev_e = base_eq
+        pos_ratios: list[float] = []
+        for pt in sub:
+            eq = float(pt.get("equity", 0.0))
+            if eq > peak:
+                peak = eq
+            if peak > 0.0:
+                dd = (peak - eq) / peak
+                if dd > max_dd:
+                    max_dd = dd
+            if prev_e > 0.0 and eq > 0.0:
+                daily_rets.append((eq / prev_e) - 1.0)
+            prev_e = eq
+            pos_ratios.append(float(pt.get("position_ratio", 0.0)))
+
+        sharpe = 0.0
+        if len(daily_rets) >= 2:
+            arr = np.asarray(daily_rets, dtype=float)
+            rf_d = _RISK_FREE_ANNUAL_RATE / _ANNUAL_TRADING_DAYS
+            ex = arr - rf_d
+            std = float(np.std(ex, ddof=1))
+            if std > 1e-12 and math.isfinite(std):
+                sharpe = (float(np.mean(ex)) / std) * math.sqrt(_ANNUAL_TRADING_DAYS)
+
+        out.append(
+            StressScenarioPerformance(
+                scenario_id=sc_id,
+                name=sc_name,
+                start_date=str(sub[0]["trade_date"])[:10],
+                end_date=str(sub[-1]["trade_date"])[:10],
+                trading_days=n_days,
+                total_return=round(total_ret, 6),
+                benchmark_return=round(bench_ret, 6),
+                excess_return=round(excess_ret, 6),
+                max_drawdown=round(min(1.0, max(0.0, max_dd)), 6),
+                sharpe_ratio=round(sharpe, 4),
+                avg_position_ratio=round(sum(pos_ratios) / float(n_days), 6),
+            )
+        )
+    return out
+
+
 def index_bars_for_risk_attribution(
     bars_by_code: dict[str, pd.DataFrame],
 ) -> dict[str, tuple[list[str], list[float], dict[str, int]]]:
@@ -504,38 +598,50 @@ def index_bars_for_risk_attribution(
     for raw_code, df in (bars_by_code or {}).items():
         if df is None or df.empty or "trade_date" not in df.columns:
             continue
-        cols = ["trade_date"]
-        if "adj_close" in df.columns:
-            cols.append("adj_close")
-        if "raw_close" in df.columns:
-            cols.append("raw_close")
-        if len(cols) == 1:
+        has_adj = "adj_close" in df.columns
+        has_raw = "raw_close" in df.columns
+        if not (has_adj or has_raw):
             continue
 
-        work = df[cols].copy()
-        work["trade_date"] = work["trade_date"].astype(str)
-        work = (
-            work.sort_values("trade_date", kind="mergesort")
-            .drop_duplicates(subset=["trade_date"], keep="last")
-        )
-        adj_s = (
-            pd.to_numeric(work["adj_close"], errors="coerce")
-            if "adj_close" in work.columns
-            else pd.Series(np.nan, index=work.index)
-        )
-        raw_s = (
-            pd.to_numeric(work["raw_close"], errors="coerce")
-            if "raw_close" in work.columns
-            else pd.Series(np.nan, index=work.index)
-        )
-        price_s = adj_s.where(adj_s > 0.0, raw_s)
-        valid_mask = price_s.notna() & (price_s > 0.0)
-        work = work.loc[valid_mask]
-        if work.empty:
+        td_s = df["trade_date"]
+        if td_s.is_monotonic_increasing and td_s.is_unique:
+            work = df
+            td_vals = td_s.to_numpy()
+        else:
+            cols = ["trade_date"]
+            if has_adj:
+                cols.append("adj_close")
+            if has_raw:
+                cols.append("raw_close")
+            work = df[cols].copy()
+            work["trade_date"] = work["trade_date"].astype(str)
+            work = (
+                work.sort_values("trade_date", kind="mergesort")
+                .drop_duplicates(subset=["trade_date"], keep="last")
+            )
+            td_vals = work["trade_date"].to_numpy()
+
+        n = len(work)
+        if has_adj:
+            adj_arr = pd.to_numeric(work["adj_close"], errors="coerce").to_numpy(dtype=np.float64, copy=False)
+        else:
+            adj_arr = np.full(n, np.nan, dtype=np.float64)
+        if has_raw:
+            raw_arr = pd.to_numeric(work["raw_close"], errors="coerce").to_numpy(dtype=np.float64, copy=False)
+        else:
+            raw_arr = np.full(n, np.nan, dtype=np.float64)
+
+        price_arr = np.where(adj_arr > 0.0, adj_arr, raw_arr)
+        valid_mask = np.isfinite(price_arr) & (price_arr > 0.0)
+        if not np.any(valid_mask):
             continue
 
-        sym_dates = work["trade_date"].tolist()
-        sym_prices = [float(x) for x in price_s.loc[valid_mask].tolist()]
+        if np.all(valid_mask):
+            sym_dates = [str(d) for d in td_vals.tolist()]
+            sym_prices = price_arr.tolist()
+        else:
+            sym_dates = [str(d) for d in td_vals[valid_mask].tolist()]
+            sym_prices = price_arr[valid_mask].tolist()
         sym_idx_map = {d: idx for idx, d in enumerate(sym_dates)}
         entry = (sym_dates, sym_prices, sym_idx_map)
         indexed_bars[raw_code] = entry

@@ -202,8 +202,9 @@ def test_alpha_engine_fifth_family_and_backward_compat() -> None:
             }
         )
 
-    # 1. Backward compatibility: fundamental_quality == 0 and use_float_mv_neutralize == False -> identical with/without pit_financials
+    # 1. Backward compatibility: alpha_static with fundamental_quality == 0 and use_float_mv_neutralize == False -> identical with/without pit_financials
     cfg_base = load_config()
+    cfg_base.strategy.scoring_mode = "alpha_static"
     cfg_base.universe.use_float_mv_neutralize = False
     cfg_base.strategy.weights.fundamental_quality = 0.0
     p0 = AlphaEngine(cfg_base).compute_panel_scores(items, bars_by_code, instruments_by_code=insts)
@@ -215,6 +216,7 @@ def test_alpha_engine_fifth_family_and_backward_compat() -> None:
 
     # 2. Enabling 5th family + real PIT log_mkt_cap neutralization changes scores and populates fundamental_quality
     cfg_s3 = load_config()
+    cfg_s3.strategy.scoring_mode = "alpha_static"
     cfg_s3.universe.use_float_mv_neutralize = True
     cfg_s3.strategy.weights.fundamental_quality = 0.20
     p_s3 = AlphaEngine(cfg_s3).compute_panel_scores(
@@ -234,9 +236,9 @@ def test_alpha_static_pit_plugin_registration_and_isolation():
     assert spec.supports_factor_lab is True
     assert "alpha_static_pit" in ALPHA_MODEL_REGISTRY.all_names(factor_lab_only=True)
 
-    # Default config stays on alpha_static (production untouched)
+    # Default config now points to alpha_static_pit while raw base weights remain unmutated until resolved
     base_cfg = load_config()
-    assert base_cfg.strategy.scoring_mode == "alpha_static"
+    assert base_cfg.strategy.scoring_mode == "alpha_static_pit"
     assert base_cfg.universe.use_float_mv_neutralize is False
     assert float(base_cfg.strategy.weights.fundamental_quality) == 0.0
 

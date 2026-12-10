@@ -181,45 +181,6 @@ def test_factor_zoo_registry_and_strict_causality() -> None:
         np.testing.assert_allclose(s1.to_numpy(), s2.reindex(s1.index).to_numpy(), atol=1e-12)
 
 
-def test_alpha_icir_embargo_strict_causality() -> None:
-    """Mutating prices inside the 11-day IC embargo window [t-10, t+20] must not alter IC-IR weights at t."""
-    cfg = load_config()
-    items, bars_by_code, bench_df, insts, dates = _make_panel_universe(n_stocks=18, n_days=220)
-    alpha = AlphaEngine(cfg)
-
-    t_idx = 185
-    target_dt = dates[t_idx]
-
-    panel_clean = alpha.compute_panel_scores(
-        items=items,
-        bars_by_code=bars_by_code,
-        benchmark_df=bench_df,
-        instruments_by_code=insts,
-        scoring_mode="alpha_icir",
-    )
-
-    # Mutate prices strictly AFTER target_dt (from t_idx+1 onwards) -> weights & scores at target_dt MUST match!
-    bars_mut = {c: df.copy() for c, df in bars_by_code.items()}
-    for c, df in bars_mut.items():
-        mask = df["trade_date"] > target_dt
-        for col in ("raw_close", "adj_close", "raw_open", "adj_open", "raw_high", "adj_high", "raw_low", "adj_low"):
-            df.loc[mask, col] = df.loc[mask, col] * 4.0
-
-    panel_mut = alpha.compute_panel_scores(
-        items=items,
-        bars_by_code=bars_mut,
-        benchmark_df=bench_df,
-        instruments_by_code=insts,
-        scoring_mode="alpha_icir",
-    )
-    assert panel_clean.weights_by_date[target_dt] == panel_mut.weights_by_date[target_dt]
-    np.testing.assert_allclose(
-        panel_clean.total_scores.loc[target_dt].to_numpy(),
-        panel_mut.total_scores.loc[target_dt].to_numpy(),
-        atol=1e-9,
-    )
-
-
 def test_continuous_breadth_regime_and_weekly_rebalance_isolation() -> None:
     """Continuous breadth monotonically adjusts exposure; non-rebalance day blocks RANK_EXIT and new buys."""
     cfg = load_config()

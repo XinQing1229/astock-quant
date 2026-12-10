@@ -8,11 +8,13 @@ import pandas as pd
 from astock_quant.config import AppConfig, RiskProfile
 from astock_quant.models import (
     CorporateAction,
+    EarningsForecastEvent,
     FactorBreakdown,
     InstrumentMeta,
     Position,
     RealtimeQuote,
     RegimeStatus,
+    RestrictedUnlockEvent,
     RiskEvaluation,
     SecurityStatusRecord,
     SignalResult,
@@ -206,6 +208,9 @@ class DecisionPipeline:
         ex_action: CorporateAction | None = None,
         active_cooldown: StopLossCooldown | None = None,
         pre_sliced: bool = False,
+        upcoming_unlocks: list[RestrictedUnlockEvent] | None = None,
+        recent_forecasts: list[EarningsForecastEvent] | None = None,
+        trading_dates: list[str] | None = None,
     ) -> PreTradeCheckResult:
         return evaluate_pretrade_gate(
             item=item,
@@ -216,4 +221,7 @@ class DecisionPipeline:
             ex_action=ex_action,
             active_cooldown=active_cooldown,
             pre_sliced=pre_sliced,
+            upcoming_unlocks=upcoming_unlocks,
+            recent_forecasts=recent_forecasts,
+            trading_dates=trading_dates,
         )

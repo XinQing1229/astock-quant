@@ -53,7 +53,7 @@ class MarketConfig(BaseModel):
             "small": "SH000852",
         }
     )
-    history_start_date: str = "2020-01-01"
+    history_start_date: str = "2015-01-01"
     request_timeout_sec: float = Field(default=10.0, gt=0.0, le=120.0)
     request_delay_sec: float = Field(default=0.25, ge=0.0, le=30.0)
     history_provider_order: list[str] = Field(
@@ -98,7 +98,7 @@ class UniverseConfig(BaseModel):
 
 class StrategyConfig(BaseModel):
     active_profile: str = "aggressive"
-    scoring_mode: str = "alpha_static"  # Registered name in ALPHA_MODEL_REGISTRY
+    scoring_mode: str = "alpha_static_pit"  # Registered name in ALPHA_MODEL_REGISTRY
     score_calibration: Literal["logistic", "rank_percentile"] = "logistic"
     model_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     weights: StrategyWeights = Field(default_factory=StrategyWeights)
@@ -152,6 +152,12 @@ class StrategyConfig(BaseModel):
     min_avg_daily_amount: float = Field(default=30_000_000.0, ge=0.0)
     max_order_adv_ratio: float = Field(default=0.02, gt=0.0, le=1.0)
     enable_price_anomaly_guard: bool = True
+    enable_unlock_event_guard: bool = True
+    unlock_lookahead_trading_days: int = Field(default=15, ge=1, le=90)
+    unlock_float_ratio_threshold: float = Field(default=0.05, gt=0.0, le=1.0)
+    unlock_event_action: Literal["warn", "block"] = "block"
+    enable_earnings_forecast_warning: bool = True
+    earnings_forecast_drop_threshold: float = Field(default=-0.50, ge=-1.0, le=0.0)
     stop_loss_cooldown_days: int = Field(default=5, ge=0)
     enable_time_stop: bool = False
     time_stop_days: int = Field(default=25, ge=1)
@@ -216,6 +222,9 @@ class BacktestConfig(BaseModel):
     default_start_date: str = "2023-01-01"
     enable_intraday_stop_sim: bool = False
     intraday_stop_extra_slippage: float = Field(default=0.003, ge=0.0, lt=0.2)
+    enable_dividend_tax: bool = False
+    enable_pending_sell_carryover: bool = False
+    pending_sell_ttl_days: int = Field(default=5, ge=1, le=30)
 
 
 class NotifyConfig(BaseModel):
@@ -273,7 +282,7 @@ class AppConfig(BaseModel):
 
     def resolve_effective_config(self, scoring_mode: str | None = None) -> AppConfig:
         """Return an AppConfig with strategy-level default & user model_overrides applied."""
-        eff_mode = str(scoring_mode or self.strategy.scoring_mode or "alpha_static").strip()
+        eff_mode = str(scoring_mode or self.strategy.scoring_mode or "alpha_static_pit").strip()
         spec_overrides: dict[str, Any] = {}
         if _MODEL_OVERRIDES_PROVIDER is not None:
             try:
@@ -444,7 +453,7 @@ def export_config_json_schema() -> dict[str, Any]:
                 "groups": [
                     {"id": "model", "title": "打分模型与校准", "fields": ["active_profile", "scoring_mode", "score_calibration", "alpha_ema_span", "neutralize_strength", "family_neutralize_strength", "icir_use_neutralized_label"]},
                     {"id": "rebalance", "title": "调仓与仓位约束", "fields": ["rebalance_frequency", "rebalance_interval_days", "min_holding_days", "max_positions", "max_positions_per_industry", "max_industry_weight", "rebalance_deadband", "enter_rank_pct", "exit_rank_pct", "filter_tradable_before_rank", "min_swap_score_delta"]},
-                    {"id": "risk", "title": "风控与回撤护栏", "fields": ["enable_drawdown_guard", "drawdown_warn_pct", "drawdown_halt_pct", "drawdown_recover_pct", "enable_vol_targeting", "vol_targeting_active_deleverage", "stop_loss_cooldown_days"]},
+                    {"id": "risk", "title": "风控与回撤护栏", "fields": ["enable_drawdown_guard", "drawdown_warn_pct", "drawdown_halt_pct", "drawdown_recover_pct", "enable_vol_targeting", "vol_targeting_active_deleverage", "stop_loss_cooldown_days", "enable_unlock_event_guard", "unlock_lookahead_trading_days", "unlock_float_ratio_threshold", "unlock_event_action", "enable_earnings_forecast_warning", "earnings_forecast_drop_threshold"]},
                 ]
             },
             "risk_profile": {

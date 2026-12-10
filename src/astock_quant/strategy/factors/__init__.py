@@ -16,6 +16,7 @@ from astock_quant.strategy.factors.registry import (
     build_factor_inputs,
     compute_factor_panels,
     normalize_cross_section_panel,
+    normalize_cross_section_panels_batch,
 )
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "fundamental_alpha",
     "gtja191",
     "normalize_cross_section_panel",
+    "normalize_cross_section_panels_batch",
     "qlib_alpha158",
     "structure_alpha",
     "wq101",

@@ -37,6 +37,7 @@ from astock_quant.models import (
     Position,
     RealtimeQuote,
     ReviewDeltaSummary,
+    SignalAction,
     SignalResult,
     StopLossCooldown,
     WatchlistItem,
@@ -875,6 +876,37 @@ class DecisionServiceMixin:
         industries: dict[str, str] = {}
         max_order_notionals: dict[str, float] = {}
 
+        # P1: Batch-load local SQLite event risk tables once (zero network calls on 14:30 path)
+        event_future_tds = self.db.list_trading_dates(start_date=as_of_date)
+        unlocks_by_code: dict[str, list[Any]] = {}
+        forecasts_by_code: dict[str, list[Any]] = {}
+        tracked_codes = [it.code for it in items]
+        if getattr(eff_config.strategy, "enable_unlock_event_guard", True) and hasattr(
+            self.db, "list_upcoming_unlocks"
+        ):
+            from datetime import date, timedelta
+
+            lookahead_tds = max(1, int(getattr(eff_config.strategy, "unlock_lookahead_trading_days", 15)))
+            future_only = [d for d in event_future_tds if d > as_of_date]
+            if len(future_only) >= lookahead_tds:
+                unlock_end = future_only[lookahead_tds - 1]
+            else:
+                try:
+                    unlock_end = (
+                        date.fromisoformat(as_of_date[:10]) + timedelta(days=int(lookahead_tds * 1.6) + 5)
+                    ).isoformat()
+                except ValueError:
+                    unlock_end = as_of_date
+            for ev in self.db.list_upcoming_unlocks(as_of_date, unlock_end, codes=tracked_codes):
+                unlocks_by_code.setdefault(ev.code, []).append(ev)
+        if getattr(eff_config.strategy, "enable_earnings_forecast_warning", True) and hasattr(
+            self.db, "list_recent_earnings_forecasts"
+        ):
+            for ev in self.db.list_recent_earnings_forecasts(
+                as_of_date, lookback_days=90, codes=tracked_codes
+            ):
+                forecasts_by_code.setdefault(ev.code, []).append(ev)
+
         t_alloc_start = time.perf_counter()
         signals: list[SignalResult] = []
         position_held_days: dict[str, int] = {}
@@ -911,6 +943,9 @@ class DecisionServiceMixin:
                 instrument=instrument,
                 ex_action=ex_action,
                 active_cooldown=cooldown_map.get(item.code),
+                upcoming_unlocks=unlocks_by_code.get(item.code),
+                recent_forecasts=forecasts_by_code.get(item.code),
+                trading_dates=event_future_tds,
             )
             if mode == "preclose" and (
                 item.code in stale_blocked_codes or bm_code in stale_blocked_codes or primary_bench_stale
@@ -1123,6 +1158,15 @@ class DecisionServiceMixin:
             as_of_date=as_of_date,
         )
 
+        filter_funnel = {
+            "enabled_total": len(items),
+            "has_bars": sum(1 for it in items if not bars_by_code.get(it.code, pd.DataFrame()).empty),
+            "after_pretrade_gate": sum(1 for s in signals if not s.risk.pretrade_blocked),
+            "scored_positive": sum(1 for s in signals if float(s.score) > 0.0),
+            "buy_candidates": sum(1 for s in signals if s.action == SignalAction.BUY),
+            "actionable_orders": sum(1 for o in orders if o.executable and o.delta_shares != 0),
+        }
+
         eff_release_id = int(self.release_id or 0)
         report = DecisionReport(
             account=account,
@@ -1148,6 +1192,7 @@ class DecisionServiceMixin:
             review_delta=review_delta,
             daily_pnl=daily_pnl,
             is_rebalance_day=is_rebal_day,
+            filter_funnel=filter_funnel,
             notes=notes,
         )
 

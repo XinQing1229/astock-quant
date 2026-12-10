@@ -195,6 +195,37 @@ class ResearchServiceMixin:
             enable_intraday_stop=enable_intraday_stop,
         )
 
+    def run_layered_attribution_backtest(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "close",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        codes: list[str] | None = None,
+        scoring_mode: str | None = None,
+        enable_intraday_stop: bool | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> Any:
+        """Run 3-layer attribution backtest (L1_SIGNAL -> L2_RISK_OVERLAY -> L3_EXECUTION_NET) (P2-1)."""
+        ctx = self._prepare_backtest_context(
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            profile_name=profile_name,
+            account_for_fees=account_for_fees,
+            codes=codes,
+            use_pit_snapshots=use_pit_snapshots,
+            scoring_mode=scoring_mode,
+        )
+        return self._make_backtest_engine().run_layered_attribution_backtest(
+            **ctx,
+            fill_mode=fill_mode,
+            scoring_mode=scoring_mode,
+            enable_intraday_stop=enable_intraday_stop,
+        )
+
     def compare_scoring_modes(
         self,
         start_date: str | None = None,

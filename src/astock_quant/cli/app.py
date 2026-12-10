@@ -45,11 +45,13 @@ watchlist_app = typer.Typer(help="管理自选股/ETF观察池", no_args_is_help
 account_app = typer.Typer(help="管理模拟盘/实盘双账本与持仓校准", no_args_is_help=True)
 trade_app = typer.Typer(help="录入与查询成交流水", no_args_is_help=True)
 data_app = typer.Typer(help="数据质量巡检、回填、在线热备与导出", no_args_is_help=True)
+ops_app = typer.Typer(help="日常运维自检与未成交提醒（fail-closed）", no_args_is_help=True)
 
 app.add_typer(watchlist_app, name="watchlist")
 app.add_typer(account_app, name="account")
 app.add_typer(trade_app, name="trade")
 app.add_typer(data_app, name="data")
+app.add_typer(ops_app, name="ops")
 
 
 @app.callback()
@@ -473,6 +475,38 @@ def _render_regime_breakdown(label: str, res: BacktestResult) -> None:
             _fmt_pct(perf.annual_return, signed=True),
             _fmt_pct(perf.max_drawdown),
             _fmt_pct(perf.avg_position_ratio),
+        )
+    console.print(t)
+
+
+def _render_stress_scenarios(label: str, scenarios: list[Any]) -> None:
+    if not scenarios:
+        return
+    t = Table(
+        title=f"A股典型极端压力情景压测 [{label}]",
+        box=box.ROUNDED,
+        header_style="bold red",
+    )
+    t.add_column("压力情景", style="bold")
+    t.add_column("区间", no_wrap=True)
+    t.add_column("交易日", justify="right")
+    t.add_column("策略收益", justify="right")
+    t.add_column("基准收益", justify="right")
+    t.add_column("超额收益", justify="right")
+    t.add_column("区间最大回撤", justify="right")
+    t.add_column("夏普", justify="right")
+    t.add_column("平均仓位", justify="right")
+    for sc in scenarios:
+        t.add_row(
+            sc.name,
+            f"{sc.start_date}~{sc.end_date}",
+            str(sc.trading_days),
+            _fmt_pct(sc.total_return, signed=True),
+            _fmt_pct(sc.benchmark_return, signed=True),
+            _fmt_pct(sc.excess_return, signed=True),
+            _fmt_pct(sc.max_drawdown),
+            f"{sc.sharpe_ratio:.2f}",
+            _fmt_pct(sc.avg_position_ratio),
         )
     console.print(t)
 
@@ -973,7 +1007,7 @@ def cmd_backtest(
     scoring_mode: str = typer.Option(
         "alpha_static",
         "--scoring-mode",
-        help="Alpha 引擎：alpha_static / alpha_icir / alpha_ml / compare",
+        help="Alpha 引擎：alpha_static_pit / alpha_static / alpha_ml / compare",
     ),
     compare_fills: bool = typer.Option(False, "--compare-fills", help="并排对比 close 与 next_open（含盘中止损路径近似）执行差距"),
     intraday_stop: Optional[bool] = typer.Option(
@@ -988,7 +1022,7 @@ def cmd_backtest(
     split_type: str = typer.Option("full", "--split-type", help="区间类型：in_sample / out_of_sample / full"),
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行研究回测"),
 ) -> None:
-    """运行多标的组合历史回测，支持静态/滚动IC-IR/ML超额收益对比、撮合对比、盘中止损路径近似、PIT 快照及实验追踪。"""
+    """运行多标的组合历史回测，支持PIT静态/基础静态/ML超额收益对比、撮合对比、盘中止损路径近似、PIT 快照及实验追踪。"""
     if fill not in ("close", "next_open"):
         console.print("[bold red]--fill 仅支持 close 或 next_open[/bold red]")
         raise typer.Exit(code=1)
@@ -1001,8 +1035,8 @@ def cmd_backtest(
     primary_res: BacktestResult | None = None
     try:
         if scoring_mode == "compare":
-            with console.status("[bold cyan]正在运行 alpha_static vs alpha_icir 对比回测...[/bold cyan]"):
-                res_static, res_icir = service.compare_scoring_modes(
+            with console.status("[bold cyan]正在运行 alpha_static_pit vs alpha_static 对比回测...[/bold cyan]"):
+                res_pit, res_static = service.compare_scoring_modes(
                     start_date=start,
                     end_date=end,
                     initial_capital=capital,
@@ -1013,16 +1047,18 @@ def cmd_backtest(
                     use_pit_snapshots=pit,
                 )
             _render_backtest_metrics(
-                [("先验静态 (alpha_static)", res_static), ("滚动IC-IR (alpha_icir)", res_icir)]
+                [("PIT基本面静态 (alpha_static_pit)", res_pit), ("先验静态 (alpha_static)", res_static)]
             )
+            _render_regime_breakdown("alpha_static_pit", res_pit)
+            _render_stress_scenarios("alpha_static_pit", res_pit.stress_scenarios)
             _render_regime_breakdown("alpha_static", res_static)
-            _render_regime_breakdown("alpha_icir", res_icir)
+            _render_stress_scenarios("alpha_static", res_static.stress_scenarios)
+            _render_risk_attribution(res_pit, "alpha_static_pit")
             _render_risk_attribution(res_static, "alpha_static")
-            _render_risk_attribution(res_icir, "alpha_icir")
-            _render_is_oos(res_static)
-            primary_res = res_static
-            base_capital = res_static.initial_capital
-            sens_scoring = "alpha_static"
+            _render_is_oos(res_pit)
+            primary_res = res_pit
+            base_capital = res_pit.initial_capital
+            sens_scoring = "alpha_static_pit"
         elif compare_fills:
             with console.status("[bold cyan]正在运行 close & next_open 4 变体执行差距对照...[/bold cyan]"):
                 gap: ExecutionGapComparison = service.compare_execution_modes(
@@ -1082,6 +1118,7 @@ def cmd_backtest(
             console.print(gap_tbl)
             console.print(Panel(gap.summary, title="[bold yellow]执行稳健性结论[/bold yellow]", border_style="yellow"))
             _render_regime_breakdown("close", res_close)
+            _render_stress_scenarios("close", res_close.stress_scenarios)
             _render_risk_attribution(res_close, "close")
             _render_risk_attribution(res_open, "next_open")
             _render_is_oos(res_close)
@@ -1105,6 +1142,7 @@ def cmd_backtest(
             label = f"{'收盘成交' if fill == 'close' else '次日开盘'} ({scoring_mode})"
             _render_backtest_metrics([(label, res)])
             _render_regime_breakdown(label, res)
+            _render_stress_scenarios(label, res.stress_scenarios)
             _render_risk_attribution(res, label)
             _render_is_oos(res)
             primary_res = res
@@ -1135,6 +1173,68 @@ def cmd_backtest(
         raise typer.Exit(code=1) from exc
 
 
+@app.command("backtest-layered")
+def cmd_backtest_layered(
+    start: Optional[str] = typer.Option(None, "--start", help="起始日期 (YYYY-MM-DD)"),
+    end: Optional[str] = typer.Option(None, "--end", help="结束日期 (YYYY-MM-DD)"),
+    capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
+    fill: str = typer.Option("close", "--fill", help="成交模式：close 或 next_open"),
+    profile: Optional[str] = typer.Option(None, "--profile", help="风控档位"),
+    scoring: Optional[str] = typer.Option(None, "--scoring", help="打分模型：alpha_static / alpha_ml / legacy"),
+    account_fees: str = typer.Option("paper", "--fee-account", help="沿用哪个账本的费率配置"),
+    use_pit: bool = typer.Option(True, "--pit/--no-pit", help="是否启用历史 PIT 成分快照"),
+) -> None:
+    """运行信号 → 风控 → 执行净值三层分层归因回测（P2-1）。"""
+    service = _get_service()
+    try:
+        with console.status("[bold cyan]正在运行三层分层归因回测 (L1→L2→L3)...[/bold cyan]"):
+            res = service.run_layered_attribution_backtest(
+                start_date=start,
+                end_date=end,
+                initial_capital=capital,
+                fill_mode=fill,
+                profile_name=profile,
+                account_for_fees=account_fees,
+                scoring_mode=scoring,
+                use_pit_snapshots=use_pit,
+            )
+    except Exception as exc:
+        console.print(f"[bold red]三层归因回测失败：{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+
+    tbl = Table(title=f"三层分层归因回测 ({res.start_date} ~ {res.end_date})", show_lines=True)
+    tbl.add_column("层级", style="bold cyan")
+    tbl.add_column("说明", style="white")
+    tbl.add_column("年化收益", justify="right")
+    tbl.add_column("Sharpe", justify="right")
+    tbl.add_column("最大回撤", justify="right")
+    tbl.add_column("换手率", justify="right")
+    tbl.add_column("交易笔数", justify="right")
+    tbl.add_column("总费用", justify="right")
+    for layer in res.layers:
+        tbl.add_row(
+            layer.layer_id,
+            layer.label,
+            f"{layer.annual_return * 100:+.2f}%",
+            f"{layer.sharpe_ratio:.2f}",
+            f"{layer.max_drawdown * 100:.2f}%",
+            f"{layer.annual_turnover:.2f}x",
+            str(layer.trade_count),
+            f"¥{layer.total_fees:,.0f}",
+        )
+    console.print(tbl)
+    console.print(
+        Panel(
+            f"[bold]风控层贡献 (L2 - L1)[/bold]：总收益 {res.risk_overlay_return_delta * 100:+.2f}%  |  "
+            f"MaxDD 变化 {res.risk_overlay_mdd_delta * 100:+.2f}%\n"
+            f"[bold]执行摩擦拖累 (L3 - L2)[/bold]：总收益 {res.execution_drag_return * 100:+.2f}%"
+            + (f"\n{res.summary}" if res.summary else ""),
+            title="[bold green]归因拆解摘要[/bold green]",
+            border_style="green",
+        )
+    )
+
+
 @app.command("walk-forward")
 def cmd_walk_forward(
     start: Optional[str] = typer.Option(None, "--start", help="总样本起始日期 (YYYY-MM-DD)"),
@@ -1146,7 +1246,7 @@ def cmd_walk_forward(
     fill: str = typer.Option("close", "--fill", help="撮合模式：close 或 next_open"),
     intraday_stop: Optional[bool] = typer.Option(None, "--intraday-stop/--no-intraday-stop", help="开启盘中止损路径近似"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风险档位"),
-    scoring_mode: Optional[str] = typer.Option(None, "--scoring-mode", help="Alpha 引擎 (alpha_static / alpha_icir / alpha_ml)"),
+    scoring_mode: Optional[str] = typer.Option(None, "--scoring-mode", help="Alpha 引擎 (alpha_static_pit / alpha_static / alpha_ml)"),
     capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
     pit: bool = typer.Option(True, "--pit/--no-pit", help="按历史 universe_snapshots 快照执行 PIT 验证"),
     save_exp: bool = typer.Option(False, "--save-exp", help="将拼接 OOS 结果写入 research_experiments 并计算 DSR"),
@@ -1239,6 +1339,9 @@ def cmd_walk_forward(
             )
         console.print(yt)
 
+    if wf.stress_scenarios:
+        _render_stress_scenarios(f"WF-OOS {wf.scoring_mode}", wf.stress_scenarios)
+
     if save_exp:
         tag = exp_tag or f"wf_{wf.scoring_mode}_{wf.fill_mode}"
         rec = service.save_walk_forward_experiment(wf, tag=tag)
@@ -1256,7 +1359,7 @@ def cmd_factor_lab(
     scoring_mode: str = typer.Option(
         "alpha_static",
         "--scoring-mode",
-        help="Alpha 引擎：alpha_static / alpha_icir / alpha_ml / compare",
+        help="Alpha 引擎：alpha_static_pit / alpha_static / alpha_ml / compare",
     ),
     zoo: bool = typer.Option(False, "--zoo", help="全量扫描经典因子储备库 (Qlib158/WQ101/GTJA191/BarraCNE5)"),
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行因子检验"),
@@ -1268,7 +1371,7 @@ def cmd_factor_lab(
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_fl_modes)}[/bold red]")
         raise typer.Exit(code=1)
     try:
-        modes = ["alpha_static", "alpha_icir"] if scoring_mode == "compare" else [scoring_mode]
+        modes = ["alpha_static_pit", "alpha_static"] if scoring_mode == "compare" else [scoring_mode]
         for idx, m in enumerate(modes):
             with console.status(f"[bold cyan]正在计算因子研究指标 ({m}{'|全量Zoo' if zoo else ''})...[/bold cyan]"):
                 res = service.run_factor_lab(
@@ -1621,9 +1724,35 @@ def watchlist_screen_fundamentals(
     )
 
 
+@watchlist_app.command("sync-events")
+def watchlist_sync_events(
+    as_of: Optional[str] = typer.Option(None, "--date", help="基准日期 YYYY-MM-DD（默认今日）"),
+    lookahead_days: int = typer.Option(35, "--lookahead-days", help="限售解禁向后拉取的自然日天数（默认 35 天）"),
+) -> None:
+    """同步东财限售股解禁日历与业绩预告到本地数据库，供 14:30 前置风控排雷。"""
+    service = _get_service()
+    with console.status("[bold cyan]正在同步限售股解禁日历与业绩预告...[/bold cyan]"):
+        res = service.sync_event_risks(
+            as_of_date=as_of,
+            unlock_lookahead_calendar_days=lookahead_days,
+        )
+    warns = res.get("warnings") or []
+    console.print(
+        Panel(
+            f"[bold]基准日期[/bold]：{res['as_of_date']}  |  [bold]解禁窗口至[/bold]：{res['unlock_window_end']}\n"
+            f"[bold]业绩预告报告期[/bold]：{', '.join(res.get('report_dates') or []) or '-'}\n"
+            f"[bold]写入限售解禁[/bold]：{res['unlocks_written']} 条  |  "
+            f"[bold]写入业绩预告[/bold]：{res['forecasts_written']} 条"
+            + ("\n[yellow]提示：[/yellow]" + "；".join(warns) if warns else ""),
+            title="[bold green]事件风险数据同步完成[/bold green]",
+            border_style="yellow" if warns else "green",
+        )
+    )
+
+
 @watchlist_app.command("backfill-snapshots")
 def watchlist_backfill_snapshots(
-    start: str = typer.Option("2020-01-01", "--start", help="历史快照起始日期 YYYY-MM-DD"),
+    start: str = typer.Option("2015-01-01", "--start", help="历史快照起始日期 YYYY-MM-DD"),
     end: Optional[str] = typer.Option(None, "--end", help="历史快照结束日期 YYYY-MM-DD（默认今日）"),
     preset: list[str] = typer.Option(
         ["csi800"],
@@ -1654,6 +1783,66 @@ def watchlist_backfill_snapshots(
             f"[bold]总记录数[/bold]：{res['rows_written']:,}"
             + ("\n[yellow]提示：[/yellow]" + "；".join(warns) if warns else ""),
             title="[bold green]历史 PIT 快照回填完成[/bold green]",
+            border_style="green",
+        )
+    )
+
+
+@watchlist_app.command("sync-etf-ca")
+def watchlist_sync_etf_ca(
+    codes: Optional[str] = typer.Option(None, "--codes", help="逗号分隔的 ETF 代码（默认同步观察池全部启用 ETF）"),
+) -> None:
+    """同步避险/观察池 ETF 的官方分红与折算公司行为至本地库（P1-2）。"""
+    service = _get_service()
+    code_list = [c.strip() for c in codes.split(",") if c.strip()] if codes else None
+    with console.status("[bold cyan]正在同步 ETF 官方分红/折算记录...[/bold cyan]"):
+        res = service.sync_etf_corporate_actions(codes=code_list)
+    errs = res.get("errors") or {}
+    per_code = res.get("per_code") or {}
+    detail = "  ".join(f"{k}:{v}" for k, v in per_code.items())
+    console.print(
+        Panel(
+            f"[bold]目标 ETF[/bold]：{', '.join(res.get('codes') or []) or '-'}\n"
+            f"[bold]同步记录总数[/bold]：{res.get('total_actions', 0)}  |  "
+            f"[bold]分标的[/bold]：{detail or '-'}  |  "
+            f"[bold]失败[/bold]：{len(errs)}"
+            + ("\n[yellow]错误：[/yellow]" + "；".join(f"{k}({v})" for k, v in errs.items()) if errs else ""),
+            title="[bold green]ETF 公司行为同步完成[/bold green]",
+            border_style="green" if not errs else "yellow",
+        )
+    )
+
+
+@watchlist_app.command("backfill-pit-proxy")
+def watchlist_backfill_pit_proxy(
+    start_date: str = typer.Option("2015-01-01", "--start", help="起始日期 YYYY-MM-DD"),
+    end_date: Optional[str] = typer.Option(None, "--end", help="结束日期 YYYY-MM-DD（默认不限）"),
+    base_universe: str = typer.Option("csi800", "--base", help="基础 PIT 快照池名"),
+    target_universe: str = typer.Option("csi800_liq1000", "--target", help="目标写入池名"),
+    liq_top_n: int = typer.Option(1000, "--top-n", help="按历史 ADV 补充的非基池流动性前 N 只"),
+    adv_window: int = typer.Option(20, "--adv-window", help="历史日均成交额窗口（交易日）"),
+) -> None:
+    """基于本地历史日线因果回填 csi800_liq1000 历史 PIT 代理快照（P1-3）。"""
+    service = _get_service()
+    with console.status("[bold cyan]正在基于本地日线因果构建 csi800_liq1000 PIT 代理快照...[/bold cyan]"):
+        res = service.backfill_csi800_liq1000_pit_proxy(
+            start_date=start_date,
+            end_date=end_date,
+            base_universe=base_universe,
+            target_universe=target_universe,
+            liq_top_n=liq_top_n,
+            adv_window=adv_window,
+        )
+    dr = res.get("date_range") or []
+    dr_str = f"{dr[0]} ~ {dr[-1]}" if len(dr) >= 2 else "-"
+    console.print(
+        Panel(
+            f"[bold]基础池 → 目标池[/bold]：{res['base_universe']} → {res['target_universe']}\n"
+            f"[bold]写入快照日数[/bold]：{res['snapshot_count']}  |  "
+            f"[bold]总写入条数[/bold]：{res['total_rows']:,}  |  "
+            f"[bold]平均每期标的数[/bold]：{res.get('avg_members_per_date', 0.0)}\n"
+            f"[bold]日期区间[/bold]：{dr_str}",
+            title="[bold green]PIT 代理快照回填完成[/bold green]",
             border_style="green",
         )
     )
@@ -1920,6 +2109,96 @@ def account_reset(
     console.print(
         f"[green]账本 {account} 已重置：[/green]初始资金 = ¥{_fmt_money(summary.initial_capital)}，"
         f"可用现金 = ¥{_fmt_money(summary.cash)}"
+    )
+
+
+@account_app.command("slippage")
+def account_slippage(
+    account: str = typer.Option("paper", "--account", "-a", help="账本名称 (paper / live)"),
+    start: Optional[str] = typer.Option(None, "--start", help="起始日期 YYYY-MM-DD"),
+    end: Optional[str] = typer.Option(None, "--end", help="结束日期 YYYY-MM-DD"),
+    mode: str = typer.Option("preclose", "--mode", help="对比信号模式：preclose 或 review"),
+) -> None:
+    """对比 14:30 建议单与实际成交流水，统计执行缺口（Implementation Shortfall，P0-3）。"""
+    service = _get_service()
+    rep = service.compute_execution_shortfall(
+        account=account,
+        start_date=start,
+        end_date=end,
+        mode=mode,
+    )
+    console.print(
+        Panel(
+            f"[bold]账本[/bold]：{rep.account}  |  [bold]区间[/bold]：{rep.start_date or '-'} ~ {rep.end_date or '-'}\n"
+            f"[bold]建议单[/bold]：{rep.signal_order_count}（已成交 {rep.matched_count} / 部分成交 {rep.partial_count} / 漏单 {rep.missed_count} / 计划外 {rep.unplanned_count} / 成交率 {rep.fill_rate * 100:.1f}%）\n"
+            f"[bold]加权滑点[/bold]：{rep.weighted_slippage_bps:+.2f} bps  |  "
+            f"[bold]总成本(含费)[/bold]：{rep.weighted_total_cost_bps:+.2f} bps\n"
+            f"[bold]成交总额[/bold]：¥{rep.total_filled_notional:,.2f}  |  "
+            f"[bold]显性费用[/bold]：¥{rep.total_explicit_fees:,.2f}",
+            title="[bold cyan]执行缺口（Implementation Shortfall）报告[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+    if rep.items:
+        tbl = Table(title=f"明细（共 {len(rep.items)} 条，展示最近 30 条）", show_lines=False)
+        tbl.add_column("日期")
+        tbl.add_column("代码")
+        tbl.add_column("方向")
+        tbl.add_column("状态")
+        tbl.add_column("建议价", justify="right")
+        tbl.add_column("成交价", justify="right")
+        tbl.add_column("建议/实成股数", justify="right")
+        tbl.add_column("滑点(bps)", justify="right")
+        tbl.add_column("费用", justify="right")
+        for it in rep.items[-30:]:
+            tbl.add_row(
+                it.trade_date,
+                it.code,
+                it.side,
+                it.status,
+                f"{it.ref_price:.3f}" if it.ref_price > 0 else "-",
+                f"{it.avg_fill_price:.3f}" if it.avg_fill_price > 0 else "-",
+                f"{it.suggested_shares}/{it.filled_shares}",
+                f"{it.slippage_bps:+.1f}" if it.slippage_bps is not None else "-",
+                f"¥{it.explicit_fee:.2f}",
+            )
+        console.print(tbl)
+
+
+@account_app.command("import-csv")
+def account_import_csv(
+    csv_path: str = typer.Argument(..., help="券商导出交割单 CSV 文件路径（支持 UTF-8 / GBK）"),
+    account: str = typer.Option("live", "--account", "-a", help="目标账本名称 (live / paper)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="仅预览解析结果，不写入账本"),
+    override_t1: bool = typer.Option(False, "--override-t1", help="补录历史交割单时跳过 T+1 校验"),
+) -> None:
+    """从主流券商交割单 CSV 批量导入成交记录并自动幂等去重（P2-2）。"""
+    service = _get_service()
+    try:
+        res = service.import_broker_trades_csv(
+            account=account,
+            csv_path=csv_path,
+            dry_run=dry_run,
+            override_t1=override_t1,
+        )
+    except Exception as exc:
+        console.print(f"[bold red]导入交割单失败：{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+
+    tag = "（预演模式，未落库）" if res.dry_run else ""
+    lines = [
+        f"[bold]账本[/bold]：{res.account}  |  [bold]文件[/bold]：{res.csv_path} {tag}",
+        f"[bold]总行数[/bold]：{res.total_rows}  |  [bold]导入[/bold]：{res.imported_count}  |  "
+        f"[bold]去重跳过[/bold]：{res.skipped_duplicate_count}  |  [bold]无效/非买卖跳过[/bold]：{res.skipped_invalid_count}",
+    ]
+    if res.errors:
+        lines.append("[yellow]错误明细（前 10 条）：[/yellow]\n" + "\n".join(res.errors[:10]))
+    console.print(
+        Panel(
+            "\n".join(lines),
+            title="[bold green]券商交割单导入完成[/bold green]",
+            border_style="green" if not res.errors else "yellow",
+        )
     )
 
 
@@ -2329,6 +2608,58 @@ def data_health() -> None:
     tbl.add_row("data_quarantine", str(stats.get("data_quarantine", 0)))
     console.print(tbl)
     if not res["quick_check_ok"]:
+        raise typer.Exit(code=1)
+
+
+# ============================================================
+# Subcommand group: ops (P2-2 fail-closed scheduler checks)
+# ============================================================
+
+
+@ops_app.command("premarket-check")
+def ops_premarket_check(
+    run_date: Optional[str] = typer.Option(None, "--date", help="检查日期 YYYY-MM-DD（默认今日）"),
+    notify: bool = typer.Option(False, "--notify", help="异常时推送 Webhook 告警"),
+) -> None:
+    """盘前数据与交易日历就绪自检（严格 fail-closed，P2-2）。"""
+    service = _get_service()
+    res = service.run_premarket_check(run_date=run_date, notify=notify)
+    ok = bool(res.get("ok"))
+    issues = res.get("issues") or []
+    console.print(
+        Panel(
+            f"[bold]日期[/bold]：{res.get('date')}  |  [bold]状态[/bold]：{res.get('status')}\n"
+            f"[bold]说明[/bold]：{res.get('message')}"
+            + ("\n[red]问题明细：[/red]" + "；".join(issues) if issues else ""),
+            title="[bold green]盘前自检通过[/bold green]" if ok else "[bold red]盘前自检拦截[/bold red]",
+            border_style="green" if ok else "red",
+        )
+    )
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+@ops_app.command("unfilled-reminder")
+def ops_unfilled_reminder(
+    run_date: Optional[str] = typer.Option(None, "--date", help="检查日期 YYYY-MM-DD（默认今日）"),
+    accounts: Optional[str] = typer.Option(None, "--accounts", help="逗号分隔账本，默认 paper,live"),
+    notify: bool = typer.Option(False, "--notify", help="存在未确认建议单时推送 Webhook 提醒"),
+) -> None:
+    """14:30 后检查未确认入账的尾盘建议单并提醒（严格 fail-closed，P2-2）。"""
+    service = _get_service()
+    acct_list = [a.strip() for a in accounts.split(",") if a.strip()] if accounts else None
+    res = service.run_unfilled_reminder(run_date=run_date, accounts=acct_list, notify=notify)
+    ok = bool(res.get("ok"))
+    console.print(
+        Panel(
+            f"[bold]日期[/bold]：{res.get('date')}  |  [bold]状态[/bold]：{res.get('status')}  |  "
+            f"[bold]未确认笔数[/bold]：{res.get('total_unconfirmed', 0)}\n"
+            f"[bold]说明[/bold]：{res.get('message')}",
+            title="[bold cyan]未成交确认检查[/bold cyan]",
+            border_style="green" if ok else "red",
+        )
+    )
+    if not ok:
         raise typer.Exit(code=1)
 
 

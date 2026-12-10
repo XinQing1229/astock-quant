@@ -6,7 +6,7 @@ from pathlib import Path
 
 from astock_quant.core.time_utils import now_cn
 
-LATEST_SCHEMA_VERSION = 9
+LATEST_SCHEMA_VERSION = 10
 
 logger = logging.getLogger(__name__)
 
@@ -861,6 +861,51 @@ def _migrate_to_v9(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_to_v10(conn: sqlite3.Connection) -> None:
+    """P1 Event Risk: Add restricted_unlocks and earnings_forecasts tables for pretrade gate."""
+    _exec_statements(
+        conn,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS restricted_unlocks (
+                code TEXT NOT NULL,
+                unlock_date TEXT NOT NULL,
+                unlock_shares REAL NOT NULL DEFAULT 0.0,
+                unlock_ratio_float REAL NOT NULL DEFAULT 0.0,
+                unlock_ratio_total REAL NOT NULL DEFAULT 0.0,
+                unlock_value REAL NOT NULL DEFAULT 0.0,
+                share_type TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'akshare_em',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (code, unlock_date)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_restricted_unlocks_date
+            ON restricted_unlocks (unlock_date, code)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS earnings_forecasts (
+                code TEXT NOT NULL,
+                report_date TEXT NOT NULL,
+                announce_date TEXT NOT NULL,
+                forecast_type TEXT NOT NULL DEFAULT '',
+                change_min_pct REAL,
+                change_max_pct REAL,
+                summary TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'akshare_em',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (code, report_date, announce_date)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_earnings_forecasts_lookup
+            ON earnings_forecasts (code, announce_date DESC)
+            """,
+        ],
+    )
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     db_path: Path | str | None = None,
@@ -883,6 +928,7 @@ def apply_migrations(
         (7, _migrate_to_v7),
         (8, _migrate_to_v8),
         (9, _migrate_to_v9),
+        (10, _migrate_to_v10),
     )
     for target_ver, fn in steps:
         if current < target_ver:

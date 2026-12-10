@@ -5,7 +5,14 @@ import math
 import pandas as pd
 
 from astock_quant.config import AppConfig, FeeConfig, RiskProfile
-from astock_quant.data.symbol import default_limit_pct, default_style_benchmark, default_use_market_regime
+from astock_quant.data.symbol import (
+    LotRule,
+    default_limit_pct,
+    default_style_benchmark,
+    default_use_market_regime,
+    resolve_lot_rule,
+    round_buy_shares,
+)
 from astock_quant.models import (
     AccountSummary,
     AssetType,
@@ -32,6 +39,21 @@ _NO_AVG_DOWN_REASON = "触发浮亏禁补仓护栏，暂不加仓"
 _INSUFFICIENT_LOT_CASH_WARNING = "可用现金不足买入1手(100股)"
 _CAP_EXCEEDED_WAIT_WARNING = "1手金额超出单标的/组合仓位上限，暂不开仓"
 _REGIME_FULL_WAIT_WARNING = "当前大盘仓位上限已满，暂不开仓"
+
+
+def _calc_trim_sell_shares(
+    desired_sell_value: float,
+    price: float,
+    total_shares: int,
+    available_shares: int,
+    lot_rule: LotRule,
+) -> int:
+    step = max(1, int(lot_rule.sell_step))
+    lots_needed = math.ceil(max(0.0, (desired_sell_value / price) - 1e-9) / float(step))
+    sell_shares = min(available_shares, lots_needed * step)
+    if total_shares - sell_shares < lot_rule.min_buy_shares and available_shares == total_shares:
+        sell_shares = available_shares
+    return sell_shares
 
 
 def _dedupe(items: list[str]) -> list[str]:
@@ -231,6 +253,10 @@ def allocate_orders(
     is_rebalance_day: bool = True,
     position_held_days: dict[str, int] | None = None,
     protected_codes: set[str] | None = None,
+    rank_map_override: dict[str, int] | None = None,
+    valid_eq_count_override: int | None = None,
+    equity_ranked_count_override: int | None = None,
+    has_equity_signals_override: bool | None = None,
 ) -> list[OrderPlan]:
     """Translate scored signals + risk checks into executable A-share OrderPlans."""
     active_profile = profile or config.active_risk_profile
@@ -241,7 +267,16 @@ def allocate_orders(
         [s for s in signals if s.use_market_regime],
         key=lambda s: (-s.score, s.code),
     )
-    rank_map: dict[str, int] = {s.code: idx for idx, s in enumerate(equity_ranked, start=1)}
+    rank_map: dict[str, int] = (
+        rank_map_override
+        if rank_map_override is not None
+        else {s.code: idx for idx, s in enumerate(equity_ranked, start=1)}
+    )
+    equity_ranked_count = (
+        int(equity_ranked_count_override)
+        if equity_ranked_count_override is not None
+        else len(equity_ranked)
+    )
     max_pos = max(0, int(getattr(config.strategy, "max_positions", 0)))
     max_ind_pos = max(0, int(getattr(config.strategy, "max_positions_per_industry", 0)))
     use_rank_hyst = bool(getattr(config.strategy, "enable_rank_hysteresis", True))
@@ -249,7 +284,11 @@ def allocate_orders(
     exit_rank_top_k = max(0, int(getattr(config.strategy, "exit_rank_top_k", 0)))
     enter_rank_pct = getattr(config.strategy, "enter_rank_pct", None)
     exit_rank_pct = getattr(config.strategy, "exit_rank_pct", None)
-    valid_eq_count = sum(1 for s in equity_ranked if float(s.score) > 0.0)
+    valid_eq_count = (
+        int(valid_eq_count_override)
+        if valid_eq_count_override is not None
+        else sum(1 for s in equity_ranked if float(s.score) > 0.0)
+    )
     if enter_rank_pct is not None and float(enter_rank_pct) > 0.0 and valid_eq_count > 0:
         enter_rank_top_k = max(1, int(round(valid_eq_count * float(enter_rank_pct))))
     if exit_rank_pct is not None and float(exit_rank_pct) > 0.0 and valid_eq_count > 0:
@@ -617,7 +656,7 @@ def allocate_orders(
         is_rebalance_day
         and use_rank_hyst
         and exit_rank_top_k > 0
-        and len(equity_ranked) > exit_rank_top_k
+        and equity_ranked_count > exit_rank_top_k
     ):
         rank_exit_candidates: list[tuple[Position, int, float]] = []
         for pos in sorted(summary.positions, key=lambda p: p.code):
@@ -669,7 +708,8 @@ def allocate_orders(
                         if enter_rank_top_k > 0 and raw_r > enter_rank_top_k:
                             continue
                     px_s = _ref_price(s, None)
-                    one_lot_w = (100.0 * px_s / total_equity) if (px_s > 0.0 and total_equity > 0.0) else 0.0
+                    rule_s = resolve_lot_rule(s.code, s.asset_type)
+                    one_lot_w = (float(rule_s.min_buy_shares) * px_s / total_equity) if (px_s > 0.0 and total_equity > 0.0) else 0.0
                     if one_lot_w > active_profile.max_single_weight + 1e-9:
                         continue
                     ind_s = str(industries.get(s.code, "") or "").strip() if industries else ""
@@ -798,10 +838,9 @@ def allocate_orders(
                     sell_shares = pos.available_shares
                 else:
                     desired_sell_value = bucket_excess * total_equity
-                    lots_needed = math.ceil(max(0.0, (desired_sell_value / price) - 1e-9) / 100.0)
-                    sell_shares = min(pos.available_shares, lots_needed * 100)
-                    if pos.total_shares - sell_shares < 100 and pos.available_shares == pos.total_shares:
-                        sell_shares = pos.available_shares
+                    sell_shares = _calc_trim_sell_shares(
+                        desired_sell_value, price, pos.total_shares, pos.available_shares, resolve_lot_rule(pos.code, pos.asset_type)
+                    )
 
                 if sell_shares <= 0:
                     continue
@@ -886,10 +925,9 @@ def allocate_orders(
                 sell_shares = pos.available_shares
             else:
                 desired_sell_value = excess * total_equity
-                lots_needed = math.ceil(max(0.0, (desired_sell_value / price) - 1e-9) / 100.0)
-                sell_shares = min(pos.available_shares, lots_needed * 100)
-                if pos.total_shares - sell_shares < 100 and pos.available_shares == pos.total_shares:
-                    sell_shares = pos.available_shares
+                sell_shares = _calc_trim_sell_shares(
+                    desired_sell_value, price, pos.total_shares, pos.available_shares, resolve_lot_rule(pos.code, pos.asset_type)
+                )
 
             if sell_shares <= 0:
                 continue
@@ -987,10 +1025,9 @@ def allocate_orders(
                     if price <= 0.0:
                         continue
                     desired_sell_value = vol_excess * total_equity
-                    lots_needed = math.ceil(max(0.0, (desired_sell_value / price) - 1e-9) / 100.0)
-                    sell_shares = min(pos.available_shares, lots_needed * 100)
-                    if pos.total_shares - sell_shares < 100 and pos.available_shares == pos.total_shares:
-                        sell_shares = pos.available_shares
+                    sell_shares = _calc_trim_sell_shares(
+                        desired_sell_value, price, pos.total_shares, pos.available_shares, resolve_lot_rule(pos.code, pos.asset_type)
+                    )
                     if sell_shares <= 0:
                         continue
                     sold_weight = _emit_deleverage_sell(
@@ -1016,7 +1053,11 @@ def allocate_orders(
                     )
 
     # ---------- Step 1.55: Symmetric defensive sleeve rebalance trim ----------
-    has_equity_signals = any(s.use_market_regime for s in signals)
+    has_equity_signals = (
+        bool(has_equity_signals_override)
+        if has_equity_signals_override is not None
+        else any(s.use_market_regime for s in signals)
+    )
     if (
         is_rebalance_day
         and has_equity_signals
@@ -1068,10 +1109,9 @@ def allocate_orders(
                     sell_shares = pos.available_shares
                 else:
                     desired_sell_value = def_excess * total_equity
-                    lots_needed = math.ceil(max(0.0, (desired_sell_value / price) - 1e-9) / 100.0)
-                    sell_shares = min(pos.available_shares, lots_needed * 100)
-                    if pos.total_shares - sell_shares < 100 and pos.available_shares == pos.total_shares:
-                        sell_shares = pos.available_shares
+                    sell_shares = _calc_trim_sell_shares(
+                        desired_sell_value, price, pos.total_shares, pos.available_shares, resolve_lot_rule(pos.code, pos.asset_type)
+                    )
                 if sell_shares <= 0:
                     continue
                 sold_weight = _emit_deleverage_sell(
@@ -1143,10 +1183,9 @@ def allocate_orders(
                 continue
 
             desired_sell_value = (current_weight - pos_single_cap) * total_equity
-            lots_needed = math.ceil(max(0.0, (desired_sell_value / price) - 1e-9) / 100.0)
-            sell_shares = min(pos.available_shares, lots_needed * 100)
-            if pos.total_shares - sell_shares < 100 and pos.available_shares == pos.total_shares:
-                sell_shares = pos.available_shares
+            sell_shares = _calc_trim_sell_shares(
+                desired_sell_value, price, pos.total_shares, pos.available_shares, resolve_lot_rule(pos.code, pos.asset_type)
+            )
             if sell_shares <= 0:
                 continue
 
@@ -1533,18 +1572,20 @@ def allocate_orders(
         struct_tradable_new: list[SignalResult] = []
         for sig in raw_new_equity_candidates:
             price = _ref_price(sig, None)
-            one_lot_w = (100.0 * price / total_equity) if (price > 0.0 and total_equity > 0.0) else 0.0
+            rule_s = resolve_lot_rule(sig.code, sig.asset_type)
+            min_lot_notional = float(rule_s.min_buy_shares) * price
+            one_lot_w = (min_lot_notional / total_equity) if (price > 0.0 and total_equity > 0.0) else 0.0
             if one_lot_w > active_profile.max_single_weight + 1e-9:
                 msg = (
                     f"1手金额超出单标的/组合仓位上限"
-                    f"（1手¥{100.0 * price:,.0f}，占比{one_lot_w:.1%} > 单标上限{active_profile.max_single_weight:.0%}），暂不开仓"
+                    f"（起买{rule_s.min_buy_shares}股¥{min_lot_notional:,.0f}，占比{one_lot_w:.1%} > 单标上限{active_profile.max_single_weight:.0%}），暂不开仓"
                 )
-                _emit_step25_wait(sig, price, msg, "ONE_LOT_EXCEEDS_CAP", 100.0 * price)
+                _emit_step25_wait(sig, price, msg, "ONE_LOT_EXCEEDS_CAP", min_lot_notional)
                 continue
             ind_val = str(industries.get(sig.code, "") or "").strip() if industries else ""
             if max_ind_pos > 0 and ind_val and held_industry_counts.get(ind_val, 0) >= max_ind_pos:
                 msg = f"同行业({ind_val})持仓只数已达上限({max_ind_pos}只)，暂不开新仓"
-                _emit_step25_wait(sig, price, msg, "INDUSTRY_COUNT_CAP", 100.0 * price)
+                _emit_step25_wait(sig, price, msg, "INDUSTRY_COUNT_CAP", min_lot_notional)
                 continue
             raw_rank = rank_map.get(sig.code, 999999)
             if use_rank_hyst and exit_rank_top_k > 0 and raw_rank > exit_rank_top_k:
@@ -1600,7 +1641,8 @@ def allocate_orders(
             if max_ind_pos > 0 and ind_val and tentative_ind_counts.get(ind_val, 0) >= max_ind_pos:
                 continue
             px = _ref_price(sig, None)
-            one_lot_w = (100.0 * px / total_equity) if (px > 0 and total_equity > 0) else 0.0
+            rule_w = resolve_lot_rule(sig.code, sig.asset_type)
+            one_lot_w = (float(rule_w.min_buy_shares) * px / total_equity) if (px > 0 and total_equity > 0) else 0.0
             if one_lot_w > active_profile.max_single_weight + 1e-9:
                 continue
             waterfill_new.append(sig)
@@ -2046,24 +2088,27 @@ def allocate_orders(
                 )
             continue
 
+        lot_rule = resolve_lot_rule(sig.code, sig.asset_type)
+        min_lot_shares = int(lot_rule.min_buy_shares)
+        min_lot_notional = float(min_lot_shares) * price
         desired_delta_value = target_weight * total_equity - current_mv
         buy_shares = 0
         max_shares_by_target = 0
         max_shares_by_cash = 0
-        one_lot_weight = (100.0 * price / total_equity) if (price > 0 and total_equity > 0) else 0.0
+        one_lot_weight = (min_lot_notional / total_equity) if (price > 0 and total_equity > 0) else 0.0
 
         if price > 0 and total_equity > 0:
             if desired_delta_value > 0:
-                max_shares_by_target = int((desired_delta_value + 1e-6) // (price * 100.0)) * 100
+                max_shares_by_target = round_buy_shares((desired_delta_value + 1e-6) / price, lot_rule)
 
-            # Promote a top-scoring new entry just below 1 lot to 100 shares if hard caps still allow 1 lot.
+            # Promote a top-scoring new entry just below min_lot_shares if hard caps still allow 1 min lot.
             if (
                 current_shares == 0
-                and max_shares_by_target < 100
+                and max_shares_by_target < min_lot_shares
                 and planned_addition > 1e-9
                 and one_lot_weight <= max_add_by_caps + 1e-9
             ):
-                max_shares_by_target = 100
+                max_shares_by_target = min_lot_shares
 
             max_shares_by_cash = max_affordable_shares(
                 available_cash=projected_cash,
@@ -2071,10 +2116,11 @@ def allocate_orders(
                 asset_type=sig.asset_type,
                 fee_config=fee_config,
                 buffer_ratio=config.strategy.cash_buffer_ratio,
+                lot_rule=lot_rule,
             )
-            buy_shares = min(max_shares_by_target, max_shares_by_cash)
+            buy_shares = round_buy_shares(min(max_shares_by_target, max_shares_by_cash), lot_rule)
 
-        if buy_shares >= 100:
+        if buy_shares >= min_lot_shares:
             est_gross = round(buy_shares * price, 2)
             est_fee = calculate_fees(sig.asset_type, OrderSide.BUY, est_gross, fee_config).total_fee
             est_net_cash = -round(est_gross + est_fee, 2)
@@ -2157,8 +2203,8 @@ def allocate_orders(
                 )
         elif current_shares > 0:
             if not fast_mode:
-                if max_shares_by_target >= 100 and max_shares_by_cash < 100:
-                    warnings = _dedupe([*warnings, _INSUFFICIENT_LOT_CASH_WARNING])
+                if max_shares_by_target >= min_lot_shares and max_shares_by_cash < min_lot_shares:
+                    warnings = _dedupe([*warnings, _INSUFFICIENT_LOT_CASH_WARNING if min_lot_shares == 100 else f"可用现金不足买入最小起买单位({min_lot_shares}股)"])
                 elif max_add_by_caps < one_lot_weight - 1e-9:
                     warnings = _dedupe([*warnings, _CAP_EXCEEDED_WAIT_WARNING])
                 plans.append(
@@ -2192,7 +2238,7 @@ def allocate_orders(
             if one_lot_weight > eff_single_cap_limit + 1e-9:
                 wait_warn = (
                     f"1手金额超出单标的/组合仓位上限"
-                    f"（1手¥{100.0 * price:,.0f}，占比{one_lot_weight:.1%} > 单标上限{eff_single_cap_limit:.0%}），暂不开仓"
+                    f"（1手¥{min_lot_notional:,.0f}，占比{one_lot_weight:.1%} > 单标上限{eff_single_cap_limit:.0%}），暂不开仓"
                 )
                 _record_risk_event(
                     risk_events,
@@ -2201,7 +2247,7 @@ def allocate_orders(
                     rule_name="ONE_LOT_EXCEEDS_CAP",
                     action_taken="BLOCK_BUY",
                     ref_price=price,
-                    notional_amount=round(100.0 * price, 2),
+                    notional_amount=round(min_lot_notional, 2),
                     detail="" if fast_mode else wait_warn,
                     fast_construct=fast_mode,
                 )
@@ -2209,7 +2255,7 @@ def allocate_orders(
                 target_additions.get(sig.code, 0.0) <= 1e-9 and budget_cap < one_lot_weight - 1e-9
             ):
                 wait_warn = _REGIME_FULL_WAIT_WARNING
-            elif max_add_by_caps < one_lot_weight - 1e-9 or max_shares_by_target < 100:
+            elif max_add_by_caps < one_lot_weight - 1e-9 or max_shares_by_target < min_lot_shares:
                 wait_warn = _CAP_EXCEEDED_WAIT_WARNING
                 if cluster_cap < one_lot_weight - 1e-9 and cluster_cap <= min(
                     single_cap, budget_cap, industry_cap, adv_cap, turnover_cap

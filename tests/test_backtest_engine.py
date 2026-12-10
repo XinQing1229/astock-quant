@@ -848,7 +848,7 @@ def test_vectorized_panel_scores_match_cross_section_exactly() -> None:
     alpha = AlphaEngine(cfg)
     target_dt = dates[-5]
 
-    for mode in ("alpha_static", "alpha_icir"):
+    for mode in ("alpha_static", "alpha_static_pit"):
         panel = alpha.compute_panel_scores(
             items=items,
             bars_by_code=bars_by_code,
@@ -947,11 +947,18 @@ def test_compare_scoring_and_fill_modes_match_standalone_run() -> None:
     sym_df = _build_bars_from_closes(item.code, dates, closes, opens=opens, volumes=volumes)
     bench_df = _build_bars_from_closes("SH000300", dates, bench_closes)
 
-    static_s, icir_s = engine.compare_scoring_modes(
+    pit_s, static_s = engine.compare_scoring_modes(
         items=[item],
         bars_by_code={item.code: sym_df},
         benchmark_df=bench_df,
         start_date=dates[68],
+    )
+    pit_ref = engine.run(
+        items=[item],
+        bars_by_code={item.code: sym_df},
+        benchmark_df=bench_df,
+        start_date=dates[68],
+        scoring_mode="alpha_static_pit",
     )
     static_ref = engine.run(
         items=[item],
@@ -960,17 +967,10 @@ def test_compare_scoring_and_fill_modes_match_standalone_run() -> None:
         start_date=dates[68],
         scoring_mode="alpha_static",
     )
-    icir_ref = engine.run(
-        items=[item],
-        bars_by_code={item.code: sym_df},
-        benchmark_df=bench_df,
-        start_date=dates[68],
-        scoring_mode="alpha_icir",
-    )
+    assert pit_s.metrics == pit_ref.metrics
     assert static_s.metrics == static_ref.metrics
-    assert icir_s.metrics == icir_ref.metrics
+    assert pit_s.trades == pit_ref.trades
     assert static_s.trades == static_ref.trades
-    assert icir_s.trades == icir_ref.trades
 
     c_s, o_s = engine.compare_fill_modes(
         items=[item],

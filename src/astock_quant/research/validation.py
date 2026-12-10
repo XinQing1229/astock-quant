@@ -7,7 +7,11 @@ from typing import Any
 import pandas as pd
 
 from astock_quant.backtest.engine import BacktestEngine
-from astock_quant.backtest.metrics import compute_backtest_metrics, compute_regime_breakdown
+from astock_quant.backtest.metrics import (
+    compute_backtest_metrics,
+    compute_regime_breakdown,
+    compute_stress_scenarios,
+)
 from astock_quant.config import AppConfig, FeeConfig
 from astock_quant.data.symbol import normalize_code
 from astock_quant.models import (
@@ -307,6 +311,7 @@ def run_walk_forward_validation(
         )
 
     regime_breakdown = compute_regime_breakdown(stitched_curve)
+    stress_scenarios = compute_stress_scenarios(stitched_curve)
     pos_rate = (
         float(sum(1 for w in windows if w.total_return > 0.0) / len(windows))
         if windows
@@ -330,6 +335,7 @@ def run_walk_forward_validation(
         windows=windows,
         yearly_breakdown=yearly_breakdown,
         regime_breakdown=regime_breakdown,
+        stress_scenarios=stress_scenarios,
         stitched_metrics=stitched_metrics,
         stitched_equity_curve=stitched_curve,
         oos_positive_window_rate=round(pos_rate, 4),

@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import math
 import re
-
+from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from astock_quant.models import AssetType, InstrumentMeta, WatchlistItem
 
 if TYPE_CHECKING:
     from astock_quant.config import BacktestConfig
+
+_RE_PREFIX = re.compile(r"(SH|SZ|BJ)[._-]?(\d{6})")
+_RE_SUFFIX = re.compile(r"(\d{6})[._-](SH|SZ|BJ)")
+_RE_BARE = re.compile(r"(\d{6})")
 
 # Known common indices when given with prefix or is_index=True
 KNOWN_SH_INDICES = {"000001", "000300", "000016", "000905", "000852", "000688"}
@@ -45,22 +51,27 @@ SMALL_CAP_ETF_NAME_KEYWORDS = ("中证1000", "中证2000", "国证2000", "小盘
 DEFAULT_REGIME_EXEMPT_PREFIXES = ("518", "513", "159934", "159937", "511", "159941", "513100", "513500")
 
 
+@lru_cache(maxsize=16384)
 def normalize_code(raw: str, is_index: bool = False) -> str:
     """Normalize A-share ticker into standard format: SH600519 / SZ002594 / BJ830799."""
     s = raw.strip().upper()
     if not s:
         raise ValueError("Empty symbol code")
 
+    # Fast path for already-normalized 8-char codes (e.g. SH600519, SZ000001, BJ830799)
+    if len(s) == 8 and s[:2] in ("SH", "SZ", "BJ") and s[2:].isdigit():
+        return s
+
     # Formats like 600519.SH, sh.600519, sh600519, SH600519
-    m_prefix = re.fullmatch(r"(SH|SZ|BJ)[._-]?(\d{6})", s)
+    m_prefix = _RE_PREFIX.fullmatch(s)
     if m_prefix:
         return f"{m_prefix.group(1)}{m_prefix.group(2)}"
 
-    m_suffix = re.fullmatch(r"(\d{6})[._-](SH|SZ|BJ)", s)
+    m_suffix = _RE_SUFFIX.fullmatch(s)
     if m_suffix:
         return f"{m_suffix.group(2)}{m_suffix.group(1)}"
 
-    m_bare = re.fullmatch(r"(\d{6})", s)
+    m_bare = _RE_BARE.fullmatch(s)
     if not m_bare:
         raise ValueError(f"Unsupported A-share code format: {raw!r}")
 
@@ -118,6 +129,27 @@ def detect_asset_type(code: str, is_index: bool = False) -> AssetType:
 CHINEXT_20PCT_EFFECTIVE_DATE = "2020-08-24"
 
 
+def resolve_pit_limit_pct_fast(
+    board: str,
+    asset_type: AssetType,
+    default_etf_or_idx_limit: float,
+    trade_date: str,
+    is_st: bool,
+) -> float:
+    """Zero-regex O(1) PIT limit_pct lookup using pre-resolved board tag."""
+    if asset_type in (AssetType.INDEX, AssetType.ETF):
+        return default_etf_or_idx_limit
+    if board == "BSE":
+        return 0.30
+    if board == "STAR":
+        return 0.20
+    if board == "CHINEXT":
+        if trade_date < CHINEXT_20PCT_EFFECTIVE_DATE:
+            return 0.05 if is_st else 0.10
+        return 0.20
+    return 0.05 if is_st else 0.10
+
+
 def resolve_pit_limit_pct(
     code: str,
     asset_type: AssetType,
@@ -154,17 +186,10 @@ def resolve_pit_limit_pct(
             if eff_from <= eff_dt <= eff_to:
                 return float(r["limit_pct"])
 
-    if board == "BSE":
-        return 0.30
-    if board == "STAR":
-        return 0.20
-    if board == "CHINEXT":
-        if eff_dt < CHINEXT_20PCT_EFFECTIVE_DATE:
-            return 0.05 if eff_st else 0.10
-        return 0.20
-    return 0.05 if eff_st else 0.10
+    return resolve_pit_limit_pct_fast(board, asset_type, 0.10, eff_dt, eff_st)
 
 
+@lru_cache(maxsize=16384)
 def default_limit_pct(code: str, asset_type: AssetType, name: str = "") -> float:
     norm = normalize_code(code, is_index=(asset_type == AssetType.INDEX))
     ex, digits = norm[:2], norm[2:]
@@ -288,6 +313,7 @@ def infer_price_tick(asset_type: AssetType) -> float:
     return 0.001 if asset_type == AssetType.ETF else 0.01
 
 
+@lru_cache(maxsize=16384)
 def infer_board(code: str, asset_type: AssetType) -> str:
     """Infer market board tag (INDEX / ETF / BSE / STAR / CHINEXT / MAIN)."""
     norm = normalize_code(code, is_index=(asset_type == AssetType.INDEX))
@@ -361,3 +387,77 @@ def calc_limit_prices(
     up = round(prev_close * (1.0 + limit_pct), digits)
     down = round(prev_close * (1.0 - limit_pct), digits)
     return up, down
+
+
+@dataclass(frozen=True, slots=True)
+class LotRule:
+    """A-share board-specific order lot sizing rules (P0-2).
+
+    - Main / ChiNext / ETF: min buy 100 shares, buy step 100, partial sell step 100.
+    - STAR (SH688/SH689): min buy 200 shares, buy step 1, partial sell step 1 (odd-lot <200 must sell all).
+    - BSE (BJ*): min buy 100 shares, buy step 1, partial sell step 1 (odd-lot <100 must sell all).
+    """
+
+    board: str
+    min_buy_shares: int = 100
+    buy_step: int = 100
+    sell_step: int = 100
+    allow_odd_lot_full_sell: bool = True
+
+    def is_valid_buy_shares(self, shares: int) -> bool:
+        n = int(shares)
+        if n < self.min_buy_shares:
+            return False
+        return (n - self.min_buy_shares) % max(1, self.buy_step) == 0
+
+
+@lru_cache(maxsize=16384)
+def resolve_lot_rule(code: str, asset_type: AssetType | None = None) -> LotRule:
+    """Resolve board-specific order lot sizing rule for a symbol."""
+    resolved_type = asset_type or detect_asset_type(code)
+    board = infer_board(code, resolved_type)
+    if board == "STAR":
+        return LotRule(board="STAR", min_buy_shares=200, buy_step=1, sell_step=1, allow_odd_lot_full_sell=True)
+    if board == "BSE":
+        return LotRule(board="BSE", min_buy_shares=100, buy_step=1, sell_step=1, allow_odd_lot_full_sell=True)
+    return LotRule(board=board, min_buy_shares=100, buy_step=100, sell_step=100, allow_odd_lot_full_sell=True)
+
+
+def round_buy_shares(raw_shares: float | int, lot_rule: LotRule) -> int:
+    """Floor raw desired buy shares to the nearest valid buy quantity under `lot_rule`."""
+    n = int(math.floor(float(raw_shares) + 1e-9))
+    if n < lot_rule.min_buy_shares:
+        return 0
+    step = max(1, int(lot_rule.buy_step))
+    return lot_rule.min_buy_shares + ((n - lot_rule.min_buy_shares) // step) * step
+
+
+def round_sell_shares(
+    desired_shares: float | int,
+    available_shares: int,
+    lot_rule: LotRule,
+    *,
+    full_exit: bool = False,
+) -> int:
+    """Round desired sell shares under `lot_rule`, supporting A-share odd-lot full sell.
+
+    If `full_exit=True` or `available_shares < min_buy_shares` (or remaining would be an
+    unsellable fragment when desired >= available), returns `available_shares`.
+    For partial sells, rounds down to `sell_step` (100 for Main/ChiNext/ETF, 1 for STAR/BSE).
+    """
+    avail = max(0, int(available_shares))
+    if avail <= 0:
+        return 0
+    if full_exit:
+        return avail
+    raw = int(math.floor(float(desired_shares) + 1e-9))
+    if raw <= 0:
+        return 0
+    if raw >= avail:
+        return avail
+    if avail < lot_rule.min_buy_shares and lot_rule.allow_odd_lot_full_sell:
+        return avail
+    step = max(1, int(lot_rule.sell_step))
+    rounded = (raw // step) * step
+    return min(avail, rounded)
+

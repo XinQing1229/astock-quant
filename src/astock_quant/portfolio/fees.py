@@ -49,27 +49,39 @@ def max_affordable_shares(
     asset_type: AssetType,
     fee_config: FeeConfig,
     buffer_ratio: float = 0.005,
+    lot_rule: object | None = None,
 ) -> int:
-    """Compute the largest multiple of 100 shares affordable within available cash.
+    """Compute the largest board-valid share quantity affordable within available cash.
 
     Ensures: shares * price * (1 + buffer_ratio) + est_fee <= available_cash.
+    Supports STAR board (min 200, step 1), BSE (min 100, step 1), and Main/ChiNext/ETF (100/100).
     """
     if available_cash <= 0 or price <= 0:
         return 0
 
+    min_buy = max(1, int(getattr(lot_rule, "min_buy_shares", 100))) if lot_rule is not None else 100
+    step = max(1, int(getattr(lot_rule, "buy_step", 100))) if lot_rule is not None else 100
+
     buf = max(0.0, float(buffer_ratio))
-    lot_cost_buffered = 100.0 * price * (1.0 + buf)
-    if lot_cost_buffered <= 0:
+    unit_cost_buffered = price * (1.0 + buf)
+    if unit_cost_buffered <= 0:
         return 0
 
-    lots = int((available_cash + 1e-9) // lot_cost_buffered)
-    while lots > 0:
-        shares = lots * 100
+    raw_max = int((available_cash + 1e-9) // unit_cost_buffered)
+    if raw_max < min_buy:
+        return 0
+
+    shares = (
+        raw_max
+        if step <= 1
+        else min_buy + ((raw_max - min_buy) // step) * step
+    )
+    while shares >= min_buy:
         gross = shares * price
         est_fee = calculate_fees(asset_type, OrderSide.BUY, gross, fee_config).total_fee
         required_cash = gross * (1.0 + buf) + est_fee
         if required_cash <= available_cash + 1e-9:
             return shares
-        lots -= 1
+        shares -= step
 
     return 0

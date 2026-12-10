@@ -703,6 +703,9 @@ class MarketDataService:
         is_held: bool | None = None,
         allow_drift_full_refresh: bool = True,
         use_multiplicative: bool | None = None,
+        *,
+        _preloaded_cal: tuple[str | None, str | None] | None = None,
+        _preloaded_ca_dates: set[str] | None = None,
     ) -> int:
         is_index = asset_type == AssetType.INDEX
         norm_code = normalize_code(code, is_index=is_index)
@@ -820,8 +823,11 @@ class MarketDataService:
                 return upserted
 
             # D0-3: Only skip network fetch when trading_calendar covers eff_end (not stale).
-            latest_cal_all = self.db.get_latest_trading_date()
-            latest_cal = self.db.get_latest_trading_date(eff_end)
+            if _preloaded_cal is not None:
+                latest_cal_all, latest_cal = _preloaded_cal
+            else:
+                latest_cal_all = self.db.get_latest_trading_date()
+                latest_cal = self.db.get_latest_trading_date(eff_end)
             cal_covers_end = (latest_cal_all is not None) and (latest_cal_all >= eff_end)
             if (
                 cal_covers_end
@@ -857,7 +863,11 @@ class MarketDataService:
             else:
                 fetch_start = overlap_start
 
-            known_ca_dates = {a.ex_date for a in self.db.list_corporate_actions(code=norm_code)}
+            known_ca_dates = (
+                set(_preloaded_ca_dates)
+                if _preloaded_ca_dates is not None
+                else {a.ex_date for a in self.db.list_corporate_actions(code=norm_code)}
+            )
             raw_fetched = self._fetch_and_track_source(
                 code=norm_code,
                 asset_type=resolved_type,
@@ -1080,6 +1090,18 @@ class MarketDataService:
         remaining_codes: list[str] = []
         batches_completed = 0
 
+        # Hoist repeated read-only DB queries once for the entire batch
+        eff_end_today = date.today().strftime("%Y-%m-%d")
+        preloaded_cal = (
+            self.db.get_latest_trading_date(),
+            self.db.get_latest_trading_date(eff_end_today),
+        )
+        preloaded_mult = self._is_multiplicative_mode()
+        ca_batch_map = self.db.list_corporate_actions_batch([c for c, _ in targets])
+        preloaded_ca_dates_map = {
+            c: {a.ex_date for a in acts} for c, acts in ca_batch_map.items()
+        }
+
         def _run_one(norm_code: str, asset_type: AssetType) -> tuple[str, int]:
             try:
                 cnt = self.sync_symbol(
@@ -1088,6 +1110,9 @@ class MarketDataService:
                     force_full=force_full,
                     preferred_source=preferred_source,
                     is_held=(norm_code in eff_held_codes),
+                    use_multiplicative=preloaded_mult,
+                    _preloaded_cal=preloaded_cal,
+                    _preloaded_ca_dates=preloaded_ca_dates_map.get(norm_code, set()),
                 )
                 return norm_code, cnt
             except Exception as exc:

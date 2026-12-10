@@ -11,8 +11,6 @@ from astock_quant.strategy.factors import (
     compute_factor_panels,
 )
 from astock_quant.strategy.ml_alpha import run_rolling_ml_alpha
-from astock_quant.strategy.models.base import AlphaContext
-from astock_quant.strategy.models.icir_alpha import IcirAlphaModel
 
 
 def _make_synthetic_inputs(n_days: int = 180, n_stocks: int = 16, seed: int = 7):
@@ -98,45 +96,6 @@ def test_structure_factors_registered_causal_and_suspended_nan():
         v1 = panels_full[name].loc[check_dt]
         v2 = panels_pert[name].loc[check_dt]
         np.testing.assert_allclose(v1.to_numpy(dtype=float), v2.to_numpy(dtype=float), rtol=1e-12, atol=1e-12, equal_nan=True)
-
-
-def test_icir_upgraded_neutralized_ewma_and_max_icir():
-    cfg = load_config()
-    cfg.strategy.icir_use_neutralized_label = True
-    inputs = _make_synthetic_inputs(220, 18)
-    dates = list(inputs.close.index)
-    codes = list(inputs.close.columns)
-    mask = pd.DataFrame(True, index=dates, columns=codes)
-    rng = np.random.default_rng(11)
-    fam_z = {
-        fam: pd.DataFrame(rng.normal(0.0, 1.0, size=(len(dates), len(codes))), index=dates, columns=codes)
-        for fam in ("trend_quality", "tail_stability", "volume_price_alpha", "pullback_control")
-    }
-    ctx = AlphaContext(
-        dates=dates,
-        equity_codes=codes,
-        config=cfg,
-        equity_close=inputs.close,
-        equity_mask=mask,
-        equity_atomic_z={},
-        equity_family_z=fam_z,
-        prior_weights={
-            "trend_quality": 0.20,
-            "tail_stability": 0.30,
-            "volume_price_alpha": 0.35,
-            "pullback_control": 0.15,
-        },
-        log_adv20=np.log(inputs.amount.rolling(20, min_periods=5).mean().clip(lower=1.0)),
-    )
-    model = IcirAlphaModel()
-    w_df = model.compute_weights_panel(ctx)
-    assert w_df.shape == (len(dates), 4)
-    np.testing.assert_allclose(w_df.sum(axis=1).to_numpy(dtype=float), 1.0, atol=1e-6)
-
-    # Also test optional Max-ICIR shrunk covariance branch
-    cfg.strategy.model_overrides["alpha_icir"] = {"icir_use_max_icir": True}
-    w_df_max = model.compute_weights_panel(ctx)
-    np.testing.assert_allclose(w_df_max.sum(axis=1).to_numpy(dtype=float), 1.0, atol=1e-6)
 
 
 def test_ml_alpha_upgraded_huber_lambdarank_and_dual_horizon():

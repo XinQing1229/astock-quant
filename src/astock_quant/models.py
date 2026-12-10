@@ -114,6 +114,34 @@ class SecurityStatusRecord(BaseModel):
     updated_at: str = ""
 
 
+class RestrictedUnlockEvent(BaseModel):
+    """Upcoming or historical restricted share unlock event (限售股解禁)."""
+
+    code: str
+    unlock_date: str
+    unlock_shares: float = 0.0
+    unlock_ratio_float: float = 0.0  # ratio of tradable/float shares (e.g. 0.08 = 8%)
+    unlock_ratio_total: float = 0.0  # ratio of total shares
+    unlock_value: float = 0.0  # estimated unlock market value (RMB)
+    share_type: str = ""
+    source: str = "akshare_em"
+    updated_at: str = ""
+
+
+class EarningsForecastEvent(BaseModel):
+    """Point-in-Time earnings forecast / pre-announcement event (业绩预告)."""
+
+    code: str
+    report_date: str
+    announce_date: str
+    forecast_type: str = ""  # 首亏 / 续亏 / 预减 / 略减 / 预增 / 扭亏 等
+    change_min_pct: float | None = None  # decimal, e.g. -0.60 = -60%
+    change_max_pct: float | None = None
+    summary: str = ""
+    source: str = "akshare_em"
+    updated_at: str = ""
+
+
 class UniverseSnapshotRow(BaseModel):
     """Point-in-Time universe membership & risk metadata snapshot row."""
 
@@ -549,6 +577,7 @@ class DecisionReport(BaseModel):
     review_delta: ReviewDeltaSummary | None = None
     daily_pnl: DailyPnlBreakdown | None = None
     is_rebalance_day: bool = True
+    filter_funnel: dict[str, int] = Field(default_factory=dict)
     notes: list[str] = Field(default_factory=list)
 
 
@@ -559,6 +588,20 @@ class RegimePerformance(BaseModel):
     annual_return: float
     max_drawdown: float
     avg_position_ratio: float
+
+
+class StressScenarioPerformance(BaseModel):
+    scenario_id: str
+    name: str
+    start_date: str
+    end_date: str
+    trading_days: int
+    total_return: float
+    benchmark_return: float
+    excess_return: float
+    max_drawdown: float
+    sharpe_ratio: float = 0.0
+    avg_position_ratio: float = 0.0
 
 
 class BacktestMetrics(BaseModel):
@@ -591,6 +634,9 @@ class BacktestMetrics(BaseModel):
     price_excess_return: float = 0.0
     estimated_dividend_gap: float = 0.0
     estimated_tr_excess_return: float = 0.0
+    total_dividend_tax: float = 0.0
+    missed_sell_count: int = 0
+    carried_sell_filled_count: int = 0
 
 
 class BacktestResult(BaseModel):
@@ -606,6 +652,7 @@ class BacktestResult(BaseModel):
     in_sample_metrics: BacktestMetrics | None = None
     out_of_sample_metrics: BacktestMetrics | None = None
     regime_breakdown: dict[str, RegimePerformance] = Field(default_factory=dict)
+    stress_scenarios: list[StressScenarioPerformance] = Field(default_factory=list)
     risk_attribution: RiskAttributionSummary | None = None
     execution_bias_note: str = ""
 
@@ -870,6 +917,7 @@ class WalkForwardResult(BaseModel):
     windows: list[WalkForwardWindowResult] = Field(default_factory=list)
     yearly_breakdown: list[YearlyPerformance] = Field(default_factory=list)
     regime_breakdown: dict[str, RegimePerformance] = Field(default_factory=dict)
+    stress_scenarios: list[StressScenarioPerformance] = Field(default_factory=list)
     stitched_metrics: BacktestMetrics
     stitched_equity_curve: list[dict[str, Any]] = Field(default_factory=list)
     oos_positive_window_rate: float = 0.0
@@ -1109,3 +1157,83 @@ class FrontDecisionDTO(BaseModel):
     review_delta: dict[str, Any] | None = None
     daily_pnl_breakdown: dict[str, Any] | None = None
     conditional_orders: list[ConditionalOrderSpec] = Field(default_factory=list)
+
+
+class ExecutionShortfallItem(BaseModel):
+    """Single signal-vs-fill comparison item for Implementation Shortfall tracking (P0-3)."""
+
+    trade_date: str
+    code: str
+    name: str = ""
+    side: OrderSide
+    suggested_shares: int = 0
+    filled_shares: int = 0
+    ref_price: float = 0.0
+    avg_fill_price: float = 0.0
+    slippage_bps: float = 0.0  # positive = adverse execution cost vs ref_price
+    explicit_fee: float = 0.0
+    total_cost_bps: float = 0.0
+    status: str = "matched"  # "matched" | "partial" | "missed" | "unplanned"
+    note: str = ""
+
+
+class ExecutionShortfallReport(BaseModel):
+    """Aggregated shadow-signal vs actual-trade Implementation Shortfall report (P0-3)."""
+
+    account: str
+    start_date: str
+    end_date: str
+    signal_order_count: int = 0
+    matched_count: int = 0
+    partial_count: int = 0
+    missed_count: int = 0
+    unplanned_count: int = 0
+    fill_rate: float = 0.0
+    total_filled_notional: float = 0.0
+    total_explicit_fees: float = 0.0
+    weighted_slippage_bps: float = 0.0
+    weighted_total_cost_bps: float = 0.0
+    items: list[ExecutionShortfallItem] = Field(default_factory=list)
+
+
+class LayeredBacktestLayer(BaseModel):
+    """Single layer summary in 3-layer attribution backtest (P2-1)."""
+
+    layer_id: str  # "L1_SIGNAL" | "L2_RISK_OVERLAY" | "L3_EXECUTION_NET"
+    label: str
+    total_return: float = 0.0
+    annual_return: float = 0.0
+    max_drawdown: float = 0.0
+    sharpe_ratio: float = 0.0
+    calmar_ratio: float = 0.0
+    excess_return: float = 0.0
+    annual_turnover: float = 0.0
+    trade_count: int = 0
+    total_fees: float = 0.0
+
+
+class LayeredBacktestResult(BaseModel):
+    """Three-layer attribution backtest comparing Signal -> Risk Overlay -> Execution Net (P2-1)."""
+
+    start_date: str
+    end_date: str
+    profile_name: str
+    scoring_mode: str
+    layers: list[LayeredBacktestLayer] = Field(default_factory=list)
+    risk_overlay_return_delta: float = 0.0
+    risk_overlay_mdd_delta: float = 0.0
+    execution_drag_return: float = 0.0
+    summary: str = ""
+
+
+class BrokerImportResult(BaseModel):
+    """Result of importing trades from a Chinese broker CSV statement (P2-2)."""
+
+    account: str
+    csv_path: str
+    total_rows: int = 0
+    imported_count: int = 0
+    skipped_duplicate_count: int = 0
+    skipped_invalid_count: int = 0
+    dry_run: bool = False
+    errors: list[str] = Field(default_factory=list)

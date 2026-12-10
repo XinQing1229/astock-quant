@@ -59,7 +59,7 @@ def _pick_col(cols: list[str], candidates: tuple[str, ...]) -> str | None:
     return None
 
 
-def generate_quarter_dates(start_year: int = 2018, end_year: int = 2026, *, as_of: date | None = None) -> list[str]:
+def generate_quarter_dates(start_year: int = 2013, end_year: int = 2026, *, as_of: date | None = None) -> list[str]:
     """Generate YYYYMMDD quarter-end strings up to `as_of`."""
     ref = as_of or date.today()
     out: list[str] = []
@@ -245,7 +245,7 @@ def fetch_quarter_pit_financials(
 def sync_pit_financials_to_db(
     db: QuantDB,
     *,
-    start_year: int = 2018,
+    start_year: int = 2013,
     end_year: int = 2026,
     codes: list[str] | None = None,
     include_cashflow: bool = True,

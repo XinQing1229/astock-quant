@@ -14,7 +14,7 @@ _SPLIT_THRESHOLD = 0.008
 _DIV_YIELD_THRESHOLD = 0.0015
 _MULT_AF_THRESHOLD = 0.003
 _MULT_SPLIT_THRESHOLD = 0.05
-_MAX_INFERRED_BONUS_RATIO = 3.0
+_MAX_INFERRED_BONUS_RATIO = 5.0
 _MIN_INFERRED_BONUS_RATIO = 0.0
 _MAX_DIV_PRICE_RATIO = 0.50
 
@@ -32,7 +32,7 @@ def validate_corporate_action(
         return False, f"negative cash dividend: {cash}"
     if action.source == "inferred":
         if bonus < _MIN_INFERRED_BONUS_RATIO or bonus > _MAX_INFERRED_BONUS_RATIO:
-            return False, f"inferred bonus_shares_ratio out of bounds [0, 3.0]: {bonus}"
+            return False, f"inferred bonus_shares_ratio out of bounds [0, 5.0]: {bonus}"
     else:
         if bonus < -0.5 or bonus > 5.0:
             return False, f"bonus_shares_ratio out of bounds [-0.5, 5.0]: {bonus}"
@@ -70,29 +70,65 @@ def _row_intraday_slope(row: pd.Series) -> tuple[float | None, float]:
     return None, 0.0
 
 
-def _estimate_initial_slope(df: pd.DataFrame, start_idx: int) -> float:
-    """Estimate initial slope M using widest early bar or clean-window OLS."""
-    r0 = df.iloc[start_idx]
-    rc0 = float(r0["raw_close"])
-    ac0 = float(r0["adj_close"])
+def _array_intraday_slope(
+    rh: float, rl: float, ah: float, al: float, ro: float, rc: float, ao: float, ac: float
+) -> tuple[float | None, float]:
+    raw_hl_span = rh - rl
+    adj_hl_span = ah - al
+    if raw_hl_span > _SLOPE_EPS and adj_hl_span > 0.0:
+        slope = adj_hl_span / raw_hl_span
+        if math.isfinite(slope) and slope > 0.0:
+            return slope, raw_hl_span
+    raw_oc_span = abs(rc - ro)
+    adj_oc_span = abs(ac - ao)
+    if raw_oc_span > _SLOPE_EPS and adj_oc_span > 0.0:
+        slope = adj_oc_span / raw_oc_span
+        if math.isfinite(slope) and slope > 0.0:
+            return slope, raw_oc_span
+    return None, 0.0
+
+
+def _estimate_initial_slope_arrays(
+    rc_arr, ac_arr, rh_arr, rl_arr, ah_arr, al_arr, ro_arr, ao_arr, start_idx: int, n_ord: int
+) -> float:
+    """Estimate initial slope M using widest early bar or clean-window OLS (array fast path)."""
+    rc0 = float(rc_arr[start_idx])
+    ac0 = float(ac_arr[start_idx])
     af0 = ac0 / rc0 if rc0 > 0.0 else 1.0
 
-    m0, best_span = _row_intraday_slope(r0)
+    m0, best_span = _array_intraday_slope(
+        float(rh_arr[start_idx]),
+        float(rl_arr[start_idx]),
+        float(ah_arr[start_idx]),
+        float(al_arr[start_idx]),
+        float(ro_arr[start_idx]),
+        rc0,
+        float(ao_arr[start_idx]),
+        ac0,
+    )
     best_m = m0 if m0 is not None else af0
 
     init_rcs = [rc0]
     init_acs = [ac0]
-    upper = min(start_idx + 60, len(df))
+    upper = min(start_idx + 60, n_ord)
     for j in range(start_idx + 1, upper):
-        rj = df.iloc[j]
-        rcj = float(rj["raw_close"])
-        acj = float(rj["adj_close"])
+        rcj = float(rc_arr[j])
+        acj = float(ac_arr[j])
         if rcj <= 0.0 or acj <= 0.0:
             continue
         afj = acj / rcj
         if af0 > 0.0 and abs(afj / af0 - 1.0) > 0.015:
             break
-        mj, rj_span = _row_intraday_slope(rj)
+        mj, rj_span = _array_intraday_slope(
+            float(rh_arr[j]),
+            float(rl_arr[j]),
+            float(ah_arr[j]),
+            float(al_arr[j]),
+            float(ro_arr[j]),
+            rcj,
+            float(ao_arr[j]),
+            acj,
+        )
         if mj is not None and rj_span > best_span:
             best_m = mj
             best_span = rj_span
@@ -117,8 +153,9 @@ def _estimate_initial_slope(df: pd.DataFrame, start_idx: int) -> float:
     return best_m
 
 
-def _confirm_split_candidate(
-    df: pd.DataFrame,
+def _confirm_split_candidate_arrays(
+    rc_arr, ac_arr, rh_arr, rl_arr, ah_arr, al_arr, ro_arr, ao_arr,
+    n_ord: int,
     idx: int,
     prev_m: float,
     prev_d: float,
@@ -127,20 +164,29 @@ def _confirm_split_candidate(
     d_no_split: float,
     adj_close: float,
 ) -> bool:
-    """Guard against single-bar quantization jitter on narrow intraday spans."""
+    """Guard against single-bar quantization jitter on narrow intraday spans (array fast path)."""
     min_d_jump = 0.005 if adj_close < 10.0 else 0.03
     if abs(d_no_split - prev_d) <= max(min_d_jump, 0.0015 * adj_close):
         return False
     if abs(d_with_split - prev_d) >= abs(d_no_split - prev_d) * 0.7:
         return False
 
-    if idx + 1 < len(df):
-        nxt = df.iloc[idx + 1]
-        m_nxt, _ = _row_intraday_slope(nxt)
+    nxt = idx + 1
+    if nxt < n_ord:
+        rc_nxt = float(rc_arr[nxt])
+        ac_nxt = float(ac_arr[nxt])
+        m_nxt, _ = _array_intraday_slope(
+            float(rh_arr[nxt]),
+            float(rl_arr[nxt]),
+            float(ah_arr[nxt]),
+            float(al_arr[nxt]),
+            float(ro_arr[nxt]),
+            rc_nxt,
+            float(ao_arr[nxt]),
+            ac_nxt,
+        )
         if m_nxt is not None and prev_m > 0.0 and abs(m_nxt / prev_m - 1.0) < 0.005:
             return False
-        rc_nxt = float(nxt["raw_close"])
-        ac_nxt = float(nxt["adj_close"])
         if rc_nxt > 0.0 and ac_nxt > 0.0:
             err_old = abs((ac_nxt - prev_m * rc_nxt) - prev_d)
             err_new = abs((ac_nxt - m_i * rc_nxt) - d_with_split)
@@ -171,11 +217,15 @@ def infer_corporate_actions_from_bars(
     if df is None or df.empty:
         return []
 
-    ordered = (
-        df.sort_values("trade_date", ascending=True)
-        .drop_duplicates(subset=["trade_date"], keep="last")
-        .reset_index(drop=True)
-    )
+    td_s = df["trade_date"]
+    if len(df) >= 2 and td_s.is_monotonic_increasing and td_s.is_unique:
+        ordered = df
+    else:
+        ordered = (
+            df.sort_values("trade_date", ascending=True)
+            .drop_duplicates(subset=["trade_date"], keep="last")
+            .reset_index(drop=True)
+        )
     if len(ordered) < 2:
         return []
 
@@ -188,7 +238,7 @@ def infer_corporate_actions_from_bars(
     al_arr = ordered["adj_low"].to_numpy()
     ro_arr = ordered["raw_open"].to_numpy()
     ao_arr = ordered["adj_open"].to_numpy()
-    td_list = ordered["trade_date"].astype(str).tolist()
+    td_arr = ordered["trade_date"].to_numpy()
     n_ord = len(ordered)
 
     for idx in range(n_ord):
@@ -205,12 +255,13 @@ def infer_corporate_actions_from_bars(
     prev_rc = float(rc_arr[first_valid])
     prev_ac = float(ac_arr[first_valid])
     prev_af = prev_ac / prev_rc
-    prev_m = _estimate_initial_slope(ordered, first_valid)
+    prev_m = _estimate_initial_slope_arrays(
+        rc_arr, ac_arr, rh_arr, rl_arr, ah_arr, al_arr, ro_arr, ao_arr, first_valid, n_ord
+    )
     prev_d = prev_ac - prev_m * prev_rc
 
     actions: list[CorporateAction] = []
     for idx in range(first_valid + 1, upper_bound):
-        trade_date = td_list[idx]
         rc = float(rc_arr[idx])
         ac = float(ac_arr[idx])
         if not (math.isfinite(rc) and math.isfinite(ac) and rc > 0.0 and ac > 0.0):
@@ -233,13 +284,25 @@ def infer_corporate_actions_from_bars(
         m_i = m_raw if m_raw is not None else prev_m
         af_i = ac / rc
 
+        # Pure multiplicative no-CA bar: adj_factor unchanged to 1e-5 => cannot be an ex-date.
+        # Resync prev_m/prev_d when intraday slope matches af_i so drift never fabricates dividends.
+        if prev_af > 0.0 and abs(af_i / prev_af - 1.0) < 1e-5:
+            if m_raw is not None and abs(m_raw / af_i - 1.0) < 1e-3:
+                prev_m = af_i
+                prev_d = 0.0
+            prev_rc = rc
+            prev_ac = ac
+            prev_af = af_i
+            continue
+
         split_ratio = (m_i / prev_m) if (prev_m > 0.0 and m_i > 0.0) else 1.0
         d_no_split = ac - prev_m * rc
         d_with_split = ac - m_i * rc
         is_pure_mult = (abs(d_with_split) < 1e-3 * ac) and (abs(prev_d) < 1e-3 * prev_ac)
 
-        is_split = abs(split_ratio - 1.0) > _SPLIT_THRESHOLD and _confirm_split_candidate(
-            df=ordered,
+        is_split = abs(split_ratio - 1.0) > _SPLIT_THRESHOLD and _confirm_split_candidate_arrays(
+            rc_arr, ac_arr, rh_arr, rl_arr, ah_arr, al_arr, ro_arr, ao_arr,
+            n_ord=n_ord,
             idx=idx,
             prev_m=prev_m,
             prev_d=prev_d,
@@ -283,17 +346,22 @@ def infer_corporate_actions_from_bars(
                         fallback_triggered = True
 
         # D0-4 hard bounds: reject negative inferred splits and out-of-range values
+        rejected_large_split = False
         if bonus_ratio < _MIN_INFERRED_BONUS_RATIO or bonus_ratio > _MAX_INFERRED_BONUS_RATIO:
-            logger.warning(
+            trade_date = str(td_arr[idx])
+            logger.debug(
                 "Rejected out-of-bounds inferred bonus_shares_ratio=%.6f for %s on %s",
                 bonus_ratio,
                 code,
                 trade_date,
             )
+            if is_split and bonus_ratio > _MAX_INFERRED_BONUS_RATIO:
+                rejected_large_split = True
             bonus_ratio = 0.0
             is_split = False
         if cash_div < 0.0 or (prev_rc > 0.0 and cash_div > prev_rc * _MAX_DIV_PRICE_RATIO):
-            logger.warning(
+            trade_date = str(td_arr[idx])
+            logger.debug(
                 "Rejected out-of-bounds inferred cash_dividend=%.4f (prev_rc=%.4f) for %s on %s",
                 cash_div,
                 prev_rc,
@@ -304,6 +372,7 @@ def infer_corporate_actions_from_bars(
             is_div = False
 
         if bonus_ratio > 0.0 or cash_div > 0.0:
+            trade_date = str(td_arr[idx])
             parts: list[str] = []
             if cash_div > 0.0:
                 parts.append(f"现金分红约 {cash_div:.4f} 元/股")
@@ -322,11 +391,11 @@ def infer_corporate_actions_from_bars(
             if ok:
                 actions.append(cand)
             else:
-                logger.warning("Rejected inferred CA for %s on %s: %s", code, trade_date, reason)
+                logger.debug("Rejected inferred CA for %s on %s: %s", code, trade_date, reason)
 
-        if is_split:
-            prev_m = m_eff
-            prev_d = d_eff
+        if is_split or rejected_large_split:
+            prev_m = m_i
+            prev_d = ac - m_i * rc
         elif is_div:
             prev_d = d_eff
         elif fallback_triggered and (bonus_ratio > 0.0 or cash_div > 0.0):
@@ -499,3 +568,237 @@ def merge_corporate_actions(
         if existing is None or priority.get(act.source, 1) >= priority.get(existing.source, 0):
             merged[act.ex_date] = act
     return dict(sorted(merged.items(), key=lambda kv: kv[0]))
+
+
+def _parse_float_safe(val: object) -> float:
+    if val is None:
+        return 0.0
+    s = str(val).strip().replace(",", "").replace("元", "").replace("份", "")
+    if not s or s.lower() in ("nan", "none", "-", "--"):
+        return 0.0
+    try:
+        v = float(s)
+        return v if math.isfinite(v) else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _norm_ex_date(val: object) -> str:
+    if val is None:
+        return ""
+    s = str(val).strip().replace("/", "-")[:10]
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        return s
+    return ""
+
+
+def parse_etf_dividend_dataframe(code: str, df: pd.DataFrame | None) -> list[CorporateAction]:
+    """Parse ETF cash dividend rows from AKShare Sina/Eastmoney DataFrame (P1-2)."""
+    if df is None or df.empty:
+        return []
+    cols = [str(c) for c in df.columns]
+    date_col = next(
+        (c for c in cols if any(k in c for k in ("除息", "除权", "日期", "ex_date", "date"))),
+        None,
+    )
+    div_col = next(
+        (c for c in cols if any(k in c for k in ("每份分红", "派息", "分红", "dividend", "红利"))),
+        None,
+    )
+    if not date_col or not div_col:
+        return []
+
+    import re
+
+    by_date: dict[str, float] = {}
+    for _, row in df.iterrows():
+        ex_dt = _norm_ex_date(row.get(date_col))
+        raw_val = row.get(div_col)
+        cash_div = _parse_float_safe(raw_val)
+        if cash_div <= 0.0 and raw_val is not None:
+            m = re.search(r"([0-9]+(?:\.[0-9]+)?)", str(raw_val))
+            if m:
+                cash_div = _parse_float_safe(m.group(1))
+        if not ex_dt or cash_div <= 0.0:
+            continue
+        if "10" in div_col or "十" in div_col:
+            cash_div = cash_div / 10.0
+        by_date[ex_dt] = round(by_date.get(ex_dt, 0.0) + cash_div, 6)
+
+    actions: list[CorporateAction] = []
+    for ex_dt, cash_div in sorted(by_date.items()):
+        cand = CorporateAction(
+            code=code,
+            ex_date=ex_dt,
+            cash_dividend_per_share=round(cash_div, 6),
+            bonus_shares_ratio=0.0,
+            source="provider",
+            note=f"ETF官方分红: 每份派息 {cash_div:.4f} 元",
+        )
+        ok, reason = validate_corporate_action(cand)
+        if ok:
+            actions.append(cand)
+        else:
+            logger.warning("Rejected ETF dividend CA for %s on %s: %s", code, ex_dt, reason)
+    return actions
+
+
+def parse_etf_split_dataframe(code: str, df: pd.DataFrame | None) -> list[CorporateAction]:
+    """Parse ETF share split/merge rows from AKShare Eastmoney fund_cf_em DataFrame (P1-2)."""
+    if df is None or df.empty:
+        return []
+    cols = [str(c) for c in df.columns]
+    code_col = next((c for c in cols if "代码" in c or c.lower() == "code"), None)
+    date_col = next((c for c in cols if any(k in c for k in ("拆分折算日", "除权", "日期", "date"))), None)
+    ratio_col = next((c for c in cols if any(k in c for k in ("拆分折算比例", "折算比例", "比例", "ratio"))), None)
+    if not date_col or not ratio_col:
+        return []
+
+    digits = "".join(ch for ch in str(code) if ch.isdigit())
+    work = df
+    if code_col is not None and digits:
+        work = df[df[code_col].astype(str).str.strip().str.zfill(6) == digits.zfill(6)]
+    if work.empty:
+        return []
+
+    actions: list[CorporateAction] = []
+    for _, row in work.iterrows():
+        ex_dt = _norm_ex_date(row.get(date_col))
+        raw_ratio = str(row.get(ratio_col) or "").strip()
+        mult = 0.0
+        if ":" in raw_ratio:
+            parts = raw_ratio.split(":", 1)
+            lhs = _parse_float_safe(parts[0])
+            rhs = _parse_float_safe(parts[1])
+            if lhs > 0.0 and rhs > 0.0:
+                mult = rhs / lhs
+        else:
+            mult = _parse_float_safe(raw_ratio)
+        if not ex_dt or mult <= 0.0 or abs(mult - 1.0) < 1e-4:
+            continue
+        bonus_ratio = round(mult - 1.0, 6)
+        cand = CorporateAction(
+            code=code,
+            ex_date=ex_dt,
+            cash_dividend_per_share=0.0,
+            bonus_shares_ratio=bonus_ratio,
+            source="provider",
+            note=f"ETF官方拆分/折算: 倍数 {mult:.4f} (bonus_ratio={bonus_ratio:+.4f})",
+        )
+        ok, reason = validate_corporate_action(cand)
+        if ok:
+            actions.append(cand)
+        else:
+            logger.warning("Rejected ETF split CA for %s on %s: %s", code, ex_dt, reason)
+    return actions
+
+
+def fetch_etf_corporate_actions(
+    code: str,
+    *,
+    split_df_cache: pd.DataFrame | None = None,
+) -> list[CorporateAction]:
+    """Fetch official ETF dividend & split corporate actions via AKShare (P1-2)."""
+    from astock_quant.data.symbol import normalize_code
+
+    norm_code = normalize_code(code)
+    digits = norm_code[2:]
+    sina_sym = norm_code.lower()
+
+    div_actions: list[CorporateAction] = []
+    split_actions: list[CorporateAction] = []
+    try:
+        import akshare as ak
+    except ImportError as exc:
+        logger.warning("akshare unavailable for ETF corporate actions: %s", exc)
+        return []
+
+    try:
+        df_div = ak.fund_etf_dividend_sina(symbol=sina_sym)
+        div_actions = parse_etf_dividend_dataframe(norm_code, df_div)
+    except Exception as exc:
+        logger.warning("fund_etf_dividend_sina failed for %s: %s", norm_code, exc)
+        try:
+            df_fh = ak.fund_fh_em()
+            if df_fh is not None and not df_fh.empty:
+                c_col = next((c for c in df_fh.columns if "代码" in str(c)), None)
+                if c_col is not None:
+                    sub = df_fh[df_fh[c_col].astype(str).str.strip().str.zfill(6) == digits]
+                    div_actions = parse_etf_dividend_dataframe(norm_code, sub)
+        except Exception as exc2:
+            logger.warning("fund_fh_em fallback failed for %s: %s", norm_code, exc2)
+
+    try:
+        df_cf = split_df_cache if split_df_cache is not None else ak.fund_cf_em()
+        split_actions = parse_etf_split_dataframe(norm_code, df_cf)
+    except Exception as exc:
+        logger.warning("fund_cf_em failed for %s: %s", norm_code, exc)
+
+    by_date: dict[str, CorporateAction] = {}
+    for act in [*div_actions, *split_actions]:
+        prev = by_date.get(act.ex_date)
+        if prev is None:
+            by_date[act.ex_date] = act
+        else:
+            by_date[act.ex_date] = CorporateAction(
+                code=norm_code,
+                ex_date=act.ex_date,
+                cash_dividend_per_share=round(
+                    prev.cash_dividend_per_share + act.cash_dividend_per_share, 6
+                ),
+                bonus_shares_ratio=round(
+                    (1.0 + prev.bonus_shares_ratio) * (1.0 + act.bonus_shares_ratio) - 1.0, 6
+                ),
+                source="provider",
+                note="; ".join(p for p in (prev.note, act.note) if p),
+            )
+    return sorted(by_date.values(), key=lambda a: a.ex_date)
+
+
+def sync_etf_corporate_actions_to_db(
+    db: object,
+    codes: list[str] | None = None,
+) -> dict[str, object]:
+    """Fetch and upsert official ETF corporate actions into SQLite (P1-2)."""
+    from astock_quant.data.symbol import normalize_code
+    from astock_quant.models import AssetType
+
+    target_codes: list[str] = []
+    if codes:
+        target_codes = [normalize_code(c) for c in codes]
+    elif hasattr(db, "list_watchlist"):
+        wl = db.list_watchlist(enabled_only=True)
+        target_codes = [it.code for it in wl if it.asset_type == AssetType.ETF]
+    if not target_codes:
+        target_codes = ["SH511010", "SH518880", "SH513500", "SH513100"]
+
+    split_df_cache: pd.DataFrame | None = None
+    try:
+        import akshare as ak
+
+        split_df_cache = ak.fund_cf_em()
+    except Exception as exc:
+        logger.warning("Prefetch fund_cf_em failed (will retry/skip per ETF): %s", exc)
+
+    total_upserted = 0
+    per_code: dict[str, int] = {}
+    errors: dict[str, str] = {}
+    for code in target_codes:
+        try:
+            acts = fetch_etf_corporate_actions(code, split_df_cache=split_df_cache)
+            if acts and hasattr(db, "upsert_corporate_actions"):
+                db.upsert_corporate_actions(acts, overwrite_manual=False)
+            per_code[code] = len(acts)
+            total_upserted += len(acts)
+        except Exception as exc:
+            errors[code] = str(exc)
+            per_code[code] = 0
+
+    return {
+        "codes": target_codes,
+        "total_actions": total_upserted,
+        "per_code": per_code,
+        "errors": errors,
+    }

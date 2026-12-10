@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import hashlib
 import logging
 from datetime import date, timedelta
 from pathlib import Path
@@ -14,7 +16,10 @@ from astock_quant.data.symbol import detect_asset_type, normalize_code
 from astock_quant.models import (
     AccountSummary,
     AssetType,
+    BrokerImportResult,
     CashFlowRecord,
+    ExecutionShortfallItem,
+    ExecutionShortfallReport,
     OrderSide,
     Position,
     StopLossCooldown,
@@ -247,3 +252,365 @@ class LedgerServiceMixin:
                     )
                 )
         return trade_rec
+
+    def compute_execution_shortfall(
+        self,
+        account: str = "live",
+        start_date: str | None = None,
+        end_date: str | None = None,
+        mode: str | None = None,
+    ) -> ExecutionShortfallReport:
+        """Compare saved shadow signal orders against actual recorded trades (P0-3)."""
+        eff_end = str(end_date or today_cn_str())[:10]
+        if start_date:
+            eff_start = str(start_date)[:10]
+        else:
+            try:
+                eff_start = (date.fromisoformat(eff_end) - timedelta(days=90)).isoformat()
+            except ValueError:
+                eff_start = "2000-01-01"
+
+        reports = self.db.list_signal_reports(account, start_date=eff_start, end_date=eff_end, mode=mode)
+        by_date: dict[str, dict] = {}
+        for rep in reports:
+            td = str(rep.get("as_of_date") or rep.get("trade_date") or "")[:10]
+            if not td:
+                continue
+            rep_mode = str(rep.get("mode") or "").lower()
+            existing = by_date.get(td)
+            if existing is None or (str(existing.get("mode") or "").lower() != "preclose" and rep_mode == "preclose"):
+                by_date[td] = rep
+
+        planned_map: dict[tuple[str, str, str], dict] = {}
+        for td, rep in sorted(by_date.items()):
+            for o in rep.get("orders") or []:
+                if not isinstance(o, dict) or not o.get("executable", False):
+                    continue
+                side_raw = str(o.get("side") or "").upper()
+                if side_raw not in ("BUY", "SELL"):
+                    continue
+                delta_sh = abs(int(o.get("delta_shares") or 0))
+                if delta_sh <= 0:
+                    continue
+                try:
+                    code = normalize_code(str(o.get("code") or ""))
+                except ValueError:
+                    continue
+                ref_px = float(o.get("ref_price") or o.get("suggested_limit_price") or 0.0)
+                planned_map[(td, code, side_raw)] = {
+                    "name": str(o.get("name") or code),
+                    "suggested_shares": delta_sh,
+                    "ref_price": ref_px,
+                }
+
+        all_trades = self.db.list_trades(account, limit=5000)
+        actual_map: dict[tuple[str, str, str], dict] = {}
+        for tr in all_trades:
+            td = str(tr.trade_date)[:10]
+            if td < eff_start or td > eff_end:
+                continue
+            key = (td, tr.code, tr.side.value)
+            agg = actual_map.setdefault(
+                key,
+                {"name": tr.name, "shares": 0, "gross": 0.0, "fee": 0.0},
+            )
+            agg["shares"] += int(tr.shares)
+            agg["gross"] += float(tr.gross_amount)
+            agg["fee"] += float(tr.total_fee)
+
+        items: list[ExecutionShortfallItem] = []
+        matched_cnt = 0
+        partial_cnt = 0
+        missed_cnt = 0
+        unplanned_cnt = 0
+        total_notional = 0.0
+        total_fees = 0.0
+        weighted_slip_num = 0.0
+        weighted_total_num = 0.0
+
+        for key in sorted(planned_map.keys()):
+            td, code, side_s = key
+            plan = planned_map[key]
+            act = actual_map.get(key)
+            side_enum = OrderSide(side_s)
+            ref_px = float(plan["ref_price"])
+            sug_sh = int(plan["suggested_shares"])
+            if act is None or int(act["shares"]) <= 0:
+                missed_cnt += 1
+                items.append(
+                    ExecutionShortfallItem(
+                        trade_date=td,
+                        code=code,
+                        name=str(plan["name"]),
+                        side=side_enum,
+                        suggested_shares=sug_sh,
+                        filled_shares=0,
+                        ref_price=round(ref_px, 4),
+                        avg_fill_price=0.0,
+                        slippage_bps=0.0,
+                        explicit_fee=0.0,
+                        total_cost_bps=0.0,
+                        status="missed",
+                        note="未执行信号单",
+                    )
+                )
+                continue
+
+            fill_sh = int(act["shares"])
+            gross = float(act["gross"])
+            fee = float(act["fee"])
+            avg_px = (gross / fill_sh) if fill_sh > 0 else 0.0
+            if ref_px > 0.0 and avg_px > 0.0:
+                slip_bps = (
+                    ((avg_px - ref_px) / ref_px) * 10000.0
+                    if side_enum == OrderSide.BUY
+                    else ((ref_px - avg_px) / ref_px) * 10000.0
+                )
+            else:
+                slip_bps = 0.0
+            fee_bps = (fee / gross) * 10000.0 if gross > 0.0 else 0.0
+            tot_bps = slip_bps + fee_bps
+            if fill_sh >= sug_sh:
+                status = "matched"
+                matched_cnt += 1
+            else:
+                status = "partial"
+                partial_cnt += 1
+            total_notional += gross
+            total_fees += fee
+            weighted_slip_num += slip_bps * gross
+            weighted_total_num += tot_bps * gross
+            items.append(
+                ExecutionShortfallItem(
+                    trade_date=td,
+                    code=code,
+                    name=str(plan["name"] or act["name"]),
+                    side=side_enum,
+                    suggested_shares=sug_sh,
+                    filled_shares=fill_sh,
+                    ref_price=round(ref_px, 4),
+                    avg_fill_price=round(avg_px, 4),
+                    slippage_bps=round(slip_bps, 2),
+                    explicit_fee=round(fee, 2),
+                    total_cost_bps=round(tot_bps, 2),
+                    status=status,
+                )
+            )
+
+        for key in sorted(actual_map.keys()):
+            if key in planned_map:
+                continue
+            td, code, side_s = key
+            act = actual_map[key]
+            fill_sh = int(act["shares"])
+            gross = float(act["gross"])
+            fee = float(act["fee"])
+            avg_px = (gross / fill_sh) if fill_sh > 0 else 0.0
+            unplanned_cnt += 1
+            items.append(
+                ExecutionShortfallItem(
+                    trade_date=td,
+                    code=code,
+                    name=str(act["name"]),
+                    side=OrderSide(side_s),
+                    suggested_shares=0,
+                    filled_shares=fill_sh,
+                    ref_price=0.0,
+                    avg_fill_price=round(avg_px, 4),
+                    slippage_bps=0.0,
+                    explicit_fee=round(fee, 2),
+                    total_cost_bps=round((fee / gross) * 10000.0, 2) if gross > 0.0 else 0.0,
+                    status="unplanned",
+                    note="计划外手工成交",
+                )
+            )
+
+        sig_cnt = len(planned_map)
+        fill_rate = ((matched_cnt + partial_cnt) / sig_cnt) if sig_cnt > 0 else 0.0
+        w_slip = (weighted_slip_num / total_notional) if total_notional > 0.0 else 0.0
+        w_tot = (weighted_total_num / total_notional) if total_notional > 0.0 else 0.0
+        return ExecutionShortfallReport(
+            account=account,
+            start_date=eff_start,
+            end_date=eff_end,
+            signal_order_count=sig_cnt,
+            matched_count=matched_cnt,
+            partial_count=partial_cnt,
+            missed_count=missed_cnt,
+            unplanned_count=unplanned_cnt,
+            fill_rate=round(fill_rate, 4),
+            total_filled_notional=round(total_notional, 2),
+            total_explicit_fees=round(total_fees, 2),
+            weighted_slippage_bps=round(w_slip, 2),
+            weighted_total_cost_bps=round(w_tot, 2),
+            items=items,
+        )
+
+    def import_broker_trades_csv(
+        self,
+        account: str,
+        csv_path: str | Path,
+        *,
+        dry_run: bool = False,
+        override_t1: bool = False,
+    ) -> BrokerImportResult:
+        """Import trades from common Chinese broker CSV statements with idempotent deduplication (P2-2)."""
+        path = Path(csv_path)
+        if not path.exists():
+            raise FileNotFoundError(f"交割单 CSV 不存在: {path}")
+
+        text = ""
+        for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
+            try:
+                text = path.read_text(encoding=enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if not text:
+            raise ValueError(f"无法解码交割单 CSV: {path}")
+
+        reader = csv.DictReader(text.splitlines())
+        if not reader.fieldnames:
+            raise ValueError("CSV 缺少表头")
+
+        def _pick(row: dict[str, str], keys: tuple[str, ...]) -> str:
+            for k in keys:
+                for col, val in row.items():
+                    if col and col.strip() == k and val is not None:
+                        return str(val).strip()
+            return ""
+
+        def _norm_date(raw: str) -> str:
+            s = raw.strip().replace("/", "-").replace(".", "-")
+            if len(s) == 8 and s.isdigit():
+                return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+            return s[:10]
+
+        def _parse_side(raw: str) -> OrderSide | None:
+            s = raw.strip().upper()
+            if any(k in s for k in ("买入", "买", "BUY")):
+                return OrderSide.BUY
+            if any(k in s for k in ("卖出", "卖", "SELL")):
+                return OrderSide.SELL
+            return None
+
+        def _parse_float(raw: str) -> float:
+            s = raw.strip().replace(",", "")
+            if not s:
+                return 0.0
+            try:
+                return float(s)
+            except ValueError:
+                return 0.0
+
+        parsed_rows: list[dict] = []
+        total_rows = 0
+        skipped_invalid = 0
+        errors: list[str] = []
+
+        for idx, row in enumerate(reader, start=2):
+            total_rows += 1
+            raw_date = _pick(row, ("成交日期", "发生日期", "交易日期", "日期", "trade_date"))
+            raw_code = _pick(row, ("证券代码", "股票代码", "代码", "code"))
+            raw_name = _pick(row, ("证券名称", "股票名称", "名称", "name"))
+            raw_side = _pick(row, ("买卖标志", "操作", "业务名称", "方向", "买卖", "side"))
+            raw_shares = _pick(row, ("成交数量", "发生数量", "数量", "shares"))
+            raw_price = _pick(row, ("成交均价", "成交价格", "成交价", "价格", "price"))
+            deal_id = _pick(row, ("成交编号", "合同编号", "委托编号", "deal_id"))
+
+            side = _parse_side(raw_side)
+            if side is None:
+                skipped_invalid += 1
+                continue
+            td = _norm_date(raw_date)
+            try:
+                date.fromisoformat(td)
+                code = normalize_code(raw_code)
+            except ValueError as exc:
+                skipped_invalid += 1
+                errors.append(f"第{idx}行格式无效: {exc}")
+                continue
+            shares = abs(int(round(_parse_float(raw_shares))))
+            price = _parse_float(raw_price)
+            if shares <= 0 or price <= 0.0:
+                skipped_invalid += 1
+                errors.append(f"第{idx}行数量或价格无效: shares={raw_shares}, price={raw_price}")
+                continue
+
+            total_fee_raw = _pick(row, ("总费用", "total_fee"))
+            if total_fee_raw:
+                custom_fee: float | None = max(0.0, _parse_float(total_fee_raw))
+            else:
+                comm = _parse_float(_pick(row, ("手续费", "佣金", "净佣金")))
+                stamp = _parse_float(_pick(row, ("印花税",)))
+                trans = _parse_float(_pick(row, ("过户费",)))
+                fee_sum = comm + stamp + trans
+                custom_fee = round(fee_sum, 2) if fee_sum > 0.0 else None
+
+            sig_str = f"{account}|{td}|{code}|{side.value}|{shares}|{price:.4f}|{deal_id or idx}"
+            idem_key = "broker_csv:" + hashlib.sha1(sig_str.encode("utf-8")).hexdigest()[:20]
+            parsed_rows.append(
+                {
+                    "trade_date": td,
+                    "code": code,
+                    "name": raw_name,
+                    "side": side,
+                    "shares": shares,
+                    "price": price,
+                    "custom_fee": custom_fee,
+                    "idempotency_key": idem_key,
+                    "line": idx,
+                }
+            )
+
+        parsed_rows.sort(key=lambda r: (r["trade_date"], r["line"]))
+
+        imported = 0
+        skipped_dup = 0
+        existing_keys: set[str] = set()
+        for tr in self.db.list_trades(account, limit=10000):
+            if tr.idempotency_key:
+                existing_keys.add(tr.idempotency_key)
+
+        if not dry_run and parsed_rows:
+            self._maybe_auto_backup_before_write()
+
+        for r in parsed_rows:
+            if r["idempotency_key"] in existing_keys:
+                skipped_dup += 1
+                continue
+            if dry_run:
+                imported += 1
+                existing_keys.add(r["idempotency_key"])
+                continue
+            try:
+                self.record_trade(
+                    account=account,
+                    trade_date=r["trade_date"],
+                    code=r["code"],
+                    side=r["side"],
+                    shares=r["shares"],
+                    price=r["price"],
+                    name=r["name"],
+                    custom_fee=r["custom_fee"],
+                    note="broker_csv_import",
+                    override_t1=override_t1,
+                    idempotency_key=r["idempotency_key"],
+                    _skip_auto_backup=True,
+                )
+                imported += 1
+                existing_keys.add(r["idempotency_key"])
+            except Exception as exc:
+                skipped_invalid += 1
+                errors.append(f"第{r['line']}行写入失败 ({r['code']} {r['side'].value}): {exc}")
+
+        return BrokerImportResult(
+            account=account,
+            csv_path=str(path),
+            total_rows=total_rows,
+            imported_count=imported,
+            skipped_duplicate_count=skipped_dup,
+            skipped_invalid_count=skipped_invalid,
+            dry_run=dry_run,
+            errors=errors[:50],
+        )

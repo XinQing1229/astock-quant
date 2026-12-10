@@ -467,8 +467,8 @@ def test_backtest_engine_pit_snapshots_block_unlisted_and_st() -> None:
     cfg.strategy.rebalance_frequency = "daily"
     cfg.strategy.enable_vol_targeting = False
     cfg.strategy.enable_correlation_penalty = False
-    cfg.strategy.enter_rank_pct = 0.0
-    cfg.strategy.exit_rank_pct = 0.0
+    cfg.strategy.enter_rank_pct = None
+    cfg.strategy.exit_rank_pct = None
 
     n_days = 140
     bench_df = _make_synthetic_bars(n_days=n_days, seed=1, drift=0.002)

@@ -1357,7 +1357,7 @@ class CompositeMarketProvider:
         try:
             import baostock as bs
 
-            eff_start = start_date or "2020-01-01"
+            eff_start = start_date or "2015-01-01"
             eff_end = end_date or f"{date.today().year}-12-31"
             with _BAOSTOCK_LOCK:
                 lg = bs.login()
@@ -1441,7 +1441,7 @@ class CompositeMarketProvider:
                 import baostock as bs
 
                 bs_code = to_baostock_code(norm_code)
-                start_year = int((start_date or "2020-01-01")[:4])
+                start_year = int((start_date or "2015-01-01")[:4])
                 end_year = int((end_date or date.today().strftime("%Y-%m-%d"))[:4])
                 with _BAOSTOCK_LOCK:
                     lg = bs.login()

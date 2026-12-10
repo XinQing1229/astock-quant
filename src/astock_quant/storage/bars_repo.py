@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import threading
+from pathlib import Path
+
 import pandas as pd
 
 from astock_quant.core.time_utils import now_cn_iso, today_cn_str
@@ -12,6 +17,10 @@ from astock_quant.models import (
     IntradaySnapshot,
     WatchlistItem,
 )
+
+_SIDECAR_BUILD_LOCK = threading.Lock()
+_SIDECAR_MIN_DB_BYTES = 5_000_000
+_SIDECAR_MIN_CODES = 50
 
 
 def _now_iso() -> str:
@@ -370,6 +379,100 @@ class MarketBarsRepoMixin:
         "updated_at",
     )
 
+    def _sidecar_parquet_path(self, rev: int) -> Path:
+        return self.db_path.parent / "cache" / f"{self.db_path.stem}_bars_rev_{rev}.parquet"
+
+    def _can_use_bars_sidecar(self, sel_cols: list[str], n_codes: int) -> bool:
+        if n_codes < _SIDECAR_MIN_CODES:
+            return False
+        if getattr(self._tx_local, "depth", 0) > 0:
+            return False
+        if not set(sel_cols).issubset(self._PRUNED_BAR_COLUMNS):
+            return False
+        try:
+            if str(self.db_path) == ":memory:" or not self.db_path.exists():
+                return False
+            return self.db_path.stat().st_size >= _SIDECAR_MIN_DB_BYTES
+        except OSError:
+            return False
+
+    def _ensure_bars_sidecar(self, rev: int) -> Path | None:
+        target = self._sidecar_parquet_path(rev)
+        if target.exists():
+            return target
+        with _SIDECAR_BUILD_LOCK:
+            if target.exists():
+                return target
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                pruned_sql = ", ".join(self._PRUNED_BAR_COLUMNS)
+                with self._read_conn() as conn:
+                    full_df = pd.read_sql_query(f"SELECT {pruned_sql} FROM daily_bars", conn)
+                if full_df.empty:
+                    return None
+                if "is_suspended" in full_df.columns:
+                    full_df["is_suspended"] = full_df["is_suspended"].astype(bool)
+                full_df = full_df.sort_values(["trade_date", "code"], kind="mergesort")
+                tmp_path = target.parent / f".{target.name}.{os.getpid()}.tmp"
+                full_df.to_parquet(
+                    tmp_path,
+                    index=False,
+                    engine="pyarrow",
+                    compression="snappy",
+                    row_group_size=200_000,
+                )
+                os.replace(tmp_path, target)
+                # Clean up stale revision sidecars for this DB
+                prefix = f"{self.db_path.stem}_bars_rev_"
+                for old in target.parent.glob(f"{prefix}*.parquet"):
+                    if old.name != target.name:
+                        try:
+                            old.unlink()
+                        except OSError:
+                            pass
+                return target
+            except Exception:
+                return None
+
+    def _read_bars_from_sidecar(
+        self,
+        sidecar_path: Path,
+        unique_codes: list[str],
+        sel_cols: list[str],
+        start_date: str | None,
+        end_date: str | None,
+    ) -> dict[str, pd.DataFrame] | None:
+        try:
+            filters: list[tuple[str, str, object]] = []
+            if start_date:
+                filters.append(("trade_date", ">=", str(start_date)))
+            if end_date:
+                filters.append(("trade_date", "<=", str(end_date)))
+            df = pd.read_parquet(
+                sidecar_path,
+                columns=sel_cols,
+                engine="pyarrow",
+                filters=filters if filters else None,
+            )
+            if df.empty:
+                empty = pd.DataFrame(columns=sel_cols)
+                return {c: empty.copy() for c in unique_codes}
+            code_set = set(unique_codes)
+            df = df[df["code"].isin(code_set)]
+            if df.empty:
+                empty = pd.DataFrame(columns=sel_cols)
+                return {c: empty.copy() for c in unique_codes}
+            if "is_suspended" in df.columns:
+                df["is_suspended"] = df["is_suspended"].astype(bool)
+            # Sidecar is sorted by (trade_date, code), so within each code trade_date is already ascending.
+            empty_tpl = df.iloc[0:0].copy()
+            out: dict[str, pd.DataFrame] = {c: empty_tpl.copy() for c in unique_codes}
+            for code_val, grp in df.groupby("code", sort=False):
+                out[str(code_val)] = grp.reset_index(drop=True)
+            return out
+        except Exception:
+            return None
+
     def get_bars_batch_df(
         self,
         codes: list[str],
@@ -391,6 +494,17 @@ class MarketBarsRepoMixin:
                 sel_cols.insert(0, "code")
             if "trade_date" not in sel_cols:
                 sel_cols.insert(1, "trade_date")
+
+        if self._can_use_bars_sidecar(sel_cols, len(unique_codes)):
+            rev = self.get_bars_revision()
+            sidecar = self._ensure_bars_sidecar(rev)
+            if sidecar is not None:
+                cached = self._read_bars_from_sidecar(
+                    sidecar, unique_codes, sel_cols, start_date, end_date
+                )
+                if cached is not None:
+                    return cached
+
         col_sql = ", ".join(sel_cols)
 
         frames: list[pd.DataFrame] = []

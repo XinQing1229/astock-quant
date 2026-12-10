@@ -218,7 +218,10 @@ def confirm_front_trades(
     if actual_rel is None or int(actual_rel) != int(body.expected_active_release_id):
         raise HTTPException(
             status_code=409,
-            detail=f"活跃发布版本已变更（期望 release #{body.expected_active_release_id}，当前 #{actual_rel}），请刷新页面后重试。",
+            detail=(
+                f"活跃发布版本已变更（当前快照为 release #{body.expected_active_release_id}，"
+                f"线上最新为 #{actual_rel}），请先点击「按新版本重算」更新决策后再确认成交。"
+            ),
         )
 
     # Block confirmation if the matching preclose report is still in pre-14:30 intraday preview mode.

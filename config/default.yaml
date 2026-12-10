@@ -15,7 +15,7 @@ market:
     main: "SH000300"
     growth: "SZ399006"
     small: "SH000852"
-  history_start_date: "2020-01-01" # 默认同步历史起点
+  history_start_date: "2015-01-01" # 默认同步历史起点
   request_timeout_sec: 10.0
   request_delay_sec: 0.25          # 请求节流防止免费源限流
   history_provider_order:          # 历史行情数据源优先级 (tencent / akshare / baostock)
@@ -41,7 +41,7 @@ universe:
 
 strategy:
   active_profile: "aggressive"     # 默认：积极进取档 (aggressive / balanced / defensive)
-  scoring_mode: "alpha_static"     # 已注册 Alpha 模型名称 (alpha_static / alpha_icir / alpha_ml / 自定义插件)
+  scoring_mode: "alpha_static_pit" # 已注册 Alpha 模型名称 (alpha_static_pit / alpha_static / alpha_ml / 自定义插件)
   score_calibration: "logistic"    # 分值标定模式：logistic / rank_percentile
   model_overrides: {}              # 可选：按策略模型独立覆写调仓/防抖/平滑等参数，如 {alpha_ml: {rebalance_frequency: biweekly}}
   weights:
@@ -109,6 +109,12 @@ strategy:
   min_avg_daily_amount: 30000000.0 # 近 20 日日均成交额下限（3000 万 RMB）
   max_order_adv_ratio: 0.02        # 单笔买入金额不超过近 20 日日均成交额的 2%
   enable_price_anomaly_guard: true # 启用无除权单日涨跌幅异常断层保护
+  enable_unlock_event_guard: true  # 启用大额限售股解禁事前事件排雷
+  unlock_lookahead_trading_days: 15 # 前瞻检查未来 N 个交易日内的限售解禁
+  unlock_float_ratio_threshold: 0.05 # 占流通股比例 > 5% 触发大额解禁预警/拦截
+  unlock_event_action: "block"     # 命中大额解禁动作: block (拦截新开仓+预警) / warn (仅预警)
+  enable_earnings_forecast_warning: true # 启用业绩预告风险提示（首亏/续亏/预减超阈值）
+  earnings_forecast_drop_threshold: -0.50 # 业绩预告同比预减下限阈值 (-50%)
   stop_loss_cooldown_days: 5       # 单标硬止损后禁买冷却期（交易日）
   enable_time_stop: false          # 可选：启用持仓时间止损（默认关闭保持兼容）
   time_stop_days: 25               # 时间止损持仓天数阈值

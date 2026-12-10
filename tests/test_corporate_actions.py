@@ -664,3 +664,46 @@ def test_backtest_closed_trade_win_rate_across_split_and_exit() -> None:
     assert res.metrics.total_return > 0.0
     assert res.metrics.win_rate == 1.0
     assert res.metrics.max_consecutive_losses == 0
+
+
+def test_infer_skips_constant_adj_factor_jump_and_handles_etf_1to5_split() -> None:
+    """Constant adj_factor bars with large price jumps must not fabricate dividends; 1-to-5 ETF split infers once."""
+    dates = _biz_dates(date(2022, 1, 4), 20)
+    rows = []
+    af = 1.0
+    for i, dt in enumerate(dates):
+        if i < 5:
+            rc = 5.0 + i * 0.05
+        elif i == 5:
+            af = 5.0  # 1-to-5 ETF split (bonus_shares_ratio = 4.0)
+            rc = 1.05
+        elif i == 12:
+            # +20% surge with unchanged adj_factor -> must NOT fabricate a cash dividend
+            rc = 1.30
+        else:
+            rc = 1.05 + (i - 5) * 0.01
+        rows.append(
+            {
+                "code": "SH513100",
+                "trade_date": dt,
+                "raw_open": round(rc * 0.995, 4),
+                "raw_high": round(rc * 1.01, 4),
+                "raw_low": round(rc * 0.99, 4),
+                "raw_close": round(rc, 4),
+                "adj_open": round(rc * 0.995 * af, 6),
+                "adj_high": round(rc * 1.01 * af, 6),
+                "adj_low": round(rc * 0.99 * af, 6),
+                "adj_close": round(rc * af, 6),
+                "adj_factor": af,
+                "volume": 100000.0,
+                "amount": 500000.0,
+                "is_suspended": False,
+            }
+        )
+    df = pd.DataFrame(rows)
+    actions = infer_corporate_actions_from_bars("SH513100", df)
+    assert len(actions) == 1
+    assert actions[0].ex_date == dates[5]
+    assert actions[0].bonus_shares_ratio == pytest.approx(4.0, abs=0.01)
+    assert actions[0].cash_dividend_per_share == 0.0
+

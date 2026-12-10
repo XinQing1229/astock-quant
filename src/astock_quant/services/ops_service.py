@@ -125,3 +125,26 @@ class OpsServiceMixin:
             "latest_trading_date": self.db.get_latest_trading_date() or "",
             "table_stats": stats,
         }
+
+    def run_premarket_check(
+        self,
+        *,
+        run_date: str | None = None,
+        notify: bool = False,
+    ) -> dict[str, Any]:
+        """Run fail-closed premarket data & trading calendar self-check (P2-2)."""
+        from astock_quant.scheduler.daily_runner import run_premarket_check as _run_premarket
+
+        return _run_premarket(self, run_date=run_date, notify=notify)
+
+    def run_unfilled_reminder(
+        self,
+        *,
+        run_date: str | None = None,
+        accounts: list[str] | None = None,
+        notify: bool = False,
+    ) -> dict[str, Any]:
+        """Run fail-closed post-14:30 unfilled order confirmation reminder (P2-2)."""
+        from astock_quant.scheduler.daily_runner import run_unfilled_reminder as _run_unfilled
+
+        return _run_unfilled(self, run_date=run_date, accounts=accounts, notify=notify)

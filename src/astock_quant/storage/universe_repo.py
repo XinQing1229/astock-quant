@@ -7,7 +7,9 @@ import sqlite3
 from astock_quant.core.time_utils import now_cn_iso
 from astock_quant.models import (
     AssetType,
+    EarningsForecastEvent,
     InstrumentMeta,
+    RestrictedUnlockEvent,
     SecurityStatusRecord,
     SyncState,
     UniverseSnapshotRow,
@@ -777,3 +779,194 @@ class UniverseMetaRepoMixin:
             }
             for r in rows
         ]
+
+    # ── P1: Restricted Share Unlocks & Earnings Forecasts (Event Risk) ────────
+
+    def upsert_restricted_unlocks(self, events: list[RestrictedUnlockEvent]) -> int:
+        """Upsert restricted share unlock calendar rows keyed by (code, unlock_date)."""
+        if not events:
+            return 0
+        now = _now_iso()
+        payload = [
+            (
+                str(e.code),
+                str(e.unlock_date)[:10],
+                float(e.unlock_shares),
+                float(e.unlock_ratio_float),
+                float(e.unlock_ratio_total),
+                float(e.unlock_value),
+                str(e.share_type or ""),
+                str(e.source or "akshare_em"),
+                str(e.updated_at or now),
+            )
+            for e in events
+            if str(e.code).strip() and str(e.unlock_date).strip()
+        ]
+        if not payload:
+            return 0
+        with self.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT INTO restricted_unlocks (
+                    code, unlock_date, unlock_shares, unlock_ratio_float,
+                    unlock_ratio_total, unlock_value, share_type, source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, unlock_date) DO UPDATE SET
+                    unlock_shares = excluded.unlock_shares,
+                    unlock_ratio_float = excluded.unlock_ratio_float,
+                    unlock_ratio_total = excluded.unlock_ratio_total,
+                    unlock_value = excluded.unlock_value,
+                    share_type = CASE WHEN excluded.share_type != '' THEN excluded.share_type ELSE restricted_unlocks.share_type END,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                payload,
+            )
+        return len(payload)
+
+    def list_upcoming_unlocks(
+        self,
+        as_of_date: str,
+        end_date: str,
+        codes: list[str] | None = None,
+    ) -> list[RestrictedUnlockEvent]:
+        """Return restricted unlock events with `as_of_date <= unlock_date <= end_date`."""
+        start_s = str(as_of_date)[:10]
+        end_s = str(end_date)[:10]
+        sql = "SELECT * FROM restricted_unlocks WHERE unlock_date >= ? AND unlock_date <= ?"
+        params: list[object] = [start_s, end_s]
+
+        def _to_ev(r: sqlite3.Row) -> RestrictedUnlockEvent:
+            return RestrictedUnlockEvent(
+                code=str(r["code"]),
+                unlock_date=str(r["unlock_date"]),
+                unlock_shares=float(r["unlock_shares"] or 0.0),
+                unlock_ratio_float=float(r["unlock_ratio_float"] or 0.0),
+                unlock_ratio_total=float(r["unlock_ratio_total"] or 0.0),
+                unlock_value=float(r["unlock_value"] or 0.0),
+                share_type=str(r["share_type"] or ""),
+                source=str(r["source"] or "akshare_em"),
+                updated_at=str(r["updated_at"] or ""),
+            )
+
+        if codes is not None:
+            unique_codes = list(dict.fromkeys(c for c in codes if c))
+            if not unique_codes:
+                return []
+            out: list[RestrictedUnlockEvent] = []
+            chunk_size = 400
+            with self._read_conn() as conn:
+                for i in range(0, len(unique_codes), chunk_size):
+                    chunk = unique_codes[i : i + chunk_size]
+                    ph = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"{sql} AND code IN ({ph}) ORDER BY unlock_date ASC, code ASC",
+                        [*params, *chunk],
+                    ).fetchall()
+                    out.extend(_to_ev(r) for r in rows)
+            return out
+
+        with self._read_conn() as conn:
+            rows = conn.execute(f"{sql} ORDER BY unlock_date ASC, code ASC", params).fetchall()
+        return [_to_ev(r) for r in rows]
+
+    def upsert_earnings_forecasts(self, events: list[EarningsForecastEvent]) -> int:
+        """Upsert PIT earnings forecast rows keyed by (code, report_date, announce_date)."""
+        if not events:
+            return 0
+        now = _now_iso()
+        payload = [
+            (
+                str(e.code),
+                str(e.report_date)[:10],
+                str(e.announce_date)[:10],
+                str(e.forecast_type or ""),
+                float(e.change_min_pct) if e.change_min_pct is not None else None,
+                float(e.change_max_pct) if e.change_max_pct is not None else None,
+                str(e.summary or ""),
+                str(e.source or "akshare_em"),
+                str(e.updated_at or now),
+            )
+            for e in events
+            if str(e.code).strip() and str(e.report_date).strip() and str(e.announce_date).strip()
+        ]
+        if not payload:
+            return 0
+        with self.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT INTO earnings_forecasts (
+                    code, report_date, announce_date, forecast_type,
+                    change_min_pct, change_max_pct, summary, source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, report_date, announce_date) DO UPDATE SET
+                    forecast_type = CASE WHEN excluded.forecast_type != '' THEN excluded.forecast_type ELSE earnings_forecasts.forecast_type END,
+                    change_min_pct = COALESCE(excluded.change_min_pct, earnings_forecasts.change_min_pct),
+                    change_max_pct = COALESCE(excluded.change_max_pct, earnings_forecasts.change_max_pct),
+                    summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE earnings_forecasts.summary END,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                payload,
+            )
+        return len(payload)
+
+    def list_recent_earnings_forecasts(
+        self,
+        as_of_date: str,
+        *,
+        lookback_days: int = 90,
+        codes: list[str] | None = None,
+    ) -> list[EarningsForecastEvent]:
+        """Return strictly causal earnings forecasts (`start_date <= announce_date <= as_of_date`)."""
+        from datetime import date, timedelta
+
+        as_of_s = str(as_of_date)[:10]
+        try:
+            start_s = (date.fromisoformat(as_of_s) - timedelta(days=max(1, int(lookback_days)))).isoformat()
+        except ValueError:
+            start_s = ""
+        sql = "SELECT * FROM earnings_forecasts WHERE announce_date <= ?"
+        params: list[object] = [as_of_s]
+        if start_s:
+            sql += " AND announce_date >= ?"
+            params.append(start_s)
+
+        def _to_ev(r: sqlite3.Row) -> EarningsForecastEvent:
+            return EarningsForecastEvent(
+                code=str(r["code"]),
+                report_date=str(r["report_date"]),
+                announce_date=str(r["announce_date"]),
+                forecast_type=str(r["forecast_type"] or ""),
+                change_min_pct=float(r["change_min_pct"]) if r["change_min_pct"] is not None else None,
+                change_max_pct=float(r["change_max_pct"]) if r["change_max_pct"] is not None else None,
+                summary=str(r["summary"] or ""),
+                source=str(r["source"] or "akshare_em"),
+                updated_at=str(r["updated_at"] or ""),
+            )
+
+        if codes is not None:
+            unique_codes = list(dict.fromkeys(c for c in codes if c))
+            if not unique_codes:
+                return []
+            out: list[EarningsForecastEvent] = []
+            chunk_size = 400
+            with self._read_conn() as conn:
+                for i in range(0, len(unique_codes), chunk_size):
+                    chunk = unique_codes[i : i + chunk_size]
+                    ph = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"{sql} AND code IN ({ph}) ORDER BY announce_date DESC, report_date DESC",
+                        [*params, *chunk],
+                    ).fetchall()
+                    out.extend(_to_ev(r) for r in rows)
+            return out
+
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                f"{sql} ORDER BY announce_date DESC, report_date DESC",
+                params,
+            ).fetchall()
+        return [_to_ev(r) for r in rows]

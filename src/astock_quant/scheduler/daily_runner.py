@@ -477,3 +477,188 @@ def run_daily_workflow(
                 started_at=started_at,
                 finished_at=finished_err,
             )
+
+
+def run_premarket_check(
+    service: QuantService,
+    *,
+    run_date: str | None = None,
+    notify: bool = False,
+) -> dict[str, Any]:
+    """Fail-closed 09:00 pre-market readiness check (P2-2).
+
+    Refuses to fall back to weekday heuristics when `trading_calendar` is missing or stale.
+    """
+    from astock_quant.data.symbol import normalize_code
+
+    eff_date = (run_date or today_cn_str())[:10]
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    is_open = service.db.is_trading_day(eff_date)
+    if is_open is None:
+        msg = f"交易日历缺失或未覆盖 {eff_date}（Fail-Closed 阻断，请先同步交易日历）"
+        errors.append(msg)
+        if notify:
+            send_webhook(
+                service.config.notify,
+                f"【盘前自检阻断】交易日历缺失 ({eff_date})",
+                msg,
+                template_color="red",
+            )
+        return {
+            "status": "blocked_calendar_missing",
+            "ok": False,
+            "run_date": eff_date,
+            "is_trading_day": None,
+            "prev_trade_date": None,
+            "benchmark_date": "",
+            "stale_held_codes": {},
+            "errors": errors,
+            "warnings": warnings,
+        }
+
+    if not is_open:
+        return {
+            "status": "non_trading_day",
+            "ok": True,
+            "run_date": eff_date,
+            "is_trading_day": False,
+            "prev_trade_date": service.db.get_prev_trading_date(eff_date),
+            "benchmark_date": "",
+            "stale_held_codes": {},
+            "errors": [],
+            "warnings": [],
+        }
+
+    prev_td = service.db.get_prev_trading_date(eff_date)
+    primary_bench = normalize_code(service.config.market.benchmark_code, is_index=True)
+    held_codes = sorted(service.db.list_all_held_codes())
+    check_codes = list(dict.fromkeys([primary_bench, *held_codes]))
+    latest_map = service.db.get_latest_bar_dates(check_codes)
+    bench_dt = latest_map.get(primary_bench, "")
+    stale_held: dict[str, str] = {}
+
+    if not prev_td:
+        errors.append(f"无法解析 {eff_date} 的上一交易日")
+    else:
+        if bench_dt < prev_td:
+            errors.append(f"主基准 {primary_bench} 日线落后（本地: {bench_dt or '无'} < 上一交易日: {prev_td}）")
+        for c in held_codes:
+            c_dt = latest_map.get(c, "")
+            if c_dt < prev_td:
+                stale_held[c] = c_dt or "无"
+        if stale_held:
+            errors.append(
+                f"有 {len(stale_held)} 只持仓日线未更新至上一交易日 {prev_td}: "
+                + ", ".join(f"{k}({v})" for k, v in list(stale_held.items())[:8])
+            )
+
+    if hasattr(service.db, "list_quarantined_data"):
+        try:
+            q_rows = service.db.list_quarantined_data(resolved=False)
+            if q_rows:
+                warnings.append(f"数据隔离表存在 {len(q_rows)} 条未处理异常记录")
+        except Exception:
+            pass
+
+    ok = len(errors) == 0
+    status = "ok" if ok else "failed"
+    if notify and not ok:
+        send_webhook(
+            service.config.notify,
+            f"【盘前自检告警】AStock Quant 盘前数据未就绪 ({eff_date})",
+            "\n".join(f"- {e}" for e in errors),
+            template_color="red",
+        )
+    return {
+        "status": status,
+        "ok": ok,
+        "run_date": eff_date,
+        "is_trading_day": True,
+        "prev_trade_date": prev_td,
+        "benchmark_date": bench_dt,
+        "stale_held_codes": stale_held,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def run_unfilled_reminder(
+    service: QuantService,
+    *,
+    run_date: str | None = None,
+    accounts: list[str] | None = None,
+    notify: bool = False,
+) -> dict[str, Any]:
+    """Fail-closed 15:10 unfilled preclose-order reminder check (P2-2)."""
+    eff_date = (run_date or today_cn_str())[:10]
+    eff_accounts = list(dict.fromkeys(accounts or ["paper", "live"]))
+
+    is_open = service.db.is_trading_day(eff_date)
+    if is_open is None:
+        return {
+            "status": "blocked_calendar_missing",
+            "ok": False,
+            "run_date": eff_date,
+            "is_trading_day": None,
+            "unfilled_total": 0,
+            "by_account": {},
+            "notified": False,
+            "error": f"交易日历缺失或未覆盖 {eff_date}（Fail-Closed 阻断）",
+        }
+
+    if not is_open:
+        return {
+            "status": "non_trading_day",
+            "ok": True,
+            "run_date": eff_date,
+            "is_trading_day": False,
+            "unfilled_total": 0,
+            "by_account": {},
+            "notified": False,
+        }
+
+    by_account: dict[str, list[dict[str, Any]]] = {}
+    unfilled_total = 0
+    for acct in eff_accounts:
+        _, unconfirmed = service.get_unconfirmed_preclose_orders(account=acct, trade_date=eff_date)
+        rows = [
+            {
+                "code": o.code,
+                "name": o.name,
+                "side": o.side.value if o.side else "",
+                "delta_shares": int(o.delta_shares),
+                "ref_price": float(o.ref_price),
+            }
+            for o in unconfirmed
+        ]
+        if rows:
+            by_account[acct] = rows
+            unfilled_total += len(rows)
+
+    notified = False
+    if notify and unfilled_total > 0:
+        lines = [f"今日 ({eff_date}) 尚有 **{unfilled_total}** 笔尾盘建议单未确认入账："]
+        for acct, rows in by_account.items():
+            lines.append(f"\n**账户 `{acct}` ({len(rows)} 笔)**")
+            for r in rows[:10]:
+                lines.append(
+                    f"- `{r['code']}` {r['name']} {r['side']} {abs(r['delta_shares'])} 股 @ ¥{r['ref_price']:.3f}"
+                )
+        notified, _ = send_webhook(
+            service.config.notify,
+            f"【未成交提醒】今日有 {unfilled_total} 笔尾盘建议单待确认 ({eff_date})",
+            "\n".join(lines),
+            template_color="orange",
+        )
+
+    return {
+        "status": "has_unfilled" if unfilled_total > 0 else "all_confirmed",
+        "ok": True,
+        "run_date": eff_date,
+        "is_trading_day": True,
+        "unfilled_total": unfilled_total,
+        "by_account": by_account,
+        "notified": notified,
+    }

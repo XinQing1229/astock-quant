@@ -83,18 +83,18 @@ def test_factor_lab_outputs_rank_ic_corr_and_quantiles() -> None:
         scoring_mode="alpha_static",
         include_zoo=True,
     )
-    res_icir = run_factor_research(
+    res_pit = run_factor_research(
         items=items,
         bars_by_code=bars_by_code,
         benchmark_dfs={"SH000300": bench_df, "SZ399006": bench_df},
         config=cfg,
         start_date=dates[65],
         end_date=dates[-1],
-        scoring_mode="alpha_icir",
+        scoring_mode="alpha_static_pit",
     )
 
     assert res_static.scoring_mode == "alpha_static"
-    assert res_icir.scoring_mode == "alpha_icir"
+    assert res_pit.scoring_mode == "alpha_static_pit"
     assert res_static.symbol_count == 5
     assert res_static.sample_days > 30
     assert len(res_static.factor_metrics) == 5 * 3  # 5 factors x 3 horizons (5, 10, 20)

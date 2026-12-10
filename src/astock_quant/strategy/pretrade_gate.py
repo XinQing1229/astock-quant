@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 from astock_quant.config import AppConfig
 from astock_quant.models import (
     CorporateAction,
+    EarningsForecastEvent,
     InstrumentMeta,
+    RestrictedUnlockEvent,
     StopLossCooldown,
     WatchlistItem,
 )
@@ -38,6 +40,9 @@ def evaluate_pretrade_gate(
     ex_action: CorporateAction | None = None,
     active_cooldown: StopLossCooldown | None = None,
     pre_sliced: bool = False,
+    upcoming_unlocks: list[RestrictedUnlockEvent] | None = None,
+    recent_forecasts: list[EarningsForecastEvent] | None = None,
+    trading_dates: list[str] | None = None,
 ) -> PreTradeCheckResult:
     """Evaluate pre-trade risk gate rules causally up to `trade_date`."""
     td_str = str(trade_date or "")
@@ -199,6 +204,81 @@ def evaluate_pretrade_gate(
         block_reasons.append(
             f"处于硬止损冷却期(至 {active_cooldown.cooldown_until})，暂不买入"
         )
+
+    # 6. Upcoming large restricted-share unlock event risk (P1)
+    if (
+        getattr(config.strategy, "enable_unlock_event_guard", True)
+        and upcoming_unlocks
+        and td_str
+    ):
+        lookahead_tds = max(1, int(getattr(config.strategy, "unlock_lookahead_trading_days", 15)))
+        ratio_th = max(0.0, float(getattr(config.strategy, "unlock_float_ratio_threshold", 0.05)))
+        unlock_action = str(getattr(config.strategy, "unlock_event_action", "block") or "block").lower()
+
+        cutoff_date = ""
+        if trading_dates:
+            future_tds = [d for d in trading_dates if d > td_str]
+            if len(future_tds) >= lookahead_tds:
+                cutoff_date = future_tds[lookahead_tds - 1]
+            elif future_tds:
+                cutoff_date = future_tds[-1]
+        if not cutoff_date:
+            td_dt = _parse_iso_date(td_str)
+            if td_dt is not None:
+                from datetime import timedelta
+
+                cutoff_date = (td_dt + timedelta(days=int(math.ceil(lookahead_tds * 1.5)) + 2)).isoformat()
+
+        hit_unlocks = [
+            ev
+            for ev in upcoming_unlocks
+            if ev.unlock_date >= td_str
+            and (not cutoff_date or ev.unlock_date <= cutoff_date)
+            and float(ev.unlock_ratio_float) > ratio_th
+        ]
+        if hit_unlocks:
+            worst = max(hit_unlocks, key=lambda e: float(e.unlock_ratio_float))
+            type_suffix = f" ({worst.share_type})" if worst.share_type else ""
+            msg = (
+                f"未来{lookahead_tds}个交易日内存在大额限售解禁："
+                f"{worst.unlock_date} 解禁占流通股 {worst.unlock_ratio_float:.1%}{type_suffix}"
+            )
+            if unlock_action == "block":
+                can_buy = False
+                triggered_rules.append("UPCOMING_UNLOCK_BLOCK")
+                block_reasons.append(msg + "，拦截新开仓")
+                warnings.append(msg)
+            else:
+                triggered_rules.append("UPCOMING_UNLOCK_WARN")
+                warnings.append(msg)
+
+    # 7. Earnings forecast risk warning (P1, strictly causal announce_date <= trade_date)
+    if (
+        getattr(config.strategy, "enable_earnings_forecast_warning", True)
+        and recent_forecasts
+        and td_str
+    ):
+        drop_th = float(getattr(config.strategy, "earnings_forecast_drop_threshold", -0.50))
+        causal_forecasts = [
+            ev for ev in recent_forecasts if ev.announce_date and ev.announce_date <= td_str
+        ]
+        if causal_forecasts:
+            latest_fc = max(causal_forecasts, key=lambda e: (e.announce_date, e.report_date))
+            ftype = str(latest_fc.forecast_type or "").strip()
+            min_chg = latest_fc.change_min_pct
+            is_loss_type = any(k in ftype for k in ("首亏", "续亏"))
+            is_deep_drop = (
+                any(k in ftype for k in ("预减", "略减", "减亏", "下降"))
+                and min_chg is not None
+                and float(min_chg) <= drop_th
+            ) or (min_chg is not None and float(min_chg) <= drop_th)
+            if is_loss_type or is_deep_drop:
+                triggered_rules.append("EARNINGS_FORECAST_WARN")
+                chg_txt = f"，预计变动 {min_chg:+.0%}" if min_chg is not None else ""
+                warnings.append(
+                    f"业绩预告风险({latest_fc.report_date} | 公告 {latest_fc.announce_date})："
+                    f"{ftype or '预减'}{chg_txt}"
+                )
 
     return PreTradeCheckResult(
         passed=can_buy,
