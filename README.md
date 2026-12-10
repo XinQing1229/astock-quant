@@ -6,7 +6,7 @@
 
 ## 核心特性
 
-- **每日双时段工作流**：工作日 14:30 执行尾盘实时确认（盘中实时快照拼 K + 静态分资产 U 型量能折算 + L1 盘口限价建议与券商条件单导出）；15:35 盘后自动同步日线并执行双源对账，生成盘后复盘报告（含当日持仓 PnL 拆解、昨日信号 Delta 对比及次日观察价/止损警戒价）。
+- **每日双时段工作流**：工作日 14:30 执行尾盘实时确认（盘中实时快照拼 K + 静态分资产 U 型量能折算 + L1 盘口限价建议与券商条件单导出）；15:35 盘后自动同步日线并执行双源对账，生成盘后复盘报告（含当日持仓 PnL 拆解、昨日信号 Delta 对比及次日观察价/止损警戒价）。实盘前台决策会合并当前账本持仓和资金，并为缺少止损参考价的持仓尝试补算。
 - **标的池解耦与基本面排雷**：支持 `csi800_liq1000` 等指数预设扩容、31 类申万一级行业标准化、打分前动态流动性与可交易过滤（`valid_mask`）以及季度财务排雷；4 只跨类避险 ETF（国债 `SH511010` / 黄金 `SH518880` / 标普500 `SH513500` / 纳指 `SH513100`）独立关闭 A 股大盘环境过滤。
 - **双轨行情与严格数据治理**：免费多源拉取（腾讯 HTTP / AKShare 东财 / 新浪 / BaoStock 兜底，支持源粘性、限流冷却与指数退避抖动重试）；SQLite 同时缓存不复权真实价与标准乘法后复权连续价；内置双源对账与隔离（`data_quarantine`）、`data audit --strict` 质量门禁、PIT 成分快照（`universe_snapshots`）与 PIT 状态/涨跌停规则（`security_status_history` / `limit_rules`）。
 - **可插拔 Alpha 引擎（0~100 校准分）**：涵盖趋势效率 / 尾部稳健 / 量价背离 / 回踩控制 4 大先验家族、29 个经典因子储备（Core / Qlib158 / WQ101 / GTJA191 / BarraCNE5），以及 PIT 基本面质量和结构类研究因子；因子是否参与评分由模型与发布配置控制。默认使用 `alpha_static_pit`（含 PIT 基本面与真实市值中性化），另支持 `alpha_static`、`alpha_icir`（滚动 IC-IR 动态加权）、`alpha_ml`（LightGBM + Ridge 带 Embargo 滚动训练）及自定义插件，并配合「指数趋势 + 市场宽度 + 波动阻尼」连续择时。
@@ -183,6 +183,8 @@ npm run dev
   - `uv run astock ops premarket-check` / `ops unfilled-reminder`：盘前数据与交易日历自检、未确认建议单提醒（异常时 fail-closed）
   - `uv run astock data backfill [--fetch-provider]` / `data export` / `data snapshot --dir data/snapshots [--asof YYYY-MM-DD]`：元数据回填、Parquet 导出与带 `dataset_hash` 的可复现快照导出
 
+默认配置从 `2015-01-01` 开始同步历史行情；默认策略使用 `alpha_static_pit`，并启用限售解禁与业绩预告风险提示。解禁风险默认向前检查 15 个交易日，流通股比例超过 5% 时拦截新开仓；业绩预告同比预减达到 50% 或出现首亏/续亏时提示风险。可在 `config/user.yaml` 或 Web 配置中覆盖这些值。
+
 ## Web 前后台（FastAPI + React）
 
 通过 `uv run astock ui [--host 127.0.0.1] [--port 8000]` 启动双子进程托管器（API + 独立异步 Worker），默认 API 地址为 `http://127.0.0.1:8000`。开发前端时，在另一个终端执行 `cd frontend && npm run dev`，然后访问 Vite 地址 `http://127.0.0.1:5173/front`。Vite 已启用 React Fast Refresh，并将 `/api` 请求代理到后端 `127.0.0.1:8000`；保存 `frontend/src` 下的页面、组件或样式文件后，浏览器会自动更新。前端代码热更新不需要重启 API/Worker；修改 Python 后端代码时，需重启 `uv run astock ui`。
@@ -191,7 +193,7 @@ npm run dev
 
 系统采用**前后台彻底分离 + 显式发布治理**架构：
 
-- **极简决策前台（`/front`、`/front/review`、`/front/lookup`）**：仅面向已发布生产版本（Release），提供模拟盘/实盘强视觉隔离、14:30 异步盘口刷新与 SSE 进度追踪、先卖后买一键确认成交、盘后盈亏归因、次日观察价和标的搜索/诊断
+- **极简决策前台（`/front`、`/front/review`、`/front/lookup`）**：仅面向已发布生产版本（Release），提供模拟盘/实盘强视觉隔离、14:30 异步盘口刷新与 SSE 进度追踪、先卖后买一键确认成交、盘后盈亏归因、次日观察价和标的搜索/诊断；实盘视图展示账本当前持仓与资金
 - **发布治理与草稿中心（`/admin/releases` & `/admin/universe`）**：Schema 驱动配置表单、结构化 Diff、一键发布/回滚审计流水与草稿股票池管理
 - **数据运维与双账本管理（`/admin/ops` & `/admin/ledger`）**：SQLite 健康体检、热备/恢复、异步作业队列监控、持仓导入/手工交易/出入金与待处理除权同步
 - **个股诊断与研究实验室（`/admin/diagnostics` & `/admin/studio`）**：TradingView Lightweight Charts 日 K 线与 ECharts MACD/RSI 联动诊断，以及异步回测、4 变体执行差距对照、参数敏感性、因子实验室、Walk-Forward 样本外验证与按 `dataset_hash` 分组的 DSR 实验追踪台

@@ -2,7 +2,7 @@
 
 - **更新日期**：2026-12-10
 - **系统定位**：个人 A 股日频研究 + 双账本（`paper` / `live`）+ 14:30–14:55 手工执行决策（10 万–50 万 RMB，1,800 纯 A 股 + 4 跨类避险 ETF，持仓 Top 5–8，默认引擎 `alpha_static_pit`）。
-- **当前进度**：前期基线、Phase D（D0/D1）、Phase 1–4、Phase 5（5A–5D）、Phase 6（Web 前后台与发布治理）、Phase 7（模块化、提速与事件排雷）、Phase 8（P0–P2 交易规则、回测真实性与实盘闭环）已完成；代码回归记录为 `283 passed`。ETF 官方公司行为数据仍有覆盖缺口，`[D2-4]` 数据契约也待办。
+- **当前进度**：前期基线、Phase D（D0/D1）、Phase 1–4、Phase 5（5A–5D）、Phase 6（Web 前后台与发布治理）、Phase 7（模块化、提速与事件排雷）、Phase 8（P0–P2 交易规则、回测真实性与实盘闭环）已完成；ETF 官方公司行为数据仍有覆盖缺口，`[D2-4]` 数据契约也待办。最近一次全量回归记录为 `283 passed`，发生在当前这批未提交源码修改之前。
 
 ## 一、当前待办（D2 规划项，P2）
 
@@ -34,8 +34,9 @@
 
 ## 四、当前核验快照（2026-12-10）
 
-- **测试与 Schema**：`.venv/bin/pytest --basetemp=.pytest_tmp -q` **283 passed, 0 failed**；当前源码与本地库 `user_version = 10`（含 `pit_financials`、`industry_history`、`restricted_unlocks`、`earnings_forecasts`）。
+- **测试与 Schema**：历史回归记录 `.venv/bin/pytest --basetemp=.pytest_tmp -q` 为 **283 passed, 0 failed**；该结果早于当前工作区后续源码修改，本次文档更新未运行测试。最近核对的 Schema 为 `user_version = 10`（含 `pit_financials`、`industry_history`、`restricted_unlocks`、`earnings_forecasts`）。
+- **当前默认配置**：行情历史同步起点为 `2015-01-01`，默认打分模型为 `alpha_static_pit`；限售解禁门禁默认开启，检查未来 15 个交易日且流通股比例超过 5% 时拦截新开仓；业绩预告风险提示默认开启，同比预减阈值为 `-50%`。
 - **Web 入口**：`uv run astock ui [--host 127.0.0.1] [--port 8000]` 启动 `ProcessSupervisor` 双子进程托管器，访问 `http://127.0.0.1:8000/front` 与 `/admin`。
 - **本地生产库（`data/quant.db`，2026-12-10 实查）**：`daily_bars = 4,212,587` 行（`2015-01-05` ~ `2026-12-10`，启用个股 `1,800`、ETF `4`，基本面排雷命中 `102` 只），`corporate_actions = 18,833`，`pit_financials = 169,686`（55 报告期 `2013-03-31` ~ `2026-09-30`），`industry_history = 1,856`，`universe_snapshots`（`csi800` 48 期 `63,568` 条、`csi800_liq1000` 49 期 `76,454` 条 `2015-01-01` ~ `2026-12-08`），`restricted_unlocks = 58`，`earnings_forecasts = 97`，`trading_calendar = 2,916`（至 `2026-12-31`），`limit_rules = 12`，`data_quarantine = 2,371`。
-- **三层归因回测（2026-12-10，`astock backtest-layered --pit`）**：区间 `2023-01-03` ~ `2026-12-10`。L1 信号层年化 `17.37%` / Sharpe `0.71` / 最大回撤 `23.21%`；L2 信号+风控年化 `13.13%` / Sharpe `0.78` / 最大回撤 `13.35%`；L3 执行层年化 `9.94%` / Sharpe `0.61` / 最大回撤 `15.00%`，含费用 `¥9,539`。此运行输出多条越界推断送转比例警告，回测虽完成，相关公司行为数据质量仍需单独治理。
+- **三层归因回测（历史运行：2026-12-10，`astock backtest-layered --pit`）**：区间 `2023-01-03` ~ `2026-12-10`。L1 信号层年化 `17.37%` / Sharpe `0.71` / 最大回撤 `23.21%`；L2 信号+风控年化 `13.13%` / Sharpe `0.78` / 最大回撤 `13.35%`；L3 执行层年化 `9.94%` / Sharpe `0.61` / 最大回撤 `15.00%`，含费用 `¥9,539`。此运行输出多条越界推断送转比例警告，且早于当前工作区回测代码修改，不应视为当前代码的回归结果。
 - **运维**：`launchd` 模板已就绪（当前未安装，见 `scripts/launchd/install.sh`）；建议每周或财报季运行 `astock watchlist sync-events` 刷新事件排雷库。
