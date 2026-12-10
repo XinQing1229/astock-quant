@@ -259,4 +259,3 @@ def test_alpha_static_pit_plugin_registration_and_isolation():
     assert base_cfg.universe.use_float_mv_neutralize is False
     assert float(base_cfg.strategy.weights.fundamental_quality) == 0.0
     assert "neg_idio_vol60" not in base_cfg.strategy.active_factors["tail_stability"]
-

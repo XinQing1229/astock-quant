@@ -82,4 +82,3 @@ class StaticAlphaModel(BaseAlphaModel):
 )
 class StaticPitAlphaModel(StaticAlphaModel):
     """Stage 3 promoted 5-family PIT fundamental + idiosyncratic low-vol static synthesis."""
-
