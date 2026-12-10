@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
   AlertTriangle,
@@ -18,6 +18,7 @@ import {
   type FrontSymbolSearchItemDTO,
 } from "@/api/client";
 import { FrontLayout } from "@/components/front/FrontLayout";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { formatPct, formatPrice } from "@/theme/chartTokens";
 
 const FACTOR_LABELS: Record<string, string> = {
@@ -48,6 +49,7 @@ export const SymbolLookupPage: React.FC = () => {
   const initialCode = searchParams.get("code") || "";
 
   const [queryInput, setQueryInput] = useState(initialCode);
+  const debouncedQuery = useDebouncedValue(queryInput.trim(), 250);
   const [selectedCode, setSelectedCode] = useState(initialCode);
   const [mode, setMode] = useState<DecisionMode>("preclose");
   const [useLiveQuote, setUseLiveQuote] = useState(false);
@@ -60,19 +62,20 @@ export const SymbolLookupPage: React.FC = () => {
   const headerMeta = decisionQuery.data;
 
   const searchQuery = useQuery({
-    queryKey: ["front-symbol-search", queryInput.trim(), account, mode],
+    queryKey: ["front-symbol-search", debouncedQuery, account, mode],
     queryFn: ({ signal }) =>
-      searchFrontSymbols(queryInput.trim(), account, mode, 24, signal),
+      searchFrontSymbols(debouncedQuery, account, mode, 24, signal),
+    placeholderData: keepPreviousData,
     staleTime: 15_000,
   });
 
   const detailQuery = useQuery({
     queryKey: [
-      "front-symbol-lookup-detail",
+      "front-symbol-detail",
       selectedCode,
       account,
       mode,
-      useLiveQuote,
+      useLiveQuote ? "live" : "snapshot",
     ],
     queryFn: ({ signal }) =>
       fetchFrontSymbolDetail(selectedCode, account, mode, signal, useLiveQuote),

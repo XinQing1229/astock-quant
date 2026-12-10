@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
+  cancelAdminJob,
   submitAdminJob,
   subscribeAdminJobEvents,
   type AsyncJobRecord,
@@ -14,6 +15,8 @@ export interface SubmitResearchJobInput {
 
 export interface UseAdminJobRunnerOptions {
   onSucceeded?: (kind: string, resultRef: Record<string, unknown>) => void;
+  onFailed?: (job: AsyncJobRecord) => void;
+  onCancelled?: (job: AsyncJobRecord) => void;
 }
 
 export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
@@ -21,7 +24,11 @@ export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
   const [resultsByKind, setResultsByKind] = useState<Record<string, Record<string, unknown>>>({});
   const unsubRef = useRef<(() => void) | null>(null);
   const onSucceededRef = useRef(options?.onSucceeded);
+  const onFailedRef = useRef(options?.onFailed);
+  const onCancelledRef = useRef(options?.onCancelled);
   onSucceededRef.current = options?.onSucceeded;
+  onFailedRef.current = options?.onFailed;
+  onCancelledRef.current = options?.onCancelled;
 
   useEffect(() => {
     return () => {
@@ -29,12 +36,17 @@ export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
     };
   }, []);
 
-  const handleSuccessResult = (job: AsyncJobRecord, fallbackKind: string) => {
-    if (job.status !== "succeeded" || !job.result_ref) return;
-    const ref = job.result_ref as Record<string, unknown>;
-    const kind = String(ref.kind ?? fallbackKind);
-    setResultsByKind((prev) => ({ ...prev, [kind]: ref }));
-    onSucceededRef.current?.(kind, ref);
+  const handleTerminalState = (job: AsyncJobRecord, fallbackKind: string) => {
+    if (job.status === "succeeded" && job.result_ref) {
+      const ref = job.result_ref as Record<string, unknown>;
+      const kind = String(ref.kind ?? fallbackKind);
+      setResultsByKind((prev) => ({ ...prev, [kind]: ref }));
+      onSucceededRef.current?.(kind, ref);
+    } else if (job.status === "failed") {
+      onFailedRef.current?.(job);
+    } else if (job.status === "cancelled") {
+      onCancelledRef.current?.(job);
+    }
   };
 
   const submitMutation = useMutation({
@@ -50,17 +62,21 @@ export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
       const job = resp.job;
       setActiveJob(job);
       unsubRef.current?.();
-      if (job.status === "succeeded" && job.result_ref) {
-        handleSuccessResult(job, fallbackKind);
-        return;
-      }
-      if (job.status === "failed" || job.status === "cancelled") {
+      if (job.status === "succeeded" || job.status === "failed" || job.status === "cancelled") {
+        handleTerminalState(job, fallbackKind);
         return;
       }
       unsubRef.current = subscribeAdminJobEvents(job.job_id, (updated) => {
         setActiveJob(updated);
-        handleSuccessResult(updated, fallbackKind);
+        handleTerminalState(updated, fallbackKind);
       });
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (jobId: string) => cancelAdminJob(jobId),
+    onSuccess: () => {
+      setActiveJob((prev) => (prev ? { ...prev, status: "cancelled" } : prev));
     },
   });
 
@@ -68,6 +84,12 @@ export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
     activeJob,
     resultsByKind,
     isSubmitting: submitMutation.isPending,
+    isCancelling: cancelMutation.isPending,
     submitJob: submitMutation.mutate,
+    cancelActiveJob: () => {
+      if (activeJob && (activeJob.status === "queued" || activeJob.status === "running")) {
+        cancelMutation.mutate(activeJob.job_id);
+      }
+    },
   };
 }

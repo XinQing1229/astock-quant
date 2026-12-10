@@ -23,7 +23,7 @@ export const BackupsAndRestoreCard: React.FC<BackupsAndRestoreCardProps> = ({
   restorePending,
   onRequestRestore,
 }) => (
-  <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+  <section className="rounded-lg border border-slate-200 bg-white p-5">
     <h2 className="mb-1 text-base font-bold text-slate-900">备份列表与安全冷恢复</h2>
     <p className="mb-3 text-xs text-slate-500">
       恢复前强制执行 PRAGMA integrity_check + Schema 兼容校验，损坏文件将被 400 拦截，恢复前自动备份当前主库。

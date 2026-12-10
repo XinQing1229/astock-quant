@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   deleteAdminExperiment,
@@ -12,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { fmtNum, fmtPct, formatRunAt } from "./researchFormatters";
 
 type ExpSortField = "run_at" | "id" | "annual_return" | "sharpe_ratio" | "max_drawdown" | "dsr";
@@ -74,6 +75,9 @@ export const ExperimentTrackerSection: React.FC = () => {
   const [currentDatasetOnly, setCurrentDatasetOnly] = useState<boolean>(false);
   const [expSortField, setExpSortField] = useState<ExpSortField>("run_at");
   const [expSortDir, setExpSortDir] = useState<SortDir>("desc");
+  const [pendingDeleteExp, setPendingDeleteExp] = useState<{ id: number; tag?: string } | null>(
+    null
+  );
 
   const experimentsQuery = useQuery({
     queryKey: ["admin-experiments", currentDatasetOnly],
@@ -96,8 +100,34 @@ export const ExperimentTrackerSection: React.FC = () => {
     }
   };
 
+  const sortedGroups = useMemo(() => {
+    const groups = experimentsQuery.data?.groups ?? [];
+    return groups.map((grp) => ({
+      ...grp,
+      sortedExperiments: sortExperiments(grp.experiments ?? [], expSortField, expSortDir),
+    }));
+  }, [experimentsQuery.data?.groups, expSortField, expSortDir]);
+
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section className="rounded-lg border border-slate-200 bg-white p-4">
+      <ConfirmDialog
+        open={Boolean(pendingDeleteExp)}
+        title={`确认删除实验 #${pendingDeleteExp?.id ?? ""}`}
+        description={`确认永久删除历史实验 #${pendingDeleteExp?.id ?? ""}${
+          pendingDeleteExp?.tag ? ` (${pendingDeleteExp.tag})` : ""
+        } 吗？删除后将无法恢复，同组 DSR 试验计数也将重新计算。`}
+        confirmLabel="确认删除"
+        tone="danger"
+        pending={deleteExpMutation.isPending}
+        onCancel={() => setPendingDeleteExp(null)}
+        onConfirm={() => {
+          if (!pendingDeleteExp) return;
+          const id = pendingDeleteExp.id;
+          setPendingDeleteExp(null);
+          deleteExpMutation.mutate(id);
+        }}
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -145,7 +175,7 @@ export const ExperimentTrackerSection: React.FC = () => {
               type="button"
               aria-label="切换排序方向"
               onClick={() => setExpSortDir((prev) => (prev === "desc" ? "asc" : "desc"))}
-              className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               {expSortDir === "desc" ? "降序 ↓" : "升序 ↑"}
             </button>
@@ -155,20 +185,21 @@ export const ExperimentTrackerSection: React.FC = () => {
               type="checkbox"
               checked={currentDatasetOnly}
               onChange={(e) => setCurrentDatasetOnly(e.target.checked)}
+              className="accent-slate-900"
             />
             仅看当前数据集实验
           </label>
         </div>
       </div>
 
-      {(experimentsQuery.data?.groups ?? []).length === 0 ? (
+      {sortedGroups.length === 0 ? (
         <p className="mt-3 text-xs text-slate-500">
           暂无已保存的研究实验。勾选上方「完成后写入实验库并计算 DSR」后运行回测或 Walk-Forward 即可记录。
         </p>
       ) : (
         <div className="mt-3 space-y-3">
-          {(experimentsQuery.data?.groups ?? []).map((grp) => {
-            const sortedExps = sortExperiments(grp.experiments ?? [], expSortField, expSortDir);
+          {sortedGroups.map((grp) => {
+            const sortedExps = grp.sortedExperiments;
             const renderSortTh = (
               field: ExpSortField,
               label: string,
@@ -255,7 +286,7 @@ export const ExperimentTrackerSection: React.FC = () => {
                       {sortedExps.map((exp) => {
                         const m = (exp.metrics as Record<string, unknown>) ?? {};
                         return (
-                          <tr key={String(exp.id)}>
+                          <tr key={String(exp.id)} className="hover:bg-white/70">
                             <td className="py-1.5 font-mono text-slate-500">#{exp.id}</td>
                             <td
                               className="whitespace-nowrap py-1.5 pr-3 font-mono text-slate-600"
@@ -288,7 +319,12 @@ export const ExperimentTrackerSection: React.FC = () => {
                               {exp.id != null && (
                                 <button
                                   type="button"
-                                  onClick={() => deleteExpMutation.mutate(exp.id!)}
+                                  onClick={() =>
+                                    setPendingDeleteExp({
+                                      id: exp.id!,
+                                      tag: exp.tag || undefined,
+                                    })
+                                  }
                                   className="text-red-600 hover:underline"
                                 >
                                   删除

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, AlertTriangle, CheckCircle2, Ban } from "lucide-react";
+import { X, AlertTriangle, CheckCircle2, Ban, RefreshCw } from "lucide-react";
 import {
   ApiError,
   confirmFrontTrades,
@@ -19,6 +19,8 @@ interface OrderConfirmModalProps {
   releaseId: number;
   versionTag: string;
   isIntradayPreview: boolean;
+  hasNewerRelease?: boolean;
+  onRefreshForNewRelease?: () => void;
   order: ActionableOrderView | null;
   onClose: () => void;
   onSuccess: () => void;
@@ -32,6 +34,8 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
   releaseId,
   versionTag,
   isIntradayPreview,
+  hasNewerRelease = false,
+  onRefreshForNewRelease,
   order,
   onClose,
   onSuccess,
@@ -76,7 +80,17 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
   const parsedShares = Number.parseInt(sharesInput, 10);
   const parsedPrice = Number.parseFloat(priceInput);
 
+  const versionConflict = hasNewerRelease || errorMsg.includes("活跃发布版本已变更");
+
+  const handleRefreshNewRelease = () => {
+    onClose();
+    onRefreshForNewRelease?.();
+  };
+
   const validationError = (() => {
+    if (hasNewerRelease) {
+      return `后台已发布更新的生产版本（当前快照来自 ${versionTag}），旧版本建议单已锁定；请先点击「按新版本重算」后再确认成交。`;
+    }
     if (isIntradayPreview) {
       return "14:30 前盘中预览态已锁定，禁止确认成交。";
     }
@@ -265,16 +279,27 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
                 >
                   取消
                 </button>
-                <button
-                  type="button"
-                  onClick={handleSkip}
-                  disabled={submitting}
-                  data-testid="skip-order-btn"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-800 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer disabled:opacity-40"
-                >
-                  <Ban className="w-3.5 h-3.5" />
-                  {submitting ? "提交中..." : "确认跳过"}
-                </button>
+                {versionConflict && onRefreshForNewRelease ? (
+                  <button
+                    type="button"
+                    onClick={handleRefreshNewRelease}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    按新版本重算
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSkip}
+                    disabled={submitting || hasNewerRelease}
+                    data-testid="skip-order-btn"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-800 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer disabled:opacity-40"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    {submitting ? "提交中..." : "确认跳过"}
+                  </button>
+                )}
               </div>
             </>
           ) : (
@@ -358,18 +383,30 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
                 >
                   取消
                 </button>
-                <button
-                  type="button"
-                  onClick={handleConfirm}
-                  disabled={Boolean(validationError) || submitting}
-                  data-testid="submit-confirm-btn"
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    isBuy ? "bg-red-600 hover:bg-red-700" : "bg-green-600 hover:bg-green-700"
-                  }`}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {submitting ? "提交中..." : "确认成交入账"}
-                </button>
+                {versionConflict && onRefreshForNewRelease ? (
+                  <button
+                    type="button"
+                    onClick={handleRefreshNewRelease}
+                    data-testid="modal-refresh-release-btn"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    按新版本重算
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleConfirm}
+                    disabled={Boolean(validationError) || submitting}
+                    data-testid="submit-confirm-btn"
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isBuy ? "bg-red-600 hover:bg-red-700" : "bg-green-600 hover:bg-green-700"
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {submitting ? "提交中..." : "确认成交入账"}
+                  </button>
+                )}
               </div>
             </>
           )}

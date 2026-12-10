@@ -51,7 +51,7 @@ export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = ({
       { label: "交易笔数", value: String(m.trade_count ?? "-") },
     ];
     return (
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-bold text-slate-900">
           回测结果汇总（{String(currentResult.start_date)} ~ {String(currentResult.end_date)} ·{" "}
           {String(currentResult.version_tag || currentResult.source)}）
@@ -74,7 +74,7 @@ export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = ({
   if (activeTab === "compare_fills") {
     const rows = (currentResult.rows as Array<Record<string, unknown>>) ?? [];
     return (
-      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-bold text-slate-900">执行差距 4 变体对照</h2>
         <p className="text-xs text-slate-600">{String(currentResult.summary ?? "")}</p>
         {compareBarOption && (
@@ -115,7 +115,7 @@ export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = ({
   if (activeTab === "sensitivity") {
     const rows = (currentResult.rows as Array<Record<string, unknown>>) ?? [];
     return (
-      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-bold text-slate-900">参数敏感性稳定性矩阵</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -152,7 +152,7 @@ export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = ({
   if (activeTab === "factor_lab") {
     const metrics = (currentResult.factor_metrics as Array<Record<string, unknown>>) ?? [];
     return (
-      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-bold text-slate-900">Factor Lab 因子有效性体检</h2>
         <p className="rounded-lg bg-amber-50 p-2.5 text-xs text-amber-900">
           {String(currentResult.verdict ?? "完成因子体检")}
@@ -191,7 +191,7 @@ export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = ({
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
       <h2 className="text-sm font-bold text-slate-900">Walk-Forward 滚动样本外验证</h2>
       <div className="grid grid-cols-2 gap-2.5 text-xs md:grid-cols-4">
         <div className="rounded-lg bg-slate-50 p-2.5">

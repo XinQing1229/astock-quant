@@ -20,6 +20,42 @@ interface FrontLayoutProps {
   children: React.ReactNode;
 }
 
+const SnapshotAgeTimer: React.FC<{
+  generatedAt: string;
+  asOfDate?: string;
+  ageSeconds: number;
+}> = ({ generatedAt, asOfDate, ageSeconds }) => {
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+
+  useEffect(() => {
+    setElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 15);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [generatedAt, ageSeconds]);
+
+  return (
+    <div
+      className="hidden sm:flex items-center gap-1.5 text-[11px] text-white/75"
+      title={`行情截至：${asOfDate || "-"} | 报告生成于：${generatedAt.slice(0, 19).replace("T", " ")}`}
+    >
+      <Clock className="w-3.5 h-3.5 opacity-70" />
+      {asOfDate && <span className="font-mono text-white/90">{asOfDate}</span>}
+      <span className="text-white/40">·</span>
+      <span>{formatAgeSeconds(ageSeconds + elapsedSec)}</span>
+    </div>
+  );
+};
+
+const preloadReviewPage = () => {
+  void import("../../pages/front/ReviewPage");
+};
+
+const preloadLookupPage = () => {
+  void import("../../pages/front/SymbolLookupPage");
+};
+
 export const FrontLayout: React.FC<FrontLayoutProps> = ({
   account,
   onAccountChange,
@@ -39,18 +75,6 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
   const isReview = location.pathname.startsWith("/front/review");
   const isLookup = location.pathname.startsWith("/front/lookup");
   const isPreclose = !isReview && !isLookup;
-  const [elapsedSec, setElapsedSec] = useState<number>(0);
-
-  useEffect(() => {
-    setElapsedSec(0);
-    if (!generatedAt) return;
-    const timer = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 15);
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [generatedAt, ageSeconds]);
-
-  const liveAgeSeconds = ageSeconds + elapsedSec;
 
   return (
     <div
@@ -113,6 +137,8 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
             </Link>
             <Link
               to={`/front/review?account=${account}`}
+              onMouseEnter={preloadReviewPage}
+              onFocus={preloadReviewPage}
               className={`px-3 py-1 rounded text-xs font-medium transition ${
                 isReview
                   ? "bg-white text-slate-900"
@@ -124,6 +150,8 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
             <Link
               to={`/front/lookup?account=${account}`}
               data-testid="nav-front-lookup"
+              onMouseEnter={preloadLookupPage}
+              onFocus={preloadLookupPage}
               className={`px-3 py-1 rounded text-xs font-medium transition ${
                 isLookup
                   ? "bg-white text-slate-900"
@@ -137,19 +165,11 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
         rightSlot={
           <>
             {generatedAt && (
-              <div
-                className="hidden sm:flex items-center gap-1.5 text-[11px] text-white/75"
-                title={`行情截至：${asOfDate || "-"} | 报告生成于：${generatedAt.slice(0, 19).replace("T", " ")}`}
-              >
-                <Clock className="w-3.5 h-3.5 opacity-70" />
-                {asOfDate && (
-                  <span className="font-mono text-white/90">
-                    {asOfDate}
-                  </span>
-                )}
-                <span className="text-white/40">·</span>
-                <span>{formatAgeSeconds(liveAgeSeconds)}</span>
-              </div>
+              <SnapshotAgeTimer
+                generatedAt={generatedAt}
+                asOfDate={asOfDate}
+                ageSeconds={ageSeconds}
+              />
             )}
             <div className="inline-flex rounded-md bg-black/20 p-0.5 text-[11px] font-medium">
               <button

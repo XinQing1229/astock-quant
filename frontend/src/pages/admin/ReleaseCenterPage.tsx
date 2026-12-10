@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
@@ -23,6 +24,7 @@ type ConfigTab = "strategy" | "profiles" | "universe";
 
 export const ReleaseCenterPage: React.FC = () => {
   const qc = useQueryClient();
+  const location = useLocation();
   const [activeTab, setActiveTab] = useState<ConfigTab>("strategy");
   const [selectedProfile, setSelectedProfile] = useState<string>("aggressive");
   const [strategyLocal, setStrategyLocal] = useState<Record<string, unknown>>({});
@@ -64,22 +66,33 @@ export const ReleaseCenterPage: React.FC = () => {
     queryFn: ({ signal }) => fetchAdminReleaseAudit(signal),
   });
 
+  const syncFromDraft = (draftData: NonNullable<typeof draftQuery.data>) => {
+    setStrategyLocal({ ...(draftData.strategy_json ?? {}) });
+    const rawProfiles = (draftData.profiles_json ?? {}) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    setProfilesLocal(rawProfiles);
+    const profileKeys = Object.keys(rawProfiles);
+    if (profileKeys.length > 0 && !rawProfiles[selectedProfile]) {
+      setSelectedProfile(profileKeys[0]);
+    }
+    setUniverseLocal({ ...(draftData.universe_spec_json ?? {}) });
+    setDirty(false);
+  };
+
   useEffect(() => {
     if (draftQuery.data) {
-      setStrategyLocal({ ...(draftQuery.data.strategy_json ?? {}) });
-      const rawProfiles = (draftQuery.data.profiles_json ?? {}) as Record<
-        string,
-        Record<string, unknown>
-      >;
-      setProfilesLocal(rawProfiles);
-      const profileKeys = Object.keys(rawProfiles);
-      if (profileKeys.length > 0 && !rawProfiles[selectedProfile]) {
-        setSelectedProfile(profileKeys[0]);
-      }
-      setUniverseLocal({ ...(draftQuery.data.universe_spec_json ?? {}) });
-      setDirty(false);
+      syncFromDraft(draftQuery.data);
     }
   }, [draftQuery.data]);
+
+  useEffect(() => {
+    if (location.hash === "#release-diff") {
+      const el = document.getElementById("release-diff");
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [location.hash]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -173,12 +186,72 @@ export const ReleaseCenterPage: React.FC = () => {
     onError: (err) => showError(err, "回滚失败"),
   });
 
+  // Derive changed fields & production baseline values per tab for inline diff highlights
+  const { strategyDiff, profileDiff, universeDiff } = useMemo(() => {
+    const sChanged = new Set<string>();
+    const sBase: Record<string, unknown> = {};
+    const pChanged = new Set<string>();
+    const pBase: Record<string, unknown> = {};
+    const uChanged = new Set<string>();
+    const uBase: Record<string, unknown> = {};
+
+    for (const item of diffQuery.data?.items ?? []) {
+      if (item.section === "strategy") {
+        sChanged.add(item.path);
+        sBase[item.path] = item.old_value;
+      } else if (item.section === "profiles") {
+        const prefix = `${selectedProfile}.`;
+        if (item.path.startsWith(prefix)) {
+          const key = item.path.slice(prefix.length);
+          pChanged.add(key);
+          pBase[key] = item.old_value;
+        }
+      } else if (item.section === "universe" || item.section === "universe_spec") {
+        uChanged.add(item.path);
+        uBase[item.path] = item.old_value;
+      }
+    }
+
+    // Also mark locally edited (unsaved) fields against loaded draft
+    const origStrategy = (draftQuery.data?.strategy_json ?? {}) as Record<string, unknown>;
+    for (const k of Object.keys(strategyLocal)) {
+      if (JSON.stringify(strategyLocal[k]) !== JSON.stringify(origStrategy[k])) {
+        sChanged.add(k);
+        if (!(k in sBase)) sBase[k] = origStrategy[k];
+      }
+    }
+    const origProfile = ((draftQuery.data?.profiles_json ?? {}) as Record<
+      string,
+      Record<string, unknown>
+    >)[selectedProfile] ?? {};
+    const curProfile = profilesLocal[selectedProfile] ?? {};
+    for (const k of Object.keys(curProfile)) {
+      if (JSON.stringify(curProfile[k]) !== JSON.stringify(origProfile[k])) {
+        pChanged.add(k);
+        if (!(k in pBase)) pBase[k] = origProfile[k];
+      }
+    }
+    const origUniverse = (draftQuery.data?.universe_spec_json ?? {}) as Record<string, unknown>;
+    for (const k of Object.keys(universeLocal)) {
+      if (JSON.stringify(universeLocal[k]) !== JSON.stringify(origUniverse[k])) {
+        uChanged.add(k);
+        if (!(k in uBase)) uBase[k] = origUniverse[k];
+      }
+    }
+
+    return {
+      strategyDiff: { changed: sChanged, base: sBase },
+      profileDiff: { changed: pChanged, base: pBase },
+      universeDiff: { changed: uChanged, base: uBase },
+    };
+  }, [diffQuery.data?.items, draftQuery.data, strategyLocal, profilesLocal, universeLocal, selectedProfile]);
+
   const schema = schemaQuery.data;
   const draft = draftQuery.data;
   const profileKeys = Object.keys(profilesLocal);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 pb-16">
       <FeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
       <ConfirmDialog
         open={Boolean(confirmAction)}
@@ -209,11 +282,19 @@ export const ReleaseCenterPage: React.FC = () => {
       />
 
       {/* Draft Parameter Editor */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-900">草稿参数编辑器</h2>
-            <p className="text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900">草稿参数编辑器</h2>
+              {dirty && (
+                <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                  有未保存修改
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
               所有修改仅保存在草稿（修订号 r{draft?.revision ?? "-"}），不会影响正在运行的生产决策，直到显式点击「发布到生产」。
             </p>
           </div>
@@ -224,7 +305,7 @@ export const ReleaseCenterPage: React.FC = () => {
                 void draftQuery.refetch();
                 void diffQuery.refetch();
               }}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
             >
               重新加载草稿
             </button>
@@ -232,7 +313,7 @@ export const ReleaseCenterPage: React.FC = () => {
               type="button"
               disabled={resetDraftMut.isPending}
               onClick={() => setConfirmAction({ kind: "reset_draft" })}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
             >
               重置为生产版本
             </button>
@@ -240,41 +321,62 @@ export const ReleaseCenterPage: React.FC = () => {
               type="button"
               disabled={saveDraftMut.isPending || !dirty}
               onClick={() => saveDraftMut.mutate()}
-              className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+              className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"
             >
               {saveDraftMut.isPending ? "保存中..." : "保存草稿"}
             </button>
           </div>
         </div>
 
-        <div className="mb-4 flex gap-2 border-b border-slate-100 pb-2">
+        <div className="mb-4 flex gap-1.5 border-b border-slate-200 pb-2.5">
           {(
             [
-              ["strategy", "策略与因子"],
-              ["profiles", "风控档位"],
-              ["universe", "标的池过滤规则"],
+              ["strategy", "策略与因子", strategyDiff.changed.size],
+              ["profiles", "风控档位", profileDiff.changed.size],
+              ["universe", "标的池过滤规则", universeDiff.changed.size],
             ] as const
-          ).map(([key, label]) => (
+          ).map(([key, label, changedCount]) => (
             <button
               key={key}
               type="button"
               onClick={() => setActiveTab(key)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
                 activeTab === key
                   ? "bg-slate-900 text-white"
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
             >
-              {label}
+              <span>{label}</span>
+              {changedCount > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
+                    activeTab === key
+                      ? "bg-amber-400 text-slate-900"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {changedCount}
+                </span>
+              )}
             </button>
           ))}
         </div>
+
+        {!schema && schemaQuery.isLoading && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-14 animate-pulse rounded-lg bg-slate-100" />
+            ))}
+          </div>
+        )}
 
         {schema && activeTab === "strategy" && (
           <SchemaForm
             jsonSchema={schema.sections.strategy?.json_schema}
             groups={schema.ui_schema.strategy?.groups ?? []}
             value={strategyLocal}
+            changedFields={strategyDiff.changed}
+            baselineValues={strategyDiff.base}
             onChange={(next) => {
               setStrategyLocal(next);
               setDirty(true);
@@ -291,10 +393,10 @@ export const ReleaseCenterPage: React.FC = () => {
                   key={pk}
                   type="button"
                   onClick={() => setSelectedProfile(pk)}
-                  className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
                     selectedProfile === pk
                       ? "border-slate-900 bg-slate-900 text-white"
-                      : "border-slate-300 bg-white text-slate-700"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                   }`}
                 >
                   {pk}
@@ -306,6 +408,8 @@ export const ReleaseCenterPage: React.FC = () => {
                 jsonSchema={schema.sections.risk_profile?.json_schema}
                 groups={schema.ui_schema.risk_profile?.groups ?? []}
                 value={profilesLocal[selectedProfile]}
+                changedFields={profileDiff.changed}
+                baselineValues={profileDiff.base}
                 onChange={(next) => {
                   setProfilesLocal({ ...profilesLocal, [selectedProfile]: next });
                   setDirty(true);
@@ -320,6 +424,8 @@ export const ReleaseCenterPage: React.FC = () => {
             jsonSchema={schema.sections.universe?.json_schema}
             groups={schema.ui_schema.universe?.groups ?? []}
             value={universeLocal}
+            changedFields={universeDiff.changed}
+            baselineValues={universeDiff.base}
             onChange={(next) => {
               setUniverseLocal(next);
               setDirty(true);
@@ -347,6 +453,35 @@ export const ReleaseCenterPage: React.FC = () => {
           setConfirmAction({ kind: "rollback", releaseId, versionTag })
         }
       />
+
+      {/* Sticky Save Bar when local form edits are unsaved */}
+      {dirty && (
+        <div className="fixed bottom-4 left-1/2 z-40 flex w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 items-center justify-between gap-3 rounded-lg border border-amber-300 bg-slate-900 px-4 py-2.5 text-xs text-white shadow-xl">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-amber-400" />
+            <span>当前表单存在未保存的参数修改</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (draftQuery.data) syncFromDraft(draftQuery.data);
+              }}
+              className="rounded-md border border-white/20 px-2.5 py-1 text-xs text-white/80 transition hover:bg-white/10 hover:text-white"
+            >
+              放弃修改
+            </button>
+            <button
+              type="button"
+              disabled={saveDraftMut.isPending}
+              onClick={() => saveDraftMut.mutate()}
+              className="rounded-md bg-amber-400 px-3 py-1 text-xs font-semibold text-slate-900 transition hover:bg-amber-300 disabled:opacity-50"
+            >
+              {saveDraftMut.isPending ? "保存中..." : "立即保存草稿"}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

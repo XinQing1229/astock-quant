@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { AlertCircle, CheckCircle2, X } from "lucide-react";
 
 export interface FeedbackMessage {
   kind: "ok" | "err";
@@ -14,23 +15,40 @@ export const FeedbackBanner: React.FC<FeedbackBannerProps> = ({
   feedback,
   onDismiss,
 }) => {
+  useEffect(() => {
+    if (!feedback || feedback.kind !== "ok") return;
+    const timer = window.setTimeout(() => {
+      onDismiss();
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [feedback, onDismiss]);
+
   if (!feedback) return null;
+
+  const isOk = feedback.kind === "ok";
   return (
     <div
       role="status"
-      className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
-        feedback.kind === "ok"
-          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-          : "border-red-200 bg-red-50 text-red-700"
+      aria-live={isOk ? "polite" : "assertive"}
+      className={`fixed right-4 top-16 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-4 py-3 text-xs shadow-lg backdrop-blur-xs ${
+        isOk
+          ? "border-emerald-200 border-l-2 border-l-emerald-600 bg-white/95 text-emerald-900"
+          : "border-red-200 border-l-2 border-l-red-600 bg-red-50/95 text-red-900"
       }`}
     >
-      <span>{feedback.text}</span>
+      {isOk ? (
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+      ) : (
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+      )}
+      <span className="flex-1 leading-relaxed">{feedback.text}</span>
       <button
         type="button"
         onClick={onDismiss}
-        className="shrink-0 text-xs underline opacity-75 hover:opacity-100 cursor-pointer"
+        aria-label="关闭提示"
+        className="shrink-0 rounded p-0.5 opacity-60 transition hover:bg-black/5 hover:opacity-100 cursor-pointer"
       >
-        关闭
+        <X className="h-3.5 w-3.5" />
       </button>
     </div>
   );

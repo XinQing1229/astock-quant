@@ -1,5 +1,5 @@
 import React from "react";
-import { NavLink } from "react-router-dom";
+import { Link, NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { fetchAdminDraftDiff, fetchAdminHealth } from "../../api/client";
 import { AppHeader } from "../common/AppHeader";
@@ -17,28 +17,30 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   const healthQuery = useQuery({
     queryKey: ["admin-health"],
     queryFn: ({ signal }) => fetchAdminHealth(signal),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
   });
 
   const diffQuery = useQuery({
     queryKey: ["admin-draft-diff"],
     queryFn: ({ signal }) => fetchAdminDraftDiff(signal),
-    refetchInterval: 15_000,
+    refetchInterval: 60_000,
   });
 
   const activeRelease = healthQuery.data?.active_release;
   const maint = healthQuery.data?.maintenance;
   const totalChanges = diffQuery.data?.total_changes ?? 0;
+  const activeJobsCount =
+    (healthQuery.data?.running_jobs ?? 0) + (healthQuery.data?.queued_jobs ?? 0);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[#F7F8FA] text-slate-900">
       <AppHeader
         testId="admin-header"
         workspace="admin"
         badge={
           <span
             data-testid="admin-badge"
-            className="rounded-md border border-slate-600 bg-slate-700 px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-amber-200"
+            className="rounded border border-slate-600 bg-slate-700 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-200"
           >
             ADMIN 后台
           </span>
@@ -47,42 +49,56 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           <>
             <span
               data-testid="active-release-badge"
-              className="rounded bg-black/20 px-2 py-0.5 font-mono text-xs text-emerald-200"
+              className="rounded bg-black/20 px-2 py-0.5 font-mono text-[11px] text-emerald-200"
             >
               生产版本：{activeRelease ? activeRelease.version_tag : "未初始化"}
             </span>
             {maint?.in_maintenance && (
-              <span className="rounded-md bg-red-600 px-2 py-0.5 text-xs font-semibold text-white">
+              <span className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white">
                 维护模式中
               </span>
             )}
           </>
         }
         rightSlot={
-          <span
+          <Link
+            to="/admin/releases#release-diff"
             data-testid="draft-changes-badge"
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+            title={totalChanges > 0 ? "点击前往发布治理中心查看差异并发布" : "当前无未发布变更"}
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition ${
               totalChanges > 0
-                ? "bg-amber-400/20 text-amber-200 ring-1 ring-inset ring-amber-400/40"
-                : "bg-black/20 text-slate-300"
+                ? "bg-amber-400/20 text-amber-200 ring-1 ring-inset ring-amber-400/40 hover:bg-amber-400/30"
+                : "bg-black/20 text-slate-300 hover:bg-black/30 hover:text-white"
             }`}
           >
-            草稿未发布变更：{totalChanges} 项
-          </span>
+            {totalChanges > 0 && (
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-300" aria-hidden="true" />
+            )}
+            <span>草稿未发布变更：{totalChanges} 项</span>
+          </Link>
         }
         subNav={NAV_ITEMS.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
             className={({ isActive }) =>
-              `whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
+              `inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
                 isActive
-                  ? "bg-white text-slate-900 shadow-sm"
+                  ? "bg-white text-slate-900"
                   : "text-white/80 hover:bg-white/10 hover:text-white"
               }`
             }
           >
-            {item.label}
+            <span>{item.label}</span>
+            {item.to === "/admin/ops" && activeJobsCount > 0 && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-slate-900"
+                title={`当前有 ${activeJobsCount} 个排队/运行中任务`}
+              >
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-600" />
+                {activeJobsCount}
+              </span>
+            )}
           </NavLink>
         ))}
       />

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useDeferredValue, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   addDraftUniverseSymbol,
@@ -9,6 +9,7 @@ import {
   toggleDraftUniverseRegime,
   type DraftSymbolItem,
 } from "../../api/client";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { FeedbackBanner, type FeedbackMessage } from "../../components/common/FeedbackBanner";
 
 const PAGE_SIZE = 100;
@@ -22,6 +23,11 @@ export const UniversePage: React.FC = () => {
   const [newRegime, setNewRegime] = useState(true);
   const [presetInput, setPresetInput] = useState("hs300,zz500");
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: "decouple" }
+    | { kind: "remove"; code: string; name?: string }
+    | null
+  >(null);
 
   const draftQuery = useQuery({
     queryKey: ["admin-draft"],
@@ -123,8 +129,9 @@ export const UniversePage: React.FC = () => {
   });
 
   const items: DraftSymbolItem[] = draftQuery.data?.resolved_universe_json ?? [];
+  const deferredSearch = useDeferredValue(search);
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     if (!q) return items;
     return items.filter(
       (it) =>
@@ -133,7 +140,7 @@ export const UniversePage: React.FC = () => {
           .toLowerCase()
           .includes(q)
     );
-  }, [items, search]);
+  }, [items, deferredSearch]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -141,11 +148,40 @@ export const UniversePage: React.FC = () => {
   const pageItems = filtered.slice(pageStart, pageStart + PAGE_SIZE);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={
+          confirmAction?.kind === "decouple"
+            ? "确认批量解耦非防御 ETF"
+            : `确认移除草稿标的 ${confirmAction?.code ?? ""}`
+        }
+        description={
+          confirmAction?.kind === "decouple"
+            ? "该操作将从草稿股票池中批量移除所有非防御型权益 ETF（仅保留防御型 ETF）。变更仅作用于草稿，发布前不会影响生产。"
+            : `确认从草稿股票池中移除 ${confirmAction?.code ?? ""}${
+                confirmAction?.name ? ` (${confirmAction.name})` : ""
+              } 吗？若当前持有该标的，发布后将自动进入保护态。`
+        }
+        confirmLabel={confirmAction?.kind === "decouple" ? "确认解耦" : "确认移除"}
+        tone="danger"
+        pending={decoupleMut.isPending || removeMut.isPending}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (!confirmAction) return;
+          const action = confirmAction;
+          setConfirmAction(null);
+          if (action.kind === "decouple") {
+            decoupleMut.mutate();
+          } else {
+            removeMut.mutate(action.code);
+          }
+        }}
+      />
 
       {/* Batch Operations & Async Jobs */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
         <h2 className="mb-1 text-base font-bold text-slate-900">
           草稿股票池管理（共 {items.length} 只 · 修订号 r{draftQuery.data?.revision ?? "-"}）
         </h2>
@@ -155,7 +191,7 @@ export const UniversePage: React.FC = () => {
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Manual Add */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3.5">
             <h3 className="mb-2 text-xs font-semibold text-slate-700">手动添加标的到草稿池</h3>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -163,20 +199,21 @@ export const UniversePage: React.FC = () => {
                 placeholder="代码 (如 600519)"
                 value={newCode}
                 onChange={(e) => setNewCode(e.target.value)}
-                className="w-32 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                className="w-32 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-slate-900 focus:outline-none"
               />
               <input
                 type="text"
                 placeholder="名称 (可选)"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                className="w-36 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
               />
               <label className="flex items-center gap-1.5 text-xs text-slate-700">
                 <input
                   type="checkbox"
                   checked={newRegime}
                   onChange={(e) => setNewRegime(e.target.checked)}
+                  className="accent-slate-900"
                 />
                 跟随大盘择时
               </label>
@@ -184,7 +221,7 @@ export const UniversePage: React.FC = () => {
                 type="button"
                 disabled={addMut.isPending || !newCode.trim()}
                 onClick={() => addMut.mutate()}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"
               >
                 加入草稿池
               </button>
@@ -192,14 +229,14 @@ export const UniversePage: React.FC = () => {
           </div>
 
           {/* Preset Sync & Screening */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3.5">
             <h3 className="mb-2 text-xs font-semibold text-slate-700">批量同步、ETF 解耦与排雷</h3>
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={presetInput}
                 onChange={(e) => setPresetInput(e.target.value)}
-                className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                className="w-36 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-slate-900 focus:outline-none"
                 placeholder="hs300,zz500"
               />
               <button
@@ -217,15 +254,15 @@ export const UniversePage: React.FC = () => {
                     },
                   })
                 }
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
               >
                 同步预设到草稿
               </button>
               <button
                 type="button"
                 disabled={decoupleMut.isPending}
-                onClick={() => decoupleMut.mutate()}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                onClick={() => setConfirmAction({ kind: "decouple" })}
+                className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 transition hover:bg-amber-100"
               >
                 解耦非防御 ETF
               </button>
@@ -238,7 +275,7 @@ export const UniversePage: React.FC = () => {
                     payload: { draft_id: "default" },
                   })
                 }
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
               >
                 基本面排雷
               </button>
@@ -251,7 +288,7 @@ export const UniversePage: React.FC = () => {
                     payload: { start_date: "2020-01-01" },
                   })
                 }
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
               >
                 回填 PIT 快照
               </button>
@@ -261,7 +298,7 @@ export const UniversePage: React.FC = () => {
       </section>
 
       {/* Symbol List */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-slate-800">
             当前草稿标的明细（共 {filtered.length} / {items.length} 只，第 {safePage}/{totalPages} 页）
@@ -274,13 +311,13 @@ export const UniversePage: React.FC = () => {
               setSearch(e.target.value);
               setPage(1);
             }}
-            className="w-56 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+            className="w-56 rounded-md border border-slate-200 px-3 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
           />
         </div>
 
         <div className="max-h-[460px] overflow-auto">
           <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 bg-slate-50 text-slate-600">
+            <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
               <tr>
                 <th className="px-3 py-2">代码</th>
                 <th className="px-3 py-2">名称</th>
@@ -291,43 +328,61 @@ export const UniversePage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {pageItems.map((it) => (
-                <tr key={it.code}>
-                  <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">{it.code}</td>
-                  <td className="px-3 py-1.5 text-slate-700">{it.name || "-"}</td>
-                  <td className="px-3 py-1.5 font-mono text-slate-500">{it.asset_type || "-"}</td>
-                  <td className="px-3 py-1.5 font-mono">
-                    {it.limit_pct ? `${(it.limit_pct * 100).toFixed(0)}%` : "-"}
-                  </td>
-                  <td className="px-3 py-1.5">
-                    <button
-                      type="button"
-                      disabled={toggleMut.isPending}
-                      onClick={() =>
-                        toggleMut.mutate({ code: it.code, nextVal: !it.use_market_regime })
-                      }
-                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                        it.use_market_regime
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-slate-100 text-slate-600"
-                      }`}
-                    >
-                      {it.use_market_regime ? "已开启" : "已关闭"}
-                    </button>
-                  </td>
-                  <td className="px-3 py-1.5 text-right">
-                    <button
-                      type="button"
-                      disabled={removeMut.isPending}
-                      onClick={() => removeMut.mutate(it.code)}
-                      className="text-xs text-red-600 hover:underline"
-                    >
-                      移除
-                    </button>
+              {draftQuery.isLoading && items.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                    正在加载草稿股票池...
                   </td>
                 </tr>
-              ))}
-              {filtered.length === 0 && (
+              ) : (
+                pageItems.map((it) => (
+                  <tr key={it.code} className="hover:bg-slate-50/70">
+                    <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">
+                      {it.code}
+                    </td>
+                    <td className="px-3 py-1.5 text-slate-700">{it.name || "-"}</td>
+                    <td className="px-3 py-1.5 font-mono text-slate-500">
+                      {it.asset_type || "-"}
+                    </td>
+                    <td className="px-3 py-1.5 font-mono">
+                      {it.limit_pct ? `${(it.limit_pct * 100).toFixed(0)}%` : "-"}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <button
+                        type="button"
+                        disabled={toggleMut.isPending}
+                        onClick={() =>
+                          toggleMut.mutate({ code: it.code, nextVal: !it.use_market_regime })
+                        }
+                        className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                          it.use_market_regime
+                            ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200/80"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        {it.use_market_regime ? "已开启" : "已关闭"}
+                      </button>
+                    </td>
+                    <td className="px-3 py-1.5 text-right">
+                      <button
+                        type="button"
+                        disabled={removeMut.isPending}
+                        onClick={() =>
+                          setConfirmAction({
+                            kind: "remove",
+                            code: it.code,
+                            name: it.name || undefined,
+                          })
+                        }
+                        className="text-xs text-red-600 hover:underline"
+                      >
+                        移除
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+              {!draftQuery.isLoading && filtered.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
                     暂无匹配的标的
@@ -341,14 +396,15 @@ export const UniversePage: React.FC = () => {
         {totalPages > 1 && (
           <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-600">
             <span>
-              当前展示第 {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filtered.length)} 条，共 {filtered.length} 条
+              当前展示第 {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filtered.length)} 条，共{" "}
+              {filtered.length} 条
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled={safePage <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="rounded border border-slate-300 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+                className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
               >
                 上一页
               </button>
@@ -356,7 +412,7 @@ export const UniversePage: React.FC = () => {
                 type="button"
                 disabled={safePage >= totalPages}
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="rounded border border-slate-300 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+                className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
               >
                 下一页
               </button>

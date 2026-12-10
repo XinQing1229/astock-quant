@@ -1,9 +1,16 @@
 import React, { Suspense, lazy } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { PreclosePage } from "./pages/front/PreclosePage";
-import { ReviewPage } from "./pages/front/ReviewPage";
-import { SymbolLookupPage } from "./pages/front/SymbolLookupPage";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
+
+const ReviewPage = lazy(() =>
+  import("./pages/front/ReviewPage").then((m) => ({ default: m.ReviewPage }))
+);
+const SymbolLookupPage = lazy(() =>
+  import("./pages/front/SymbolLookupPage").then((m) => ({
+    default: m.SymbolLookupPage,
+  }))
+);
 
 const AdminLayout = lazy(() =>
   import("./components/admin/AdminLayout").then((m) => ({ default: m.AdminLayout }))
@@ -27,15 +34,15 @@ const ResearchLabPage = lazy(() =>
   import("./pages/admin/ResearchLabPage").then((m) => ({ default: m.ResearchLabPage }))
 );
 
-const AdminFallback: React.FC = () => (
+const PageFallback: React.FC<{ label?: string }> = ({ label = "正在加载页面..." }) => (
   <div className="flex min-h-[240px] items-center justify-center text-xs text-slate-500">
-    正在加载管理后台模块...
+    {label}
   </div>
 );
 
 const AdminRoutes: React.FC = () => (
   <ErrorBoundary scopeLabel="管理后台">
-    <Suspense fallback={<AdminFallback />}>
+    <Suspense fallback={<PageFallback label="正在加载管理后台模块..." />}>
       <AdminLayout>
         <Routes>
           <Route index element={<Navigate to="/admin/releases" replace />} />
@@ -58,8 +65,22 @@ export const AppRouter: React.FC = () => {
     <Routes>
       <Route path="/" element={<Navigate to="/front" replace />} />
       <Route path="/front" element={<PreclosePage />} />
-      <Route path="/front/review" element={<ReviewPage />} />
-      <Route path="/front/lookup" element={<SymbolLookupPage />} />
+      <Route
+        path="/front/review"
+        element={
+          <Suspense fallback={<PageFallback label="正在加载盘后复盘..." />}>
+            <ReviewPage />
+          </Suspense>
+        }
+      />
+      <Route
+        path="/front/lookup"
+        element={
+          <Suspense fallback={<PageFallback label="正在加载个股查询..." />}>
+            <SymbolLookupPage />
+          </Suspense>
+        }
+      />
       <Route path="/admin/*" element={<AdminRoutes />} />
       <Route path="*" element={<Navigate to="/front" replace />} />
     </Routes>

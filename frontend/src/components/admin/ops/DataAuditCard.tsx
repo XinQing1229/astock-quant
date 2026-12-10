@@ -39,7 +39,7 @@ export const DataAuditCard: React.FC<DataAuditCardProps> = ({
   }, [audit?.issues, severityFilter]);
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="rounded-lg border border-slate-200 bg-white p-5">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-base font-bold text-slate-900">数据质量审计</h2>
         <div className="flex gap-1.5">

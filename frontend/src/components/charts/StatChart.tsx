@@ -1,12 +1,11 @@
 import React, { useEffect, useRef } from "react";
 import * as echarts from "echarts/core";
-import { BarChart, HeatmapChart, LineChart } from "echarts/charts";
+import { BarChart, LineChart } from "echarts/charts";
 import {
   GridComponent,
   LegendComponent,
   MarkLineComponent,
   TooltipComponent,
-  VisualMapComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import type { EChartsCoreOption } from "echarts/core";
@@ -15,12 +14,10 @@ import { canRenderCanvas } from "./canvasUtils";
 echarts.use([
   LineChart,
   BarChart,
-  HeatmapChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
   MarkLineComponent,
-  VisualMapComponent,
   CanvasRenderer,
 ]);
 
@@ -45,15 +42,23 @@ export const StatChart: React.FC<StatChartProps> = ({
     const chart = echarts.init(el);
     instanceRef.current = chart;
 
+    let rafId: number | null = null;
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
-            chart.resize();
+            if (rafId !== null) return;
+            rafId = window.requestAnimationFrame(() => {
+              rafId = null;
+              chart.resize();
+            });
           })
         : null;
     ro?.observe(el);
 
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
       ro?.disconnect();
       chart.dispose();
       instanceRef.current = null;

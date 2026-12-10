@@ -18,16 +18,16 @@ export const ReleaseHistoryCards: React.FC<ReleaseHistoryCardsProps> = ({
   rollbackPending,
   onRequestRollback,
 }) => (
-  <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="mb-3 flex items-center justify-between">
+  <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+    <section className="rounded-lg border border-slate-200 bg-white p-5">
+      <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="text-base font-bold text-slate-900">历史版本与一键回滚</h2>
         <input
           type="text"
           placeholder="可选：回滚原因备注"
           value={rollbackNote}
           onChange={(e) => onRollbackNoteChange(e.target.value)}
-          className="w-44 rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+          className="w-44 rounded-md border border-slate-200 px-2.5 py-1 text-xs focus:border-slate-900 focus:outline-none"
         />
       </div>
       <div className="overflow-x-auto">
@@ -43,7 +43,7 @@ export const ReleaseHistoryCards: React.FC<ReleaseHistoryCardsProps> = ({
           </thead>
           <tbody className="divide-y divide-slate-100">
             {releases.map((rel) => (
-              <tr key={rel.release_id}>
+              <tr key={rel.release_id} className="hover:bg-slate-50/70">
                 <td className="py-2 pr-3 font-mono font-semibold">
                   {rel.version_tag}{" "}
                   {rel.is_active && (
@@ -63,7 +63,7 @@ export const ReleaseHistoryCards: React.FC<ReleaseHistoryCardsProps> = ({
                       type="button"
                       disabled={rollbackPending}
                       onClick={() => onRequestRollback(rel.release_id, rel.version_tag)}
-                      className="rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 transition hover:bg-red-100"
                     >
                       回滚到此版
                     </button>
@@ -76,11 +76,11 @@ export const ReleaseHistoryCards: React.FC<ReleaseHistoryCardsProps> = ({
       </div>
     </section>
 
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="rounded-lg border border-slate-200 bg-white p-5">
       <h2 className="mb-3 text-base font-bold text-slate-900">发布与回滚审计日志</h2>
       <div className="max-h-72 overflow-y-auto">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 text-slate-500">
+          <thead className="sticky top-0 border-b border-slate-200 bg-white text-slate-500">
             <tr>
               <th className="py-2 pr-2">动作</th>
               <th className="py-2 pr-2">版本流转</th>
@@ -90,7 +90,7 @@ export const ReleaseHistoryCards: React.FC<ReleaseHistoryCardsProps> = ({
           </thead>
           <tbody className="divide-y divide-slate-100">
             {auditEntries.map((entry, i) => (
-              <tr key={entry.audit_id ?? i}>
+              <tr key={entry.audit_id ?? i} className="hover:bg-slate-50/70">
                 <td className="py-2 pr-2">
                   <span
                     className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${

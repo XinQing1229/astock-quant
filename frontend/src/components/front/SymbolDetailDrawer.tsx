@@ -31,7 +31,7 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
   onClose,
 }) => {
   const { data, isLoading, error } = useQuery({
-    queryKey: ["front-symbol-detail", code, account, mode],
+    queryKey: ["front-symbol-detail", code, account, mode, "snapshot"],
     queryFn: ({ signal }) => fetchFrontSymbolDetail(code!, account, mode, signal),
     enabled: Boolean(code),
   });

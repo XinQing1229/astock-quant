@@ -190,6 +190,8 @@ export const PreclosePage: React.FC = () => {
             orders={data.actionable_orders ?? []}
             selectedSymbol={selectedSymbol}
             isIntradayPreview={Boolean(data.is_intraday_preview)}
+            hasNewerRelease={Boolean(data.has_newer_release)}
+            onRefreshForNewRelease={triggerRefresh}
             onSelectSymbol={setSelectedSymbol}
             onOpenModal={(order, mode) => setModalState({ order, mode })}
           />
@@ -223,6 +225,8 @@ export const PreclosePage: React.FC = () => {
         releaseId={data?.release_id ?? 1}
         versionTag={data?.version_tag || "v1"}
         isIntradayPreview={Boolean(data?.is_intraday_preview)}
+        hasNewerRelease={Boolean(data?.has_newer_release)}
+        onRefreshForNewRelease={triggerRefresh}
         order={modalState?.order ?? null}
         onClose={() => setModalState(null)}
         onSuccess={() => {

@@ -19,7 +19,10 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
   publishPending,
   onPublish,
 }) => (
-  <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+  <section
+    id="release-diff"
+    className="scroll-mt-20 rounded-lg border border-slate-200 bg-white p-5"
+  >
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <div>
         <h2 className="text-base font-bold text-slate-900">
@@ -41,7 +44,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
     </div>
 
     {diff && (diff.protected_holdings_warning ?? []).length > 0 && (
-      <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+      <div className="mb-3 rounded-md border border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
         <strong>脱池持仓保护提醒：</strong>当前持仓标的{" "}
         <span className="font-mono">
           {(diff.protected_holdings_warning ?? []).join(", ")}
@@ -53,7 +56,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
     {diff && (diff.items ?? []).length > 0 ? (
       <div className="mb-4 max-h-64 overflow-auto rounded-lg border border-slate-200">
         <table className="w-full text-left text-xs">
-          <thead className="bg-slate-50 text-slate-600">
+          <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
             <tr>
               <th className="px-3 py-2">分组</th>
               <th className="px-3 py-2">字段路径</th>
@@ -64,7 +67,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {(diff.items ?? []).map((item, idx) => (
-              <tr key={`${item.section}-${item.path}-${idx}`}>
+              <tr key={`${item.section}-${item.path}-${idx}`} className="hover:bg-slate-50/70">
                 <td className="px-3 py-1.5 font-mono text-slate-500">{item.section}</td>
                 <td className="px-3 py-1.5 font-mono font-medium text-slate-900">{item.path}</td>
                 <td className="px-3 py-1.5">
@@ -102,7 +105,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
         placeholder="必填：填写本次发布变更说明（例如：收紧硬止损至 6%，剔除非防御 ETF）"
         value={publishNote}
         onChange={(e) => onPublishNoteChange(e.target.value)}
-        className="min-w-[280px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+        className="min-w-[280px] flex-1 rounded-md border border-slate-200 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
       />
       <button
         type="button"
@@ -113,7 +116,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
           (diff?.total_changes ?? 0) === 0
         }
         onClick={onPublish}
-        className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-40"
+        className="rounded-md bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"
       >
         {publishPending ? "发布中..." : "发布到生产"}
       </button>

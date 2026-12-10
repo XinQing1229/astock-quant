@@ -1,5 +1,5 @@
 import React from "react";
-import { ChevronRight, Shield, CheckCircle2, Lock } from "lucide-react";
+import { ChevronRight, Shield, CheckCircle2, Lock, RefreshCw } from "lucide-react";
 import type {
   ActionableOrderView,
   HoldingView,
@@ -49,26 +49,51 @@ export const ActionableOrdersCard: React.FC<{
   orders: ActionableOrderView[];
   selectedSymbol: string | null;
   isIntradayPreview: boolean;
+  hasNewerRelease?: boolean;
+  onRefreshForNewRelease?: () => void;
   onSelectSymbol: (code: string) => void;
   onOpenModal: (order: ActionableOrderView, mode: "confirm" | "skip") => void;
 }> = ({
   orders,
   selectedSymbol,
   isIntradayPreview,
+  hasNewerRelease = false,
+  onRefreshForNewRelease,
   onSelectSymbol,
   onOpenModal,
-}) => (
+}) => {
+  const orderLocked = isIntradayPreview || hasNewerRelease;
+  return (
   <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-      <h2 className="text-sm font-semibold text-slate-900">
-        今日可执行建议单
-        <span className="ml-1.5 font-mono text-xs font-normal text-slate-500">
-          {orders.length} 笔 · 先卖后买
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-semibold text-slate-900">
+          今日可执行建议单
+          <span className="ml-1.5 font-mono text-xs font-normal text-slate-500">
+            {orders.length} 笔 · 先卖后买
+          </span>
+        </h2>
+        {hasNewerRelease && (
+          <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+            <Lock className="h-3 w-3" />
+            旧版本快照已锁定
+          </span>
+        )}
+      </div>
+      {hasNewerRelease && onRefreshForNewRelease ? (
+        <button
+          type="button"
+          onClick={onRefreshForNewRelease}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-amber-700"
+        >
+          <RefreshCw className="h-3 w-3" />
+          按新版本重算
+        </button>
+      ) : (
+        <span className="text-[11px] text-slate-400">
+          红买绿卖 · 点击标的查看止损位与推荐理由
         </span>
-      </h2>
-      <span className="text-[11px] text-slate-400">
-        红买绿卖 · 点击标的查看止损位与推荐理由
-      </span>
+      )}
     </div>
 
     {orders.length === 0 ? (
@@ -216,17 +241,21 @@ export const ActionableOrdersCard: React.FC<{
                             onClick={() => onOpenModal(o, "confirm")}
                             data-testid={`confirm-order-btn-${o.code}`}
                             className={`inline-flex cursor-pointer items-center gap-1 rounded px-2.5 py-1.5 text-[11px] font-medium transition ${
-                              isIntradayPreview
+                              orderLocked
                                 ? "border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200/70"
                                 : isBuy
                                   ? "bg-red-600 text-white hover:bg-red-700"
                                   : "bg-green-600 text-white hover:bg-green-700"
                             }`}
                           >
-                            {isIntradayPreview && <Lock className="h-3 w-3 opacity-75" />}
-                            {isIntradayPreview ? "预览锁定" : "确认成交"}
+                            {orderLocked && <Lock className="h-3 w-3 opacity-75" />}
+                            {hasNewerRelease
+                              ? "需重算新版本"
+                              : isIntradayPreview
+                                ? "预览锁定"
+                                : "确认成交"}
                           </button>
-                          {!isIntradayPreview && (
+                          {!orderLocked && (
                             <button
                               type="button"
                               onClick={() => onOpenModal(o, "skip")}
@@ -248,7 +277,8 @@ export const ActionableOrdersCard: React.FC<{
       </div>
     )}
   </section>
-);
+  );
+};
 
 export const CurrentHoldingsCard: React.FC<{
   holdings: HoldingView[];

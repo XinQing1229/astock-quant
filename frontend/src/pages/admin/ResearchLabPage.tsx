@@ -1,7 +1,9 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchAdminAlphaModels, fetchAdminResearchDataRange } from "@/api/client";
 import { useAdminJobRunner } from "@/hooks/useAdminJobRunner";
+import { useFeedback } from "@/hooks/useFeedback";
+import { FeedbackBanner } from "@/components/common/FeedbackBanner";
 import { ExperimentTrackerSection } from "@/components/admin/research/ExperimentTrackerSection";
 import {
   ResearchParameterPanel,
@@ -20,7 +22,7 @@ const DEFAULT_PARAMS: ResearchParamsState = {
   fillMode: "close",
   usePit: true,
   includeZoo: false,
-  saveExperiment: false,
+  saveExperiment: true,
   expTag: "",
   wfTrainDays: 252,
   wfTestDays: 126,
@@ -28,10 +30,36 @@ const DEFAULT_PARAMS: ResearchParamsState = {
   wfMode: "expanding",
 };
 
+const PROFILE_SHORT: Record<string, string> = {
+  aggressive: "agg",
+  balanced: "bal",
+  defensive: "def",
+};
+
+export function buildDefaultExpTag(
+  activeTab: LabTab,
+  params: ResearchParamsState
+): string {
+  const prefix = activeTab === "walk_forward" ? "wf" : "bt";
+  const src = params.source === "release" ? "rel" : "draft";
+  const model = params.scoringMode || "alpha";
+  const prof = PROFILE_SHORT[params.profileName] ?? params.profileName;
+  const fill = params.fillMode;
+  const pit = params.usePit ? "pit" : "nopit";
+  const parts = [prefix, src, model, prof, fill, pit];
+  if (activeTab === "walk_forward") {
+    const modeShort = params.wfMode === "rolling" ? "roll" : "exp";
+    parts.push(`${modeShort}_${params.wfTrainDays}-${params.wfTestDays}-${params.wfStepDays}`);
+  }
+  return parts.join("_");
+}
+
 export const ResearchLabPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<LabTab>("backtest");
   const [params, setParams] = useState<ResearchParamsState>(DEFAULT_PARAMS);
+  const [expTagCustomized, setExpTagCustomized] = useState<boolean>(false);
+  const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
 
   const alphaModelsQuery = useQuery({
     queryKey: ["admin-alpha-models"],
@@ -43,20 +71,55 @@ export const ResearchLabPage: React.FC = () => {
     queryFn: ({ signal }) => fetchAdminResearchDataRange(signal),
   });
 
-  const { activeJob, resultsByKind, isSubmitting, submitJob } = useAdminJobRunner({
-    onSucceeded: (_kind, resultRef) => {
-      if (resultRef.saved_experiment) {
-        void queryClient.invalidateQueries({ queryKey: ["admin-experiments"] });
-      }
-    },
-  });
+  const { activeJob, resultsByKind, isSubmitting, isCancelling, submitJob, cancelActiveJob } =
+    useAdminJobRunner({
+      onSucceeded: (kind, resultRef) => {
+        showSuccess(`研究任务已完成（${kind}）。`);
+        if (resultRef.saved_experiment) {
+          void queryClient.invalidateQueries({ queryKey: ["admin-experiments"] });
+        }
+      },
+      onFailed: (job) => {
+        showError(new Error(job.error_message || "任务执行失败"), "研究任务失败");
+      },
+      onCancelled: () => {
+        showSuccess("已取消当前研究任务。");
+      },
+    });
+
+  const defaultExpTag = useMemo(
+    () => buildDefaultExpTag(activeTab, params),
+    [
+      activeTab,
+      params.source,
+      params.scoringMode,
+      params.profileName,
+      params.fillMode,
+      params.usePit,
+      params.wfMode,
+      params.wfTrainDays,
+      params.wfTestDays,
+      params.wfStepDays,
+    ]
+  );
+
+  const effectiveExpTag = expTagCustomized ? params.expTag : defaultExpTag;
 
   const handleParamsChange = (patch: Partial<ResearchParamsState>) => {
+    if ("expTag" in patch) {
+      setExpTagCustomized(true);
+    }
     setParams((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleResetExpTag = () => {
+    setExpTagCustomized(false);
+    setParams((prev) => ({ ...prev, expTag: "" }));
   };
 
   const handleSubmit = () => {
     const tabDef = TAB_DEFS.find((t) => t.id === activeTab)!;
+    const resolvedExpTag = effectiveExpTag.trim() || defaultExpTag;
     const payload: Record<string, unknown> = {
       source: params.source,
       start_date: params.startDate || null,
@@ -68,7 +131,7 @@ export const ResearchLabPage: React.FC = () => {
     };
     if (activeTab === "backtest") {
       payload.save_experiment = params.saveExperiment;
-      payload.exp_tag = params.expTag;
+      payload.exp_tag = resolvedExpTag;
     } else if (activeTab === "factor_lab") {
       payload.include_zoo = params.includeZoo;
     } else if (activeTab === "walk_forward") {
@@ -77,7 +140,7 @@ export const ResearchLabPage: React.FC = () => {
       payload.step_days = params.wfStepDays;
       payload.window_mode = params.wfMode;
       payload.save_experiment = params.saveExperiment;
-      payload.exp_tag = params.expTag;
+      payload.exp_tag = resolvedExpTag;
     }
     submitJob({
       jobType: tabDef.jobType,
@@ -91,18 +154,24 @@ export const ResearchLabPage: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      <FeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+
       <ResearchParameterPanel
         activeTab={activeTab}
         onTabChange={setActiveTab}
-        params={params}
+        params={{ ...params, expTag: effectiveExpTag }}
+        expTagCustomized={expTagCustomized}
+        onResetExpTag={handleResetExpTag}
         onParamsChange={handleParamsChange}
         availableDateRange={dataRangeQuery.data}
         dateRangeLoading={dataRangeQuery.isLoading}
         dateRangeError={dataRangeQuery.isError}
         alphaModels={alphaModels}
         isSubmitting={isSubmitting}
+        isCancelling={isCancelling}
         onSubmit={handleSubmit}
+        onCancelJob={cancelActiveJob}
         activeJob={activeJob}
       />
 

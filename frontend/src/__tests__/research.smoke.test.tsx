@@ -159,7 +159,7 @@ const mockExperimentRows = [
     id: 8,
     run_at: "2026-04-02T09:30:00+08:00",
     tag: "iter_v2",
-    scoring_mode: "alpha_icir",
+    scoring_mode: "alpha_static_pit",
     profile_name: "aggressive",
     fill_mode: "close",
     start_date: "2023-01-01",
@@ -217,12 +217,26 @@ describe("P3 Diagnostics & Research Lab smoke tests", () => {
         if (url.includes("/api/admin/health")) return okJson(mockHealth);
         if (url.includes("/api/admin/draft/diff")) return okJson(mockDiff);
         if (url.includes("/api/admin/draft")) return okJson(mockDraft);
+        if (url.includes("/api/admin/accounts/") && url.includes("/summary")) {
+          return okJson({
+            summary: {
+              positions: [
+                {
+                  code: "SH510300",
+                  name: "沪深300ETF",
+                  total_shares: 1000,
+                  unrealized_pnl_pct: 0.032,
+                },
+              ],
+            },
+          });
+        }
         if (url.includes("/api/admin/diagnostics/")) return okJson(mockDiagnostics);
         if (url.includes("/api/admin/alpha-models")) {
           return okJson({
             models: [
               { name: "alpha_static", label: "先验静态 (alpha_static)", factor_lab_supported: true },
-              { name: "alpha_icir", label: "滚动IC-IR (alpha_icir)", factor_lab_supported: true },
+              { name: "alpha_static_pit", label: "PIT基本面静态 (alpha_static_pit)", factor_lab_supported: true },
             ],
           });
         }
@@ -273,14 +287,26 @@ describe("P3 Diagnostics & Research Lab smoke tests", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders DiagnosticsPage with candlestick container, MACD/RSI chart, and risk stops", async () => {
+  it("renders DiagnosticsPage empty state by default and loads diagnostics after picking a symbol", async () => {
+    const user = userEvent.setup();
     renderRoute("/admin/diagnostics");
     expect(await screen.findByText("个股 / ETF 交互诊断工作台")).toBeInTheDocument();
+    expect(await screen.findByText("请选择要诊断的标的")).toBeInTheDocument();
+    expect(screen.queryByText(/正在计算 SH600519/)).not.toBeInTheDocument();
+
+    const quickBtn = await screen.findByRole("button", { name: /SH600519/ });
+    await user.click(quickBtn);
+
     expect(await screen.findByText(/贵州茅台 \(SH600519\)/)).toBeInTheDocument();
     expect(screen.getByTestId("candlestick-chart")).toBeInTheDocument();
     expect(screen.getByTestId("diag-macd-rsi-chart")).toBeInTheDocument();
     expect(screen.getByTestId("diag-factor-chart")).toBeInTheDocument();
     expect(screen.getByText("多头均线发散且量价配合良好")).toBeInTheDocument();
+  });
+
+  it("auto-loads DiagnosticsPage when ?code= query param is provided", async () => {
+    renderRoute("/admin/diagnostics?code=SH600519");
+    expect(await screen.findByText(/贵州茅台 \(SH600519\)/)).toBeInTheDocument();
   });
 
   it("renders ResearchLabPage with grouped DSR experiments, run_at column, sorting, and submits async backtest job", async () => {

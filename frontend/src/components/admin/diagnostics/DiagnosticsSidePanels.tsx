@@ -23,7 +23,7 @@ export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({
 
   return (
     <div className="space-y-4 lg:col-span-4">
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-bold text-slate-900">多维因子拆解</h2>
         {data.signal ? (
           <>
@@ -48,37 +48,37 @@ export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({
         )}
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-bold text-slate-900">风控止损与观察价位</h2>
         <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
-          <div className="rounded-lg bg-slate-50 p-2">
+          <div className="rounded-md border border-slate-100 bg-slate-50 p-2">
             <dt className="text-slate-500">硬止损价</dt>
             <dd className="mt-0.5 font-mono font-bold text-green-700">
               {fmtDiagPrice(data.signal?.risk.hard_stop_price)}
             </dd>
           </div>
-          <div className="rounded-lg bg-slate-50 p-2">
+          <div className="rounded-md border border-slate-100 bg-slate-50 p-2">
             <dt className="text-slate-500">移动止盈价</dt>
             <dd className="mt-0.5 font-mono font-bold text-amber-700">
               {fmtDiagPrice(data.signal?.risk.trailing_stop_price)}
             </dd>
           </div>
-          <div className="rounded-lg bg-slate-50 p-2">
+          <div className="rounded-md border border-slate-100 bg-slate-50 p-2">
             <dt className="text-slate-500">明日买点触发</dt>
             <dd className="mt-0.5 font-mono font-bold text-red-600">
               {fmtDiagPrice(data.signal?.next_buy_trigger_price)}
             </dd>
           </div>
-          <div className="rounded-lg bg-slate-50 p-2">
+          <div className="rounded-md border border-slate-100 bg-slate-50 p-2">
             <dt className="text-slate-500">明日卖点警戒</dt>
-            <dd className="mt-0.5 font-mono font-bold text-purple-700">
+            <dd className="mt-0.5 font-mono font-bold text-green-600">
               {fmtDiagPrice(data.signal?.next_sell_trigger_price)}
             </dd>
           </div>
         </dl>
 
         {data.signal && (data.signal.risk.block_reasons ?? []).length > 0 && (
-          <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
+          <div className="mt-3 rounded-md border border-red-200 border-l-2 border-l-red-600 bg-red-50/80 p-2.5 text-xs text-red-700">
             <div className="font-semibold">风控拦截原因</div>
             <ul className="mt-1 list-disc pl-4">
               {(data.signal.risk.block_reasons ?? []).map((b, i) => (
@@ -89,7 +89,7 @@ export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({
         )}
 
         {data.position && (
-          <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
+          <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs">
             <div className="font-semibold text-slate-800">当前账本持仓 ({account})</div>
             <div className="mt-1 grid grid-cols-2 gap-1 text-slate-600">
               <span>持股：{data.position.total_shares} 股</span>

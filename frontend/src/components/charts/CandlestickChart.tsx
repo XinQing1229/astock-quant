@@ -22,6 +22,8 @@ export interface PriceLineMarker {
   dashed?: boolean;
 }
 
+const EMPTY_PRICE_LINES: PriceLineMarker[] = [];
+
 interface CandlestickChartProps {
   bars: DiagnosticBarDTO[];
   height?: number;
@@ -36,7 +38,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   height = 360,
   showMA = true,
   showBoll = false,
-  priceLines = [],
+  priceLines = EMPTY_PRICE_LINES,
   onVisibleRangeChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -172,35 +174,66 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
     chart.timeScale().fitContent();
 
+    let rangeTimerId: number | null = null;
+    let lastFrom = "";
+    let lastTo = "";
     chart.timeScale().subscribeVisibleTimeRangeChange((range) => {
       if (!range || !rangeCbRef.current) return;
       const fromStr = typeof range.from === "string" ? range.from : "";
       const toStr = typeof range.to === "string" ? range.to : "";
-      if (fromStr && toStr) {
-        rangeCbRef.current(fromStr, toStr);
+      if (!fromStr || !toStr || (fromStr === lastFrom && toStr === lastTo)) return;
+      lastFrom = fromStr;
+      lastTo = toStr;
+      if (rangeTimerId !== null) {
+        window.clearTimeout(rangeTimerId);
       }
+      rangeTimerId = window.setTimeout(() => {
+        rangeTimerId = null;
+        rangeCbRef.current?.(fromStr, toStr);
+      }, 90);
     });
 
+    let hoverRafId: number | null = null;
+    let pendingHoverDate: string | null = null;
+    let lastCommittedHoverDate: string | null = null;
     chart.subscribeCrosshairMove((param) => {
-      if (param && typeof param.time === "string") {
-        setHoveredDate(param.time);
-      } else {
-        setHoveredDate(null);
-      }
+      const nextDate = param && typeof param.time === "string" ? param.time : null;
+      if (nextDate === lastCommittedHoverDate && hoverRafId === null) return;
+      pendingHoverDate = nextDate;
+      if (hoverRafId !== null) return;
+      hoverRafId = window.requestAnimationFrame(() => {
+        hoverRafId = null;
+        if (pendingHoverDate !== lastCommittedHoverDate) {
+          lastCommittedHoverDate = pendingHoverDate;
+          setHoveredDate(pendingHoverDate);
+        }
+      });
     });
 
+    let resizeRafId: number | null = null;
+    let pendingWidth = 0;
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver((entries) => {
             for (const entry of entries) {
               const w = Math.floor(entry.contentRect.width);
-              if (w > 0) chart.applyOptions({ width: w });
+              if (w > 0) pendingWidth = w;
             }
+            if (pendingWidth <= 0 || resizeRafId !== null) return;
+            resizeRafId = window.requestAnimationFrame(() => {
+              resizeRafId = null;
+              if (pendingWidth > 0) {
+                chart.applyOptions({ width: pendingWidth });
+              }
+            });
           })
         : null;
     ro?.observe(el);
 
     return () => {
+      if (rangeTimerId !== null) window.clearTimeout(rangeTimerId);
+      if (hoverRafId !== null) window.cancelAnimationFrame(hoverRafId);
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
       ro?.disconnect();
       candleSeriesRef.current = null;
       priceLineRefs.current = [];

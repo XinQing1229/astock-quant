@@ -1,4 +1,5 @@
 import React from "react";
+import { RotateCcw } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -32,6 +33,10 @@ export interface SchemaFormProps {
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
   disabled?: boolean;
+  /** Field names whose current draft value differs from active production release */
+  changedFields?: ReadonlySet<string>;
+  /** Optional production baseline values for tooltip / quick restore */
+  baselineValues?: Readonly<Record<string, unknown>>;
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -68,10 +73,44 @@ const FIELD_LABELS: Record<string, string> = {
   preset: "标的池预设",
   exclude_beijing_exchange: "排除北交所股票",
   liquidity_bottom_pct: "剔除流动性尾部比例",
-  min_avg_daily_amount: "最低日均成交额 (元)",
+  min_avg_daily_amount: "最低日均成交额",
   enable_fundamental_filter: "启用基本面排雷过滤",
   defensive_etfs_only: "仅保留防御型 ETF",
 };
+
+const FIELD_UNITS: Record<string, string> = {
+  alpha_ema_span: "日",
+  rebalance_interval_days: "日",
+  min_holding_days: "日",
+  stop_loss_cooldown_days: "日",
+  max_positions: "只",
+  max_positions_per_industry: "只",
+  max_industry_weight: "比例",
+  rebalance_deadband: "比例",
+  drawdown_warn_pct: "比例",
+  drawdown_halt_pct: "比例",
+  drawdown_recover_pct: "比例",
+  max_single_weight: "比例",
+  min_exposure: "比例",
+  max_exposure: "比例",
+  target_annual_vol: "比例",
+  hard_stop_pct: "比例",
+  hard_stop_min_pct: "比例",
+  hard_stop_atr_mult: "×ATR",
+  trailing_activate_pct: "比例",
+  trailing_drawdown_pct: "比例",
+  trailing_min_pct: "比例",
+  trailing_atr_mult: "×ATR",
+  liquidity_bottom_pct: "比例",
+  min_avg_daily_amount: "元",
+};
+
+function formatRangeHint(min?: number, max?: number): string {
+  if (min !== undefined && max !== undefined) return `${min}–${max}`;
+  if (min !== undefined) return `≥ ${min}`;
+  if (max !== undefined) return `≤ ${max}`;
+  return "";
+}
 
 function resolveFieldMeta(prop?: SchemaProperty): {
   kind: "boolean" | "enum" | "integer" | "number" | "string";
@@ -109,6 +148,8 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
   value,
   onChange,
   disabled = false,
+  changedFields,
+  baselineValues,
 }) => {
   const properties = jsonSchema?.properties ?? {};
   const [numericDrafts, setNumericDrafts] = React.useState<Record<string, string>>({});
@@ -129,31 +170,97 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
       {groups.map((group) => (
         <section
           key={group.id}
-          className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+          className="rounded-lg border border-slate-200/80 bg-slate-50/50 p-4"
         >
-          <h3 className="mb-3 text-sm font-semibold text-slate-800">{group.title}</h3>
+          <h3 className="mb-3 text-xs font-semibold tracking-wide text-slate-700">
+            {group.title}
+          </h3>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {group.fields.map((field) => {
               const prop = properties[field];
               const meta = resolveFieldMeta(prop);
               const cur = value[field];
               const label = FIELD_LABELS[field] ?? prop?.title ?? field;
+              const isChanged = Boolean(changedFields?.has(field));
+              const hasBaseline = Boolean(baselineValues && field in baselineValues);
+              const unit = FIELD_UNITS[field];
+              const rangeHint = formatRangeHint(meta.min, meta.max);
+
+              const changedRing = isChanged
+                ? "border-amber-300 bg-amber-50/40"
+                : "border-slate-200 bg-white";
+
+              const renderLabelHeader = () => (
+                <span className="flex items-center justify-between gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                    {isChanged && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                        title="相对生产版本已修改"
+                      />
+                    )}
+                    <span>{label}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    {rangeHint && (
+                      <span className="font-mono text-[10px] text-slate-400">{rangeHint}</span>
+                    )}
+                    {isChanged && hasBaseline && !disabled && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          updateField(field, baselineValues![field]);
+                        }}
+                        title={`恢复生产值 (${JSON.stringify(baselineValues![field])})`}
+                        className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        还原
+                      </button>
+                    )}
+                  </span>
+                </span>
+              );
 
               if (meta.kind === "boolean") {
                 return (
                   <label
                     key={field}
-                    className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 text-xs transition ${changedRing}`}
                   >
-                    <span className="font-medium text-slate-700">{label}</span>
-                    <input
-                      type="checkbox"
-                      aria-label={label}
-                      disabled={disabled}
-                      checked={Boolean(cur)}
-                      onChange={(e) => updateField(field, e.target.checked)}
-                      className="h-4 w-4 cursor-pointer accent-slate-900"
-                    />
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                      {isChanged && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                          title="相对生产版本已修改"
+                        />
+                      )}
+                      <span>{label}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-2">
+                      {isChanged && hasBaseline && !disabled && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            updateField(field, baselineValues![field]);
+                          }}
+                          title="恢复生产值"
+                          className="rounded px-1 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100"
+                        >
+                          还原
+                        </button>
+                      )}
+                      <input
+                        type="checkbox"
+                        aria-label={label}
+                        disabled={disabled}
+                        checked={Boolean(cur)}
+                        onChange={(e) => updateField(field, e.target.checked)}
+                        className="h-4 w-4 cursor-pointer accent-slate-900"
+                      />
+                    </span>
                   </label>
                 );
               }
@@ -164,13 +271,16 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                   cur !== undefined && cur !== null && String(cur) !== "" ? String(cur) : undefined;
                 return (
                   <div key={field} className="flex flex-col gap-1 text-xs">
-                    <span className="font-medium text-slate-700">{label}</span>
+                    {renderLabelHeader()}
                     <Select
                       disabled={disabled}
                       value={selectedVal}
                       onValueChange={(v) => updateField(field, v)}
                     >
-                      <SelectTrigger aria-label={label}>
+                      <SelectTrigger
+                        aria-label={label}
+                        className={isChanged ? "border-amber-300 bg-amber-50/40" : "bg-white"}
+                      >
                         <SelectValue placeholder="请选择" />
                       </SelectTrigger>
                       <SelectContent>
@@ -192,52 +302,65 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                     : cur === undefined || cur === null
                       ? ""
                       : String(cur);
+                const pctPreview =
+                  unit === "比例" && typeof cur === "number" && Number.isFinite(cur)
+                    ? `${(cur * 100).toFixed(1)}%`
+                    : null;
                 return (
                   <label key={field} className="flex flex-col gap-1 text-xs">
-                    <span className="font-medium text-slate-700">{label}</span>
-                    <input
-                      type="number"
-                      aria-label={label}
-                      disabled={disabled}
-                      step={meta.kind === "integer" ? 1 : "any"}
-                      min={meta.min}
-                      max={meta.max}
-                      value={displayVal}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setNumericDrafts((prev) => ({ ...prev, [field]: raw }));
-                        if (raw === "" || raw === "-" || raw === "." || raw === "-.") {
-                          return;
-                        }
-                        const num = meta.kind === "integer" ? parseInt(raw, 10) : parseFloat(raw);
-                        if (!Number.isNaN(num)) {
-                          updateField(field, num);
-                        }
-                      }}
-                      onBlur={() => {
-                        setNumericDrafts((prev) => {
-                          if (!(field in prev)) return prev;
-                          const next = { ...prev };
-                          delete next[field];
-                          return next;
-                        });
-                      }}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
-                    />
+                    {renderLabelHeader()}
+                    <div
+                      className={`flex items-center overflow-hidden rounded-lg border transition focus-within:border-slate-900 focus-within:ring-1 focus-within:ring-slate-900 ${changedRing}`}
+                    >
+                      <input
+                        type="number"
+                        aria-label={label}
+                        disabled={disabled}
+                        step={meta.kind === "integer" ? 1 : "any"}
+                        min={meta.min}
+                        max={meta.max}
+                        value={displayVal}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setNumericDrafts((prev) => ({ ...prev, [field]: raw }));
+                          if (raw === "" || raw === "-" || raw === "." || raw === "-.") {
+                            return;
+                          }
+                          const num = meta.kind === "integer" ? parseInt(raw, 10) : parseFloat(raw);
+                          if (!Number.isNaN(num)) {
+                            updateField(field, num);
+                          }
+                        }}
+                        onBlur={() => {
+                          setNumericDrafts((prev) => {
+                            if (!(field in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[field];
+                            return next;
+                          });
+                        }}
+                        className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 font-mono text-xs text-slate-900 outline-none"
+                      />
+                      {(pctPreview || unit) && (
+                        <span className="shrink-0 border-l border-slate-200/80 bg-slate-50 px-2 py-1.5 font-mono text-[10px] text-slate-500">
+                          {pctPreview ?? unit}
+                        </span>
+                      )}
+                    </div>
                   </label>
                 );
               }
 
               return (
                 <label key={field} className="flex flex-col gap-1 text-xs">
-                  <span className="font-medium text-slate-700">{label}</span>
+                  {renderLabelHeader()}
                   <input
                     type="text"
                     aria-label={label}
                     disabled={disabled}
                     value={String(cur ?? "")}
                     onChange={(e) => updateField(field, e.target.value)}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900 ${changedRing}`}
                   />
                 </label>
               );

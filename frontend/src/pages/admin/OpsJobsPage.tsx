@@ -133,7 +133,7 @@ export const OpsJobsPage: React.FC = () => {
       />
 
       {/* Database Health & Quick Actions */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-slate-900">SQLite 健康状态与运维操作</h2>
@@ -182,8 +182,8 @@ export const OpsJobsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-lg border border-slate-100 bg-slate-50 p-3">
+        <div className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <div className="bg-slate-50/50 px-3.5 py-2.5">
             <div className="text-[11px] text-slate-500">quick_check</div>
             <div
               className={`mt-1 text-sm font-bold ${
@@ -193,19 +193,19 @@ export const OpsJobsPage: React.FC = () => {
               {dh ? (dh.quick_check_ok ? "OK" : dh.quick_check) : "-"}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-100 bg-slate-50 p-3">
+          <div className="bg-slate-50/50 px-3.5 py-2.5">
             <div className="text-[11px] text-slate-500">Schema 版本</div>
             <div className="mt-1 font-mono text-sm font-bold text-slate-900">
               v{dh?.schema_version ?? "-"}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-100 bg-slate-50 p-3">
+          <div className="bg-slate-50/50 px-3.5 py-2.5">
             <div className="text-[11px] text-slate-500">主库 / WAL 大小</div>
             <div className="mt-1 font-mono text-sm font-bold text-slate-900">
               {dh ? `${formatBytes(dh.db_size_bytes)} / ${formatBytes(dh.wal_size_bytes)}` : "-"}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-100 bg-slate-50 p-3">
+          <div className="bg-slate-50/50 px-3.5 py-2.5">
             <div className="text-[11px] text-slate-500">最新交易日历</div>
             <div className="mt-1 font-mono text-sm font-bold text-slate-900">
               {dh?.latest_trading_date || "-"}
@@ -214,7 +214,7 @@ export const OpsJobsPage: React.FC = () => {
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <DataAuditCard
           auditMode={auditMode}
           onAuditModeChange={setAuditMode}

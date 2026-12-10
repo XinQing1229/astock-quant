@@ -37,12 +37,16 @@ export interface ResearchParameterPanelProps {
   onTabChange: (tab: LabTab) => void;
   params: ResearchParamsState;
   onParamsChange: (patch: Partial<ResearchParamsState>) => void;
+  expTagCustomized?: boolean;
+  onResetExpTag?: () => void;
   availableDateRange?: AdminResearchDataRange;
   dateRangeLoading: boolean;
   dateRangeError: boolean;
   alphaModels: AlphaModelItemDTO[];
   isSubmitting: boolean;
+  isCancelling?: boolean;
   onSubmit: () => void;
+  onCancelJob?: () => void;
   activeJob: AsyncJobRecord | null;
 }
 
@@ -60,12 +64,16 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
   onTabChange,
   params,
   onParamsChange,
+  expTagCustomized = false,
+  onResetExpTag,
   availableDateRange,
   dateRangeLoading,
   dateRangeError,
   alphaModels,
   isSubmitting,
+  isCancelling = false,
   onSubmit,
+  onCancelJob,
   activeJob,
 }) => {
   const earliestDate = availableDateRange?.earliest_date ?? "";
@@ -112,7 +120,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
     : null;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+    <section className="rounded-lg border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-bold text-slate-900">策略研究实验室</h1>
@@ -129,7 +137,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
               onClick={() => onParamsChange({ source: "release" })}
               className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
                 params.source === "release"
-                  ? "bg-white text-slate-900 shadow-xs"
+                  ? "bg-white text-slate-900"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -140,7 +148,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
               onClick={() => onParamsChange({ source: "draft" })}
               className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
                 params.source === "draft"
-                  ? "bg-amber-500 text-white shadow-xs"
+                  ? "bg-amber-500 text-white"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -157,7 +165,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
             key={t.id}
             type="button"
             onClick={() => onTabChange(t.id)}
-            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               activeTab === t.id
                 ? "bg-slate-900 text-white"
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -249,7 +257,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
                   onClick={() => setDatePreset(years)}
                   className={`h-full rounded-md px-2.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                     activePreset === years
-                      ? "bg-white text-slate-900 shadow-2xs"
+                      ? "bg-white text-slate-900"
                       : "text-slate-500 hover:text-slate-900"
                   }`}
                 >
@@ -263,7 +271,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
                 onClick={() => setDatePreset()}
                 className={`h-full rounded-md px-2.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                   activePreset === "all"
-                    ? "bg-white text-slate-900 shadow-2xs"
+                    ? "bg-white text-slate-900"
                     : "text-slate-500 hover:text-slate-900"
                 }`}
               >
@@ -352,7 +360,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
           type="button"
           disabled={isSubmitting || Boolean(dateError)}
           onClick={onSubmit}
-          className="h-8.5 w-full rounded-lg bg-red-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+          className="h-8.5 w-full rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
         >
           {isSubmitting ? "正在提交..." : "提交异步研究任务"}
         </button>
@@ -394,13 +402,26 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
               完成后写入实验库并计算 DSR
             </label>
             {params.saveExperiment && (
-              <input
-                type="text"
-                value={params.expTag}
-                onChange={(e) => onParamsChange({ expTag: e.target.value })}
-                placeholder="实验标签（如 iter_v2）"
-                className="rounded-md border border-slate-200 px-2 py-0.5 text-xs focus:border-slate-900 focus:outline-none"
-              />
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="text"
+                  aria-label="实验标签"
+                  value={params.expTag}
+                  onChange={(e) => onParamsChange({ expTag: e.target.value })}
+                  placeholder="实验标签（如 iter_v2）"
+                  title={params.expTag}
+                  className="w-72 rounded-md border border-slate-200 px-2 py-0.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+                {expTagCustomized && onResetExpTag && (
+                  <button
+                    type="button"
+                    onClick={onResetExpTag}
+                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    恢复默认
+                  </button>
+                )}
+              </div>
             )}
           </>
         )}
@@ -444,20 +465,53 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
         )}
       </div>
 
-      {/* Active Job Banner */}
+      {/* Active Job Banner with visual progress bar & cancel action */}
       {activeJob && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-          <div>
-            <span className="font-semibold text-slate-800">
-              当前任务：{activeJob.job_type}
-            </span>
-            <span className="ml-2 text-slate-500">
-              状态：{activeJob.status} · 阶段：{activeJob.stage || "-"} · 进度：
-              {activeJob.progress_pct}%
-            </span>
+        <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-slate-800">
+                当前任务：{activeJob.job_type}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                  activeJob.status === "succeeded"
+                    ? "bg-emerald-100 text-emerald-800"
+                    : activeJob.status === "failed"
+                      ? "bg-red-100 text-red-700"
+                      : activeJob.status === "running" || activeJob.status === "queued"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-slate-200 text-slate-700"
+                }`}
+              >
+                {activeJob.status}
+              </span>
+              <span className="text-slate-500">
+                阶段：{activeJob.stage || "-"} · 进度：
+                <strong className="font-mono text-slate-800">{activeJob.progress_pct}%</strong>
+              </span>
+            </div>
+            {(activeJob.status === "queued" || activeJob.status === "running") && onCancelJob && (
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={onCancelJob}
+                className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+              >
+                {isCancelling ? "取消中..." : "取消任务"}
+              </button>
+            )}
           </div>
+          {(activeJob.status === "queued" || activeJob.status === "running") && (
+            <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full bg-slate-900 transition-all duration-300"
+                style={{ width: `${Math.max(4, activeJob.progress_pct ?? 0)}%` }}
+              />
+            </div>
+          )}
           {activeJob.error_message && (
-            <span className="text-red-600">错误：{activeJob.error_message}</span>
+            <div className="text-red-600">错误：{activeJob.error_message}</div>
           )}
         </div>
       )}
