@@ -9,7 +9,7 @@
 - **每日双时段工作流**：工作日 14:30 执行尾盘实时确认（盘中实时快照拼 K + 静态分资产 U 型量能折算 + L1 盘口限价建议与券商条件单导出）；15:35 盘后自动同步日线并执行双源对账，生成盘后复盘报告（含当日持仓 PnL 拆解、昨日信号 Delta 对比及次日观察价/止损警戒价）。
 - **标的池解耦与基本面排雷**：支持 `csi800_liq1000` 等指数预设扩容、31 类申万一级行业标准化、打分前动态流动性与可交易过滤（`valid_mask`）以及季度财务排雷；4 只跨类避险 ETF（国债 `SH511010` / 黄金 `SH518880` / 标普500 `SH513500` / 纳指 `SH513100`）独立关闭 A 股大盘环境过滤。
 - **双轨行情与严格数据治理**：免费多源拉取（腾讯 HTTP / AKShare 东财 / 新浪 / BaoStock 兜底，支持源粘性、限流冷却与指数退避抖动重试）；SQLite 同时缓存不复权真实价与标准乘法后复权连续价；内置双源对账与隔离（`data_quarantine`）、`data audit --strict` 质量门禁、PIT 成分快照（`universe_snapshots`）与 PIT 状态/涨跌停规则（`security_status_history` / `limit_rules`）。
-- **可插拔 Alpha 引擎（0~100 校准分）**：涵盖 4 大先验因子家族（趋势效率 / 尾部稳健 / 量价背离 / 回踩控制）与 29 经典因子储备库（Core / Qlib158 / WQ101 / GTJA191 / BarraCNE5），支持 `alpha_static`（静态权重，当前实盘默认）、`alpha_icir`（滚动 IC-IR 动态加权）、`alpha_ml`（LightGBM + Ridge 带 Embargo 滚动训练）及自定义插件，统一采用 `log(ADV20)` + 申万一级行业中性化，并配合「指数趋势 + 市场宽度 + 波动阻尼」连续择时。
+- **可插拔 Alpha 引擎（0~100 校准分）**：涵盖趋势效率 / 尾部稳健 / 量价背离 / 回踩控制 4 大先验家族、29 个经典因子储备（Core / Qlib158 / WQ101 / GTJA191 / BarraCNE5），以及 PIT 基本面质量和结构类研究因子；因子是否参与评分由模型与发布配置控制。支持 `alpha_static`（静态权重，默认）、`alpha_icir`（滚动 IC-IR 动态加权）、`alpha_ml`（LightGBM + Ridge 带 Embargo 滚动训练）及自定义插件，统一采用行业与规模中性化，并配合「指数趋势 + 市场宽度 + 波动阻尼」连续择时。
 - **多层次风控与双账本执行**：提供积极/均衡/防守三档配置，涵盖单标的/行业/风格桶上限、对称钳位硬止损（比例或 ATR）、盈利移动止盈、可选时间止损、浮亏禁补仓、事前风控网关（ST/次新/流动性/ETF 溢价率/单笔 ADV 占比/止损冷却）、T+1/跌停校验、100 股向下取整、排名防抖（Top-K / 分位数）与调仓死区、单日换手上限、波动率目标主动减仓、高相关软折扣与高相关簇上限、账户级回撤滞回熔断；支持份额法出入金净值（`unit_nav`）与 14:30 建议单一键确认入账。
 - **A 股高仿真回测与样本外验证**：严格零未来函数，实盘与回测共享成交内核 `apply_fill()`、纯函数个股风控 `risk_rules.py` 与截面面板构建器 `PanelBuilder`；支持 PIT 历史快照、`close`（显式标注尾盘执行偏差）vs `next_open` 撮合对比、涨跌停/停牌/T+1/除权除息/差异化滑点与真实费率、含 DSR 的参数敏感性分析、5/10/20 日 RankIC/ICIR 因子实验室、Walk-Forward 样本外验证及按 `dataset_hash` 隔离的实验追踪。
 
@@ -31,9 +31,8 @@
    · 质量门禁与PIT快照     · DecisionPipeline / execution       · 相关性折扣/回撤滞回熔断     · 全收益基准差与DSR评估
          ↓
 7. 基础设施与持久化层 (Infrastructure & Storage)
-   storage/db.py & migrations.py & maintenance.py | config.py (YAML + ASTOCK_* 环境变量)
-   logging_config.py (轮转日志) | time_utils.py (Asia/Shanghai) | notify/webhook.py (重试+截断)
-   stats.py (DSR/收益矩纯统计) | limit_price.py (交易时点/L1 盘口限价，策略与组合共用)
+   storage/db.py + *_repo.py & migrations.py & maintenance.py | config.py (YAML + ASTOCK_* 环境变量)
+   core/ (轮转日志、Asia/Shanghai 时间、通用工具、DSR 与限价计算) | notify/webhook.py (重试+截断)
 ```
 
 ### 核心数据流
@@ -49,20 +48,19 @@
 | :--- | :--- | :--- |
 | **表现与交互层** | `src/astock_quant/cli/app.py` | Typer + Rich 命令行入口（`astock`，支持 `-v/--verbose`），覆盖初始化、同步、复盘、尾盘、自动化调度、回测、Walk-Forward、因子研究、账务与数据运维 |
 | | `src/astock_quant/web_server/` + `frontend/` | FastAPI 后端（API + 独立异步 Worker）与 React + TypeScript + TradingView Lightweight Charts + ECharts 前后台（`/front` 极简决策前台、`/admin` 发布治理与研究后台） |
-| **应用编排层** | `src/astock_quant/service.py` | `QuantService` 统一门面；协调行情同步、状态指纹缓存、双账本复用 `MarketContext`、事务落盘、数据运维（`restore`/`prune`/`vacuum`/`health`）与回测研究 |
+| **应用编排层** | `src/astock_quant/service.py` / `src/astock_quant/services/` | `QuantService` 作为统一应用门面，组合决策、行情、账本、研究、诊断、复盘和运维领域服务；发布/草稿上下文仍由门面绑定 |
 | | `src/astock_quant/scheduler/daily_runner.py` | 每日自动化工作流编排；提供 `fcntl.flock` 跨进程防重锁、在线交易日历门禁、`preclose`/`review` 状态机与 Webhook 告警 |
 | **数据层** | `src/astock_quant/data/providers.py` | 多数据源适配器（腾讯 HTTP、AKShare 东财、新浪、BaoStock 兜底，指数退避 + 抖动重试）与实时 L1 盘口快照拉取 |
 | | `src/astock_quant/data/market_data.py` | 双轨日线同步、标准乘法复权、双源对账隔离、尾盘临时日 K 拼接与静态分资产 A 股 U 型盘中量能折算 |
 | | `src/astock_quant/data/corporate_actions.py` / `symbol.py` | 官方除权除息计算与校核、代码规范化及 PIT 涨跌停规则解析 |
-| | `src/astock_quant/data/quality.py` / `universe.py` | `data audit --strict` 质量门禁、隔离表巡检、PIT 成分股快照、申万一级行业标准化、季度基本面排雷与 `security_status_history` |
-| **策略与研究层** | `src/astock_quant/strategy/` | 因果技术指标、`PanelBuilder`、`DecisionPipeline`、显式 `bootstrap_strategies()`、`alpha_static`/`alpha_icir`/`alpha_ml` 模型与纯函数个股风控 (`risk_rules.py`)；`execution.py` 仅保留为 `limit_price.py` 的兼容层 |
+| | `src/astock_quant/data/quality.py` / `universe.py` / `fundamentals.py` | `data audit --strict` 质量门禁、隔离表巡检、PIT 成分股和财报面板、申万一级行业标准化、季度基本面排雷与 `security_status_history` |
+| **策略与研究层** | `src/astock_quant/strategy/` | 因果技术指标、`PanelBuilder`、`DecisionPipeline`、显式 `bootstrap_strategies()`、`alpha_static`/`alpha_icir`/`alpha_ml` 模型、PIT 基本面与结构因子、纯函数个股风控 (`risk_rules.py`)；`execution.py` 保留兼容导出 |
 | | `src/astock_quant/research/` | 因子研究实验室（RankIC、ICIR、三分位分层）与按 `dataset_hash` 隔离的实验记录 / DSR 评估 (`experiments.py` / `validation.py`) |
 | **组合与风控层** | `src/astock_quant/portfolio/` | 共享成交内核 (`fill_kernel.py`)、双账本管理 (`ledger.py`)、仓位分配 (`allocator.py`)、相关性与回撤熔断 (`risk_model.py`)、真实费率 (`fees.py`) 与券商条件单 (`conditional_orders.py`) |
 | **离线仿真层** | `src/astock_quant/backtest/` | 逐日事件驱动回测引擎 (`engine.py`，`close` / `next_open` 撮合、敏感性与 Walk-Forward) 及绩效/风险归因指标 (`metrics.py`) |
-| **基础设施层** | `src/astock_quant/storage/` | SQLite 持久化层 (`db.py`)、原子 Schema 迁移 (`migrations.py`)、压缩信号缓存与数据库运维 (`maintenance.py`：热备/恢复/清理/压缩/体检) |
-| | `src/astock_quant/config.py` / `models.py` / `utils.py` | Pydantic 配置与领域模型、`default.yaml` + `user.yaml` + `ASTOCK_*` 环境变量合并及原子保存 |
-| | `src/astock_quant/logging_config.py` / `time_utils.py` / `notify/webhook.py` | 轮转日志 (`data/logs/astock.log`)、东八区 (`Asia/Shanghai`) 时间工具与飞书/企微/通用 Webhook（重试 + 长度截断） |
-| | `src/astock_quant/stats.py` / `limit_price.py` | 下沉的跨层纯工具：DSR/收益矩统计与交易时点/L1 盘口限价建议，供回测、研究、策略与组合共同依赖，避免层间反向依赖 |
+| **基础设施层** | `src/astock_quant/storage/` | `QuantDB` 连接/事务门面与领域仓储（`bars_repo.py`、`universe_repo.py`、`ledger_repo.py`、`signal_repo.py`、`ops_repo.py`）、原子 Schema 迁移及数据库运维 |
+| | `src/astock_quant/core/` | 公共时间、通用转换、日志、DSR 统计和交易时点/限价工具；这些工具模块统一从 `astock_quant.core` 导入 |
+| | `src/astock_quant/config.py` / `models.py` / `notify/webhook.py` | Pydantic 配置与领域模型、`default.yaml` + `user.yaml` + `ASTOCK_*` 环境变量合并及原子保存、Webhook 推送 |
 
 ### 目录结构
 
@@ -75,7 +73,9 @@
 │   ├── backups/                 # 在线热备快照目录（默认滚动保留 7 份）
 │   └── logs/                    # 轮转运行日志 (astock.log) 与 launchd 调度日志
 ├── docs/
-│   └── todo.md                  # 架构整改路线图、Gate 0-4 质量门禁、样本外对比与核验记录
+│   ├── todo.md                  # 路线图、质量门禁、样本外对比与架构拆分记录
+│   ├── 因子与策略系统优化方案.md # 因子消融、PIT 基本面和晋级门禁
+│   └── 性能优化文档.md           # 性能优化规划与基线
 ├── scripts/launchd/
 │   ├── com.astock_quant.preclose.plist
 │   ├── com.astock_quant.review.plist
@@ -84,17 +84,18 @@
 ├── src/astock_quant/            # 核心源码包
 │   ├── backtest/                # 回测引擎与绩效指标
 │   ├── cli/                     # Typer + Rich 命令行入口
+│   ├── core/                    # 公共时间、统计、日志、限价和通用工具
 │   ├── data/                    # 多源采集、乘法复权、质量门禁与 PIT 标的池
 │   ├── notify/                  # Webhook 消息格式化与推送
 │   ├── portfolio/               # 共享成交内核、双账本、仓位分配、组合风控、费率与条件单
 │   ├── research/                # 因子研究实验室、Walk-Forward 统计与实验记录
 │   ├── scheduler/               # 每日自动化调度与跨进程文件锁
+│   ├── services/                # QuantService 使用的领域服务实现
 │   ├── storage/                 # SQLite 持久化、原子迁移与运维工具
+│   │   ├── *_repo.py            # 行情、标的池、账本、信号/研究与运维仓储
 │   ├── jobs/                    # 独立异步作业队列 (ops.db) 与后台研究/刷新 Worker
 │   ├── strategy/                # 指标、因子库、Alpha 引擎、择时、流水线与风控纯函数
-│   ├── web_server/              # FastAPI REST/SSE 服务与双子进程托管器 (supervisor)
-│   ├── stats.py                 # DSR / 收益矩等纯统计工具（跨层共用）
-│   └── limit_price.py           # 交易时点与 L1 盘口限价建议（跨层共用）
+│   └── web_server/              # FastAPI REST/SSE 服务与双子进程托管器
 ├── tests/                       # 自动化回归、因果性与前瞻门禁测试集
 └── pyproject.toml               # 项目元数据与依赖定义（Python 3.12）
 ```
@@ -182,7 +183,7 @@ npm run dev
 
 系统采用**前后台彻底分离 + 显式发布治理**架构：
 
-- **极简决策前台（`/front` & `/front/review`）**：仅面向已发布生产版本（Release），提供模拟盘/实盘强视觉隔离、14:30 异步盘口刷新与 SSE 进度追踪、先卖后买一键确认成交、盘后盈亏归因与次日观察价
+- **极简决策前台（`/front`、`/front/review`、`/front/lookup`）**：仅面向已发布生产版本（Release），提供模拟盘/实盘强视觉隔离、14:30 异步盘口刷新与 SSE 进度追踪、先卖后买一键确认成交、盘后盈亏归因、次日观察价和标的搜索/诊断
 - **发布治理与草稿中心（`/admin/releases` & `/admin/universe`）**：Schema 驱动配置表单、结构化 Diff、一键发布/回滚审计流水与草稿股票池管理
 - **数据运维与双账本管理（`/admin/ops` & `/admin/ledger`）**：SQLite 健康体检、热备/恢复、异步作业队列监控、持仓导入/手工交易/出入金与待处理除权同步
 - **个股诊断与研究实验室（`/admin/diagnostics` & `/admin/studio`）**：TradingView Lightweight Charts 日 K 线与 ECharts MACD/RSI 联动诊断，以及异步回测、4 变体执行差距对照、参数敏感性、因子实验室、Walk-Forward 样本外验证与按 `dataset_hash` 分组的 DSR 实验追踪台
@@ -224,4 +225,4 @@ bash scripts/launchd/install.sh --uninstall
 .venv/bin/pytest --basetemp=.pytest_tmp -q
 ```
 
-完整的演进路线、数据可信门禁（Gate 0–4）、全栈六层架构整改验收记录、三引擎 Walk-Forward 样本外对照结论及后续 D2 规划项（如 `[D2-3]` ETF 官方公司行为来源），请参见 [docs/todo.md](docs/todo.md)。
+完整的演进路线、数据可信门禁（Gate 0–4）、模块化拆分记录、历史三引擎 Walk-Forward 样本外对照及后续 D2 规划项（如 `[D2-3]` ETF 官方公司行为来源），请参见 [docs/todo.md](docs/todo.md)。
