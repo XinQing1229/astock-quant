@@ -1,6 +1,6 @@
 import React from "react";
 import type { DraftDiffResponse } from "@/api/client";
-import { DIFF_CHANGE_LABELS } from "@/theme/chartTokens";
+import { DIFF_CHANGE_LABELS } from "@/constants/labels";
 
 export interface ReleaseDiffAndPublishCardProps {
   diff?: DraftDiffResponse;
@@ -46,9 +46,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
     {diff && (diff.protected_holdings_warning ?? []).length > 0 && (
       <div className="mb-3 rounded-md border border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
         <strong>脱池持仓保护提醒：</strong>当前持仓标的{" "}
-        <span className="font-mono">
-          {(diff.protected_holdings_warning ?? []).join(", ")}
-        </span>{" "}
+        <span className="font-mono">{(diff.protected_holdings_warning ?? []).join(", ")}</span>{" "}
         不在新草稿股票池中。发布后它们将自动进入「保护态」（仅监控硬止损/移动止盈与退出，禁止开仓或加仓）。
       </div>
     )}
@@ -110,10 +108,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
       <button
         type="button"
         disabled={
-          publishPending ||
-          dirty ||
-          !publishNote.trim() ||
-          (diff?.total_changes ?? 0) === 0
+          publishPending || dirty || !publishNote.trim() || (diff?.total_changes ?? 0) === 0
         }
         onClick={onPublish}
         className="rounded-md bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"

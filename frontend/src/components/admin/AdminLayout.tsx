@@ -1,8 +1,9 @@
 import React from "react";
 import { Link, NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { fetchAdminDraftDiff, fetchAdminHealth } from "../../api/client";
-import { AppHeader } from "../common/AppHeader";
+import { fetchAdminDraftDiff, fetchAdminHealth } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
+import { AppHeader } from "@/components/common/AppHeader";
 
 const NAV_ITEMS = [
   { to: "/admin/releases", label: "发布治理中心" },
@@ -15,13 +16,13 @@ const NAV_ITEMS = [
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const healthQuery = useQuery({
-    queryKey: ["admin-health"],
+    queryKey: queryKeys.admin.health,
     queryFn: ({ signal }) => fetchAdminHealth(signal),
     refetchInterval: 30_000,
   });
 
   const diffQuery = useQuery({
-    queryKey: ["admin-draft-diff"],
+    queryKey: queryKeys.admin.draftDiff,
     queryFn: ({ signal }) => fetchAdminDraftDiff(signal),
     refetchInterval: 60_000,
   });

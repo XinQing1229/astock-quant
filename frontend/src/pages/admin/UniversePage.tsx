@@ -8,9 +8,10 @@ import {
   submitAdminJob,
   toggleDraftUniverseRegime,
   type DraftSymbolItem,
-} from "../../api/client";
-import { ConfirmDialog } from "../../components/common/ConfirmDialog";
-import { FeedbackBanner, type FeedbackMessage } from "../../components/common/FeedbackBanner";
+} from "@/api/client";
+import { invalidateDraftUniverseQueries, queryKeys } from "@/api/queryKeys";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { FeedbackBanner, type FeedbackMessage } from "@/components/common/FeedbackBanner";
 
 const PAGE_SIZE = 100;
 
@@ -24,20 +25,16 @@ export const UniversePage: React.FC = () => {
   const [presetInput, setPresetInput] = useState("hs300,zz500");
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
   const [confirmAction, setConfirmAction] = useState<
-    | { kind: "decouple" }
-    | { kind: "remove"; code: string; name?: string }
-    | null
+    { kind: "decouple" } | { kind: "remove"; code: string; name?: string } | null
   >(null);
 
   const draftQuery = useQuery({
-    queryKey: ["admin-draft"],
+    queryKey: queryKeys.admin.draft,
     queryFn: ({ signal }) => fetchAdminDraft(signal),
   });
 
   const refreshAll = () => {
-    void qc.invalidateQueries({ queryKey: ["admin-draft"] });
-    void qc.invalidateQueries({ queryKey: ["admin-draft-diff"] });
-    void qc.invalidateQueries({ queryKey: ["admin-jobs"] });
+    void invalidateDraftUniverseQueries(qc);
   };
 
   const addMut = useMutation({
@@ -128,7 +125,10 @@ export const UniversePage: React.FC = () => {
     },
   });
 
-  const items: DraftSymbolItem[] = draftQuery.data?.resolved_universe_json ?? [];
+  const items: DraftSymbolItem[] = useMemo(
+    () => draftQuery.data?.resolved_universe_json ?? [],
+    [draftQuery.data?.resolved_universe_json]
+  );
   const deferredSearch = useDeferredValue(search);
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
@@ -186,7 +186,8 @@ export const UniversePage: React.FC = () => {
           草稿股票池管理（共 {items.length} 只 · 修订号 r{draftQuery.data?.revision ?? "-"}）
         </h2>
         <p className="mb-4 text-xs text-slate-500">
-          所有增删改操作仅更新草稿表，绝不污染旧版 watchlist；变更需前往「发布治理中心」显式发布后方才作用于生产决策。
+          所有增删改操作仅更新草稿表，绝不污染旧版
+          watchlist；变更需前往「发布治理中心」显式发布后方才作用于生产决策。
         </p>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -301,7 +302,8 @@ export const UniversePage: React.FC = () => {
       <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-slate-800">
-            当前草稿标的明细（共 {filtered.length} / {items.length} 只，第 {safePage}/{totalPages} 页）
+            当前草稿标的明细（共 {filtered.length} / {items.length} 只，第 {safePage}/{totalPages}{" "}
+            页）
           </h3>
           <input
             type="search"
@@ -341,9 +343,7 @@ export const UniversePage: React.FC = () => {
                       {it.code}
                     </td>
                     <td className="px-3 py-1.5 text-slate-700">{it.name || "-"}</td>
-                    <td className="px-3 py-1.5 font-mono text-slate-500">
-                      {it.asset_type || "-"}
-                    </td>
+                    <td className="px-3 py-1.5 font-mono text-slate-500">{it.asset_type || "-"}</td>
                     <td className="px-3 py-1.5 font-mono">
                       {it.limit_pct ? `${(it.limit_pct * 100).toFixed(0)}%` : "-"}
                     </td>

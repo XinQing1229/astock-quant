@@ -1,9 +1,7 @@
 import type { EChartsCoreOption } from "echarts/core";
 import { CHART_TOKENS } from "@/theme/chartTokens";
 
-export function buildBacktestEquityOption(
-  res?: Record<string, unknown>
-): EChartsCoreOption | null {
+export function buildBacktestEquityOption(res?: Record<string, unknown>): EChartsCoreOption | null {
   const curve = (res?.equity_curve as Array<Record<string, unknown>> | undefined) ?? [];
   if (curve.length === 0) return null;
   const dates = curve.map((p) => String(p.trade_date ?? ""));
@@ -67,9 +65,7 @@ export function buildBacktestEquityOption(
   };
 }
 
-export function buildCompareBarOption(
-  res?: Record<string, unknown>
-): EChartsCoreOption | null {
+export function buildCompareBarOption(res?: Record<string, unknown>): EChartsCoreOption | null {
   const rows = (res?.rows as Array<Record<string, unknown>> | undefined) ?? [];
   if (rows.length === 0) return null;
   return {
@@ -101,9 +97,7 @@ export function buildCompareBarOption(
   };
 }
 
-export function buildFactorIcOption(
-  res?: Record<string, unknown>
-): EChartsCoreOption | null {
+export function buildFactorIcOption(res?: Record<string, unknown>): EChartsCoreOption | null {
   const rows = (res?.factor_metrics as Array<Record<string, unknown>> | undefined) ?? [];
   if (rows.length === 0) return null;
   const labels = rows.map((r) => `${String(r.factor)}(${String(r.horizon)}D)`);
@@ -133,9 +127,7 @@ export function buildFactorIcOption(
   };
 }
 
-export function buildWfWindowsOption(
-  res?: Record<string, unknown>
-): EChartsCoreOption | null {
+export function buildWfWindowsOption(res?: Record<string, unknown>): EChartsCoreOption | null {
   const windows = (res?.windows as Array<Record<string, unknown>> | undefined) ?? [];
   if (windows.length === 0) return null;
   return {

@@ -2,9 +2,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { FrontLayout } from "../components/front/FrontLayout";
-import { OrderConfirmModal } from "../components/front/OrderConfirmModal";
-import type { ActionableOrderView } from "../api/client";
+import { FrontLayout } from "@/components/front/FrontLayout";
+import { OrderConfirmModal } from "@/components/front/OrderConfirmModal";
+import { ActionableOrdersCard } from "@/components/front/PrecloseSections";
+import { todayCnIso } from "@/lib/format";
+import { getBatchEligibleOrders } from "@/lib/orders";
+import type { ActionableOrderView } from "@/api/client";
 
 const sampleBuyOrder: ActionableOrderView = {
   code: "SH601318",
@@ -21,6 +24,24 @@ const sampleBuyOrder: ActionableOrderView = {
   suggested_shares: 300,
   confirmed_shares: 0,
   remaining_shares: 300,
+  status: "pending",
+};
+
+const sampleSellOrder: ActionableOrderView = {
+  code: "SH600519",
+  name: "贵州茅台",
+  action: "SELL",
+  side: "SELL",
+  score: 42.0,
+  current_shares: 100,
+  available_shares: 100,
+  target_shares: 0,
+  delta_shares: -100,
+  ref_price: 1500.0,
+  suggested_limit_price: 1498.5,
+  suggested_shares: 100,
+  confirmed_shares: 0,
+  remaining_shares: 100,
   status: "pending",
 };
 
@@ -141,5 +162,123 @@ describe("Front-Desk P1 Smoke Tests", () => {
     expect(screen.getByTestId("submit-confirm-btn")).toBeDisabled();
     fireEvent.click(screen.getByTestId("live-lock-checkbox"));
     expect(screen.getByTestId("submit-confirm-btn")).not.toBeDisabled();
+  });
+
+  it("shows one-click batch confirm only on paper account and sorts sells before buys", () => {
+    const onBatchConfirm = vi.fn();
+    const eligible = getBatchEligibleOrders([
+      sampleBuyOrder,
+      sampleSellOrder,
+      { ...sampleBuyOrder, code: "SH600000", status: "filled", remaining_shares: 0 },
+    ]);
+    expect(eligible.map((o) => o.side)).toEqual(["SELL", "BUY"]);
+
+    const { rerender } = render(
+      <ActionableOrdersCard
+        account="paper"
+        orders={[sampleBuyOrder, sampleSellOrder]}
+        selectedSymbol={null}
+        isIntradayPreview={false}
+        onBatchConfirm={onBatchConfirm}
+        onSelectSymbol={vi.fn()}
+        onOpenModal={vi.fn()}
+      />
+    );
+    const batchBtn = screen.getByTestId("batch-confirm-paper-btn");
+    expect(batchBtn).toHaveTextContent("一键全部入账 (2 笔)");
+    expect(batchBtn).not.toBeDisabled();
+    fireEvent.click(batchBtn);
+    expect(onBatchConfirm).toHaveBeenCalledTimes(1);
+
+    // Intraday preview locks batch button
+    rerender(
+      <ActionableOrdersCard
+        account="paper"
+        orders={[sampleBuyOrder, sampleSellOrder]}
+        selectedSymbol={null}
+        isIntradayPreview={true}
+        onBatchConfirm={onBatchConfirm}
+        onSelectSymbol={vi.fn()}
+        onOpenModal={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("batch-confirm-paper-btn")).toBeDisabled();
+
+    // Live account hides batch button completely
+    rerender(
+      <ActionableOrdersCard
+        account="live"
+        orders={[sampleBuyOrder, sampleSellOrder]}
+        selectedSymbol={null}
+        isIntradayPreview={false}
+        onBatchConfirm={onBatchConfirm}
+        onSelectSymbol={vi.fn()}
+        onOpenModal={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId("batch-confirm-paper-btn")).not.toBeInTheDocument();
+  });
+
+  it("formats China calendar date without UTC off-by-one and preserves account in CA banner link", () => {
+    // 2026-12-10 00:30 CST === 2026-12-09 16:30 UTC
+    const cstEarlyMorning = new Date("2026-12-09T16:30:00.000Z");
+    expect(todayCnIso(cstEarlyMorning)).toBe("2026-12-10");
+
+    render(
+      wrap(
+        <FrontLayout
+          account="live"
+          onAccountChange={vi.fn()}
+          versionTag="v2"
+          pendingCorporateActions={[
+            {
+              code: "SH600519",
+              ex_date: "2026-12-10",
+              cash_dividend_per_share: 1.0,
+              bonus_shares_ratio: 0,
+              source: "provider",
+              note: "",
+            },
+          ]}
+        >
+          <div>live</div>
+        </FrontLayout>
+      )
+    );
+    const caLink = screen.getByRole("link", { name: /前往后台同步除权/ });
+    expect(caLink).toHaveAttribute("href", "/admin/ledger?account=live");
+  });
+
+  it("locks body scroll when modal opens and restores it on close", () => {
+    document.body.style.overflow = "auto";
+    const { rerender } = render(
+      <OrderConfirmModal
+        open={true}
+        account="paper"
+        tradeDate="2026-12-10"
+        releaseId={1}
+        versionTag="v1"
+        isIntradayPreview={false}
+        order={sampleBuyOrder}
+        onClose={vi.fn()}
+        onSuccess={vi.fn()}
+      />
+    );
+    expect(document.body.style.overflow).toBe("hidden");
+
+    rerender(
+      <OrderConfirmModal
+        open={false}
+        account="paper"
+        tradeDate="2026-12-10"
+        releaseId={1}
+        versionTag="v1"
+        isIntradayPreview={false}
+        order={sampleBuyOrder}
+        onClose={vi.fn()}
+        onSuccess={vi.fn()}
+      />
+    );
+    expect(document.body.style.overflow).toBe("auto");
   });
 });

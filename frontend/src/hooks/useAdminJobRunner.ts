@@ -26,9 +26,12 @@ export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
   const onSucceededRef = useRef(options?.onSucceeded);
   const onFailedRef = useRef(options?.onFailed);
   const onCancelledRef = useRef(options?.onCancelled);
-  onSucceededRef.current = options?.onSucceeded;
-  onFailedRef.current = options?.onFailed;
-  onCancelledRef.current = options?.onCancelled;
+
+  useEffect(() => {
+    onSucceededRef.current = options?.onSucceeded;
+    onFailedRef.current = options?.onFailed;
+    onCancelledRef.current = options?.onCancelled;
+  }, [options?.onSucceeded, options?.onFailed, options?.onCancelled]);
 
   useEffect(() => {
     return () => {

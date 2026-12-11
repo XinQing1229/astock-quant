@@ -1,10 +1,6 @@
 import type { components } from "./types";
 import { requestJson } from "./http";
-import type {
-  AccountType,
-  ConfigSchemaBundle,
-  DraftSymbolItem,
-} from "./client";
+import type { AccountType, ConfigSchemaBundle, DraftSymbolItem } from "./client";
 
 type AsyncJobRecord = components["schemas"]["AsyncJobRecord"];
 type AdminHealthResponse = components["schemas"]["AdminHealthResponse"];
@@ -22,20 +18,16 @@ type RollbackReleaseRequest = components["schemas"]["RollbackReleaseRequest"];
 type ReleaseAuditEntry = components["schemas"]["ReleaseAuditEntry"];
 type DraftUniverseAddRequest = components["schemas"]["DraftUniverseAddRequest"];
 type DraftUniverseRemoveRequest = components["schemas"]["DraftUniverseRemoveRequest"];
-type DraftUniverseToggleRegimeRequest =
-  components["schemas"]["DraftUniverseToggleRegimeRequest"];
-type DraftUniverseDecoupleEtfsRequest =
-  components["schemas"]["DraftUniverseDecoupleEtfsRequest"];
-type DraftUniverseDecoupleResponse =
-  components["schemas"]["DraftUniverseDecoupleResponse"];
+type DraftUniverseToggleRegimeRequest = components["schemas"]["DraftUniverseToggleRegimeRequest"];
+type DraftUniverseDecoupleEtfsRequest = components["schemas"]["DraftUniverseDecoupleEtfsRequest"];
+type DraftUniverseDecoupleResponse = components["schemas"]["DraftUniverseDecoupleResponse"];
 type DataHealthResponse = components["schemas"]["DataHealthResponse"];
 type DataQualityReport = components["schemas"]["DataQualityReport"];
 type BackupFileEntry = components["schemas"]["BackupFileEntry"];
 type DataRestoreResponse = components["schemas"]["DataRestoreResponse"];
 type AdminJobSubmitRequest = components["schemas"]["AdminJobSubmitRequest"];
 type AdminJobSubmitResponse = components["schemas"]["AdminJobSubmitResponse"];
-type AdminAccountSummaryResponse =
-  components["schemas"]["AdminAccountSummaryResponse"];
+type AdminAccountSummaryResponse = components["schemas"]["AdminAccountSummaryResponse"];
 type AccountSummary = components["schemas"]["AccountSummary"];
 type Position = components["schemas"]["Position"];
 type TradeRecord = components["schemas"]["TradeRecord"];
@@ -64,9 +56,7 @@ export function fetchAdminHealth(signal?: AbortSignal): Promise<AdminHealthRespo
   return requestJson<AdminHealthResponse>("/api/admin/health", { signal });
 }
 
-export function fetchAdminConfigSchema(
-  signal?: AbortSignal
-): Promise<ConfigSchemaBundle> {
+export function fetchAdminConfigSchema(signal?: AbortSignal): Promise<ConfigSchemaBundle> {
   return requestJson<ConfigSchemaBundle>("/api/admin/config/schema", { signal });
 }
 
@@ -87,9 +77,7 @@ export function resetAdminDraft(): Promise<ConfigDraft> {
   });
 }
 
-export function fetchAdminDraftDiff(
-  signal?: AbortSignal
-): Promise<DraftDiffResponse> {
+export function fetchAdminDraftDiff(signal?: AbortSignal): Promise<DraftDiffResponse> {
   return requestJson<DraftDiffResponse>("/api/admin/draft/diff", { signal });
 }
 
@@ -97,15 +85,11 @@ export function fetchAdminReleases(signal?: AbortSignal): Promise<ReleaseMeta[]>
   return requestJson<ReleaseMeta[]>("/api/admin/releases", { signal });
 }
 
-export function fetchAdminReleaseAudit(
-  signal?: AbortSignal
-): Promise<ReleaseAuditEntry[]> {
+export function fetchAdminReleaseAudit(signal?: AbortSignal): Promise<ReleaseAuditEntry[]> {
   return requestJson<ReleaseAuditEntry[]>("/api/admin/releases/audit", { signal });
 }
 
-export function publishAdminRelease(
-  body: PublishReleaseRequest
-): Promise<ConfigRelease> {
+export function publishAdminRelease(body: PublishReleaseRequest): Promise<ConfigRelease> {
   return requestJson<ConfigRelease>("/api/admin/releases/publish", {
     method: "POST",
     body: JSON.stringify(body),
@@ -124,18 +108,14 @@ export function rollbackAdminRelease(
 
 // ---------- Admin Draft Universe ----------
 
-export function addDraftUniverseSymbol(
-  body: DraftUniverseAddRequest
-): Promise<ConfigDraft> {
+export function addDraftUniverseSymbol(body: DraftUniverseAddRequest): Promise<ConfigDraft> {
   return requestJson<ConfigDraft>("/api/admin/draft/universe/add", {
     method: "POST",
     body: JSON.stringify(body),
   });
 }
 
-export function removeDraftUniverseSymbol(
-  body: DraftUniverseRemoveRequest
-): Promise<ConfigDraft> {
+export function removeDraftUniverseSymbol(body: DraftUniverseRemoveRequest): Promise<ConfigDraft> {
   return requestJson<ConfigDraft>("/api/admin/draft/universe/remove", {
     method: "POST",
     body: JSON.stringify(body),
@@ -154,20 +134,15 @@ export function toggleDraftUniverseRegime(
 export function decoupleDraftUniverseEtfs(
   body: DraftUniverseDecoupleEtfsRequest
 ): Promise<DraftUniverseDecoupleResponse> {
-  return requestJson<DraftUniverseDecoupleResponse>(
-    "/api/admin/draft/universe/decouple-etfs",
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
-  );
+  return requestJson<DraftUniverseDecoupleResponse>("/api/admin/draft/universe/decouple-etfs", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 // ---------- Admin Data Ops & Jobs ----------
 
-export function fetchAdminDataHealth(
-  signal?: AbortSignal
-): Promise<DataHealthResponse> {
+export function fetchAdminDataHealth(signal?: AbortSignal): Promise<DataHealthResponse> {
   return requestJson<DataHealthResponse>("/api/admin/data/health", { signal });
 }
 
@@ -180,9 +155,7 @@ export function fetchAdminDataAudit(
   });
 }
 
-export function fetchAdminBackups(
-  signal?: AbortSignal
-): Promise<BackupFileEntry[]> {
+export function fetchAdminBackups(signal?: AbortSignal): Promise<BackupFileEntry[]> {
   return requestJson<BackupFileEntry[]>("/api/admin/data/backups", { signal });
 }
 
@@ -192,36 +165,27 @@ export function createAdminBackup(): Promise<BackupFileEntry> {
   });
 }
 
-export function restoreAdminDatabase(
-  backupPath: string
-): Promise<DataRestoreResponse> {
+export function restoreAdminDatabase(backupPath: string): Promise<DataRestoreResponse> {
   return requestJson<DataRestoreResponse>("/api/admin/data/restore", {
     method: "POST",
     body: JSON.stringify({ backup_path: backupPath }),
   });
 }
 
-export function fetchAdminJobs(
-  limit = 50,
-  signal?: AbortSignal
-): Promise<AsyncJobRecord[]> {
+export function fetchAdminJobs(limit = 50, signal?: AbortSignal): Promise<AsyncJobRecord[]> {
   return requestJson<AsyncJobRecord[]>(`/api/admin/jobs?limit=${limit}`, {
     signal,
   });
 }
 
-export function submitAdminJob(
-  body: AdminJobSubmitRequest
-): Promise<AdminJobSubmitResponse> {
+export function submitAdminJob(body: AdminJobSubmitRequest): Promise<AdminJobSubmitResponse> {
   return requestJson<AdminJobSubmitResponse>("/api/admin/jobs", {
     method: "POST",
     body: JSON.stringify(body),
   });
 }
 
-export function cancelAdminJob(
-  jobId: string
-): Promise<{ job_id: string; cancelled: boolean }> {
+export function cancelAdminJob(jobId: string): Promise<{ job_id: string; cancelled: boolean }> {
   return requestJson(`/api/admin/jobs/${encodeURIComponent(jobId)}/cancel`, {
     method: "POST",
   });
@@ -233,10 +197,9 @@ export function fetchAdminAccountSummary(
   account: AccountType,
   signal?: AbortSignal
 ): Promise<AdminAccountSummaryResponse> {
-  return requestJson<AdminAccountSummaryResponse>(
-    `/api/admin/accounts/${account}/summary`,
-    { signal }
-  );
+  return requestJson<AdminAccountSummaryResponse>(`/api/admin/accounts/${account}/summary`, {
+    signal,
+  });
 }
 
 export function fetchAdminAccountTrades(
@@ -244,10 +207,9 @@ export function fetchAdminAccountTrades(
   limit = 200,
   signal?: AbortSignal
 ): Promise<TradeRecord[]> {
-  return requestJson<TradeRecord[]>(
-    `/api/admin/accounts/${account}/trades?limit=${limit}`,
-    { signal }
-  );
+  return requestJson<TradeRecord[]>(`/api/admin/accounts/${account}/trades?limit=${limit}`, {
+    signal,
+  });
 }
 
 export function fetchAdminAccountNav(
@@ -264,20 +226,16 @@ export function fetchAdminAccountCashflows(
   limit = 200,
   signal?: AbortSignal
 ): Promise<CashFlowRecord[]> {
-  return requestJson<CashFlowRecord[]>(
-    `/api/admin/accounts/${account}/cashflows?limit=${limit}`,
-    { signal }
-  );
+  return requestJson<CashFlowRecord[]>(`/api/admin/accounts/${account}/cashflows?limit=${limit}`, {
+    signal,
+  });
 }
 
 export function fetchAdminAccountPendingCA(
   account: AccountType,
   signal?: AbortSignal
 ): Promise<CorporateAction[]> {
-  return requestJson<CorporateAction[]>(
-    `/api/admin/accounts/${account}/pending-ca`,
-    { signal }
-  );
+  return requestJson<CorporateAction[]>(`/api/admin/accounts/${account}/pending-ca`, { signal });
 }
 
 export function importAdminAccountPosition(
@@ -294,26 +252,20 @@ export function adjustAdminAccountCash(
   account: AccountType,
   body: AdjustCashRequest
 ): Promise<AccountSummary> {
-  return requestJson<AccountSummary>(
-    `/api/admin/accounts/${account}/adjust-cash`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
-  );
+  return requestJson<AccountSummary>(`/api/admin/accounts/${account}/adjust-cash`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 export function recordAdminAccountCashflow(
   account: AccountType,
   body: RecordCashFlowRequest
 ): Promise<CashFlowRecord> {
-  return requestJson<CashFlowRecord>(
-    `/api/admin/accounts/${account}/cashflow`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
-  );
+  return requestJson<CashFlowRecord>(`/api/admin/accounts/${account}/cashflow`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 export function recordAdminAccountTrade(
@@ -330,32 +282,23 @@ export function applyAdminPendingCA(
   account: AccountType,
   body: ApplyPendingCARequest
 ): Promise<Position | null> {
-  return requestJson<Position | null>(
-    `/api/admin/accounts/${account}/apply-ca`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
-  );
+  return requestJson<Position | null>(`/api/admin/accounts/${account}/apply-ca`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 export function applyAdminManualCA(
   account: AccountType,
   body: ManualCARequest
 ): Promise<Position | null> {
-  return requestJson<Position | null>(
-    `/api/admin/accounts/${account}/corporate-action`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
-  );
+  return requestJson<Position | null>(`/api/admin/accounts/${account}/corporate-action`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
-export function updateAdminAccountFees(
-  account: AccountType,
-  body: FeeConfig
-): Promise<FeeConfig> {
+export function updateAdminAccountFees(account: AccountType, body: FeeConfig): Promise<FeeConfig> {
   return requestJson<FeeConfig>(`/api/admin/accounts/${account}/fees`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -374,15 +317,11 @@ export function resetAdminAccount(
 
 // ---------- Admin Research & Diagnostics (P3) ----------
 
-export function fetchAdminAlphaModels(
-  signal?: AbortSignal
-): Promise<AlphaModelsResponse> {
+export function fetchAdminAlphaModels(signal?: AbortSignal): Promise<AlphaModelsResponse> {
   return requestJson<AlphaModelsResponse>("/api/admin/alpha-models", { signal });
 }
 
-export function fetchAdminResearchDataRange(
-  signal?: AbortSignal
-): Promise<AdminResearchDataRange> {
+export function fetchAdminResearchDataRange(signal?: AbortSignal): Promise<AdminResearchDataRange> {
   return requestJson<AdminResearchDataRange>("/api/admin/data-range", { signal });
 }
 
@@ -417,29 +356,17 @@ export function fetchAdminExperiments(
   if (opts.limit) qs.set("limit", String(opts.limit));
   if (opts.splitType) qs.set("split_type", opts.splitType);
   if (opts.currentDatasetOnly) qs.set("current_dataset_only", "true");
-  return requestJson<ExperimentListResponse>(
-    `/api/admin/experiments?${qs.toString()}`,
-    { signal: opts.signal }
-  );
+  return requestJson<ExperimentListResponse>(`/api/admin/experiments?${qs.toString()}`, {
+    signal: opts.signal,
+  });
 }
 
-export function deleteAdminExperiment(
-  expId: number
-): Promise<DeleteExperimentResponse> {
-  return requestJson<DeleteExperimentResponse>(
-    `/api/admin/experiments/${expId}`,
-    {
-      method: "DELETE",
-    }
-  );
+export function deleteAdminExperiment(expId: number): Promise<DeleteExperimentResponse> {
+  return requestJson<DeleteExperimentResponse>(`/api/admin/experiments/${expId}`, {
+    method: "DELETE",
+  });
 }
 
-export function fetchAdminJob(
-  jobId: string,
-  signal?: AbortSignal
-): Promise<AsyncJobRecord> {
-  return requestJson<AsyncJobRecord>(
-    `/api/admin/jobs/${encodeURIComponent(jobId)}`,
-    { signal }
-  );
+export function fetchAdminJob(jobId: string, signal?: AbortSignal): Promise<AsyncJobRecord> {
+  return requestJson<AsyncJobRecord>(`/api/admin/jobs/${encodeURIComponent(jobId)}`, { signal });
 }

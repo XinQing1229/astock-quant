@@ -1,25 +1,15 @@
 import React, { useMemo } from "react";
 import type { AccountType, DiagnosticsResponse } from "@/api/client";
 import { StatChart } from "@/components/charts/StatChart";
-import {
-  buildFactorBarOption,
-  fmtDiagPct,
-  fmtDiagPrice,
-} from "./diagnosticsChartOptions";
+import { buildFactorBarOption, fmtDiagPct, fmtDiagPrice } from "./diagnosticsChartOptions";
 
 export interface DiagnosticsSidePanelsProps {
   data: DiagnosticsResponse;
   account: AccountType;
 }
 
-export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({
-  data,
-  account,
-}) => {
-  const factorBarOption = useMemo(
-    () => buildFactorBarOption(data.signal),
-    [data.signal]
-  );
+export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({ data, account }) => {
+  const factorBarOption = useMemo(() => buildFactorBarOption(data.signal), [data.signal]);
 
   return (
     <div className="space-y-4 lg:col-span-4">
@@ -96,9 +86,7 @@ export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({
               <span>可卖：{data.position.available_shares} 股</span>
               <span>成本：¥{fmtDiagPrice(data.position.avg_cost)}</span>
               <span
-                className={
-                  data.position.unrealized_pnl >= 0 ? "text-red-600" : "text-green-600"
-                }
+                className={data.position.unrealized_pnl >= 0 ? "text-red-600" : "text-green-600"}
               >
                 浮盈：{fmtDiagPct(data.position.unrealized_pnl_pct)}
               </span>

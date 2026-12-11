@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchAdminAlphaModels, fetchAdminResearchDataRange } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 import { useAdminJobRunner } from "@/hooks/useAdminJobRunner";
 import { useFeedback } from "@/hooks/useFeedback";
 import { FeedbackBanner } from "@/components/common/FeedbackBanner";
@@ -36,10 +37,7 @@ const PROFILE_SHORT: Record<string, string> = {
   defensive: "def",
 };
 
-export function buildDefaultExpTag(
-  activeTab: LabTab,
-  params: ResearchParamsState
-): string {
+function buildDefaultExpTag(activeTab: LabTab, params: ResearchParamsState): string {
   const prefix = activeTab === "walk_forward" ? "wf" : "bt";
   const src = params.source === "release" ? "rel" : "draft";
   const model = params.scoringMode || "alpha";
@@ -62,12 +60,12 @@ export const ResearchLabPage: React.FC = () => {
   const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
 
   const alphaModelsQuery = useQuery({
-    queryKey: ["admin-alpha-models"],
+    queryKey: queryKeys.admin.alphaModels,
     queryFn: ({ signal }) => fetchAdminAlphaModels(signal),
   });
 
   const dataRangeQuery = useQuery({
-    queryKey: ["admin-research-data-range"],
+    queryKey: queryKeys.admin.researchDataRange,
     queryFn: ({ signal }) => fetchAdminResearchDataRange(signal),
   });
 
@@ -76,7 +74,7 @@ export const ResearchLabPage: React.FC = () => {
       onSucceeded: (kind, resultRef) => {
         showSuccess(`研究任务已完成（${kind}）。`);
         if (resultRef.saved_experiment) {
-          void queryClient.invalidateQueries({ queryKey: ["admin-experiments"] });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.admin.allExperiments });
         }
       },
       onFailed: (job) => {
@@ -87,21 +85,7 @@ export const ResearchLabPage: React.FC = () => {
       },
     });
 
-  const defaultExpTag = useMemo(
-    () => buildDefaultExpTag(activeTab, params),
-    [
-      activeTab,
-      params.source,
-      params.scoringMode,
-      params.profileName,
-      params.fillMode,
-      params.usePit,
-      params.wfMode,
-      params.wfTrainDays,
-      params.wfTestDays,
-      params.wfStepDays,
-    ]
-  );
+  const defaultExpTag = useMemo(() => buildDefaultExpTag(activeTab, params), [activeTab, params]);
 
   const effectiveExpTag = expTagCustomized ? params.expTag : defaultExpTag;
 

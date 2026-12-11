@@ -11,10 +11,7 @@ interface FeedbackBannerProps {
   onDismiss: () => void;
 }
 
-export const FeedbackBanner: React.FC<FeedbackBannerProps> = ({
-  feedback,
-  onDismiss,
-}) => {
+export const FeedbackBanner: React.FC<FeedbackBannerProps> = ({ feedback, onDismiss }) => {
   useEffect(() => {
     if (!feedback || feedback.kind !== "ok") return;
     const timer = window.setTimeout(() => {

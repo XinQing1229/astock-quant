@@ -1,87 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
 import {
   fetchAdminAccountSummary,
   fetchAdminDiagnostics,
   fetchAdminDraft,
   type AccountType,
-  type DiagnosticBarDTO,
-  type SignalResult,
 } from "@/api/client";
-import { CandlestickChart } from "@/components/charts/CandlestickChart";
-import { StatChart } from "@/components/charts/StatChart";
-import {
-  buildMacdRsiOption,
-  buildPriceLines,
-  fmtDiagPct,
-  fmtDiagPrice,
-} from "@/components/admin/diagnostics/diagnosticsChartOptions";
+import { queryKeys } from "@/api/queryKeys";
+import { fmtDiagPct, fmtDiagPrice } from "@/components/admin/diagnostics/diagnosticsChartOptions";
+import { DiagnosticsChartPanel } from "@/components/admin/diagnostics/DiagnosticsChartPanel";
+import { DiagnosticsEmptyState } from "@/components/admin/diagnostics/DiagnosticsEmptyState";
 import { DiagnosticsSidePanels } from "@/components/admin/diagnostics/DiagnosticsSidePanels";
-
-interface DiagnosticsChartPanelProps {
-  bars: DiagnosticBarDTO[];
-  totalBars: number;
-  signal?: SignalResult | null;
-  showMA: boolean;
-  showBoll: boolean;
-}
-
-const DiagnosticsChartPanel: React.FC<DiagnosticsChartPanelProps> = React.memo(
-  ({ bars, totalBars, signal, showMA, showBoll }) => {
-    const [visibleRange, setVisibleRange] = useState<{ from: string; to: string } | null>(null);
-
-    useEffect(() => {
-      setVisibleRange(null);
-    }, [bars]);
-
-    const handleVisibleRangeChange = useCallback((from: string, to: string) => {
-      setVisibleRange((prev) =>
-        prev && prev.from === from && prev.to === to ? prev : { from, to }
-      );
-    }, []);
-
-    const syncedBars = useMemo(() => {
-      if (!visibleRange || bars.length === 0) return bars;
-      const filtered = bars.filter(
-        (b) => b.trade_date >= visibleRange.from && b.trade_date <= visibleRange.to
-      );
-      return filtered.length >= 5 ? filtered : bars;
-    }, [bars, visibleRange]);
-
-    const priceLines = useMemo(() => buildPriceLines(signal), [signal]);
-    const macdRsiOption = useMemo(() => buildMacdRsiOption(syncedBars), [syncedBars]);
-
-    return (
-      <>
-        <CandlestickChart
-          bars={bars}
-          height={360}
-          showMA={showMA}
-          showBoll={showBoll}
-          priceLines={priceLines}
-          onVisibleRangeChange={handleVisibleRangeChange}
-        />
-
-        <div className="mt-3">
-          <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500">
-            <span>MACD (12,26,9) &amp; RSI14 联动副图</span>
-            <span>
-              展示 {syncedBars.length} / {totalBars} 根日线
-            </span>
-          </div>
-          <StatChart option={macdRsiOption} height={240} testId="diag-macd-rsi-chart" />
-        </div>
-      </>
-    );
-  }
-);
-DiagnosticsChartPanel.displayName = "DiagnosticsChartPanel";
+import { DiagnosticsSymbolCombobox } from "@/components/admin/diagnostics/DiagnosticsSymbolCombobox";
 
 export const DiagnosticsPage: React.FC = () => {
   const draftQuery = useQuery({
-    queryKey: ["admin-draft"],
+    queryKey: queryKeys.admin.draft,
     queryFn: ({ signal }) => fetchAdminDraft(signal),
   });
 
@@ -101,9 +36,6 @@ export const DiagnosticsPage: React.FC = () => {
   const urlAccount: AccountType = searchParams.get("account") === "live" ? "live" : "paper";
 
   const [selectedCode, setSelectedCode] = useState<string>(urlCode);
-  const [searchInput, setSearchInput] = useState<string>("");
-  const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
-  const [activeOptionIndex, setActiveOptionIndex] = useState<number>(-1);
   const [range, setRange] = useState<"120d" | "250d" | "all">("120d");
   const [source, setSource] = useState<"release" | "draft">("release");
   const [account, setAccount] = useState<AccountType>(urlAccount);
@@ -119,7 +51,7 @@ export const DiagnosticsPage: React.FC = () => {
   }, [urlAccount]);
 
   const accountSummaryQuery = useQuery({
-    queryKey: ["admin-account-summary", account],
+    queryKey: queryKeys.admin.accountSummary(account),
     queryFn: ({ signal }) => fetchAdminAccountSummary(account, signal),
     retry: false,
   });
@@ -140,31 +72,17 @@ export const DiagnosticsPage: React.FC = () => {
     return universeOptions.filter((opt) => !heldSet.has(opt.code)).slice(0, 12);
   }, [universeOptions, holdingOptions]);
 
-  const filteredOptions = useMemo(() => {
-    const q = searchInput.trim().toLowerCase();
-    if (!q) return universeOptions.slice(0, 30);
-    return universeOptions
-      .filter(
-        (opt) =>
-          opt.code.toLowerCase().includes(q) || opt.name.toLowerCase().includes(q)
-      )
-      .slice(0, 30);
-  }, [universeOptions, searchInput]);
-
   const selectSymbol = (code: string) => {
     const cleaned = code.trim().toUpperCase();
     if (!cleaned) return;
     setSelectedCode(cleaned);
-    setSearchInput("");
-    setDropdownOpen(false);
-    setActiveOptionIndex(-1);
     setSearchParams({ code: cleaned, account });
   };
 
   const effectiveCode = selectedCode.trim().toUpperCase();
 
   const diagQuery = useQuery({
-    queryKey: ["admin-diagnostics", effectiveCode, range, source, account],
+    queryKey: queryKeys.admin.diagnostics(effectiveCode, range, source, account),
     queryFn: ({ signal }) =>
       fetchAdminDiagnostics(effectiveCode, { range, source, account, signal }),
     enabled: Boolean(effectiveCode),
@@ -173,13 +91,6 @@ export const DiagnosticsPage: React.FC = () => {
 
   const data = diagQuery.data;
   const allBars = data?.bars ?? [];
-
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = searchInput.trim().toUpperCase();
-    if (!cleaned) return;
-    selectSymbol(filteredOptions.length === 1 ? filteredOptions[0].code : cleaned);
-  };
 
   return (
     <div className="space-y-4">
@@ -246,97 +157,11 @@ export const DiagnosticsPage: React.FC = () => {
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-          <form onSubmit={handleSearchSubmit} className="relative flex items-center gap-1.5">
-            <div className="relative">
-              <input
-                type="text"
-                role="combobox"
-                aria-expanded={dropdownOpen && filteredOptions.length > 0}
-                aria-autocomplete="list"
-                aria-label="搜索或输入标的代码或名称"
-                value={searchInput}
-                onFocus={() => setDropdownOpen(true)}
-                onBlur={() => {
-                  window.setTimeout(() => setDropdownOpen(false), 150);
-                }}
-                onChange={(e) => {
-                  setSearchInput(e.target.value);
-                  setDropdownOpen(true);
-                  setActiveOptionIndex(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setDropdownOpen(false);
-                    setActiveOptionIndex(-1);
-                    return;
-                  }
-                  if (!dropdownOpen || filteredOptions.length === 0) return;
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setActiveOptionIndex((prev) =>
-                      prev < filteredOptions.length - 1 ? prev + 1 : 0
-                    );
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setActiveOptionIndex((prev) =>
-                      prev > 0 ? prev - 1 : filteredOptions.length - 1
-                    );
-                  } else if (e.key === "Enter" && activeOptionIndex >= 0) {
-                    e.preventDefault();
-                    const target = filteredOptions[activeOptionIndex];
-                    if (target) selectSymbol(target.code);
-                  }
-                }}
-                placeholder="搜索代码或名称（↑↓ 选择，Enter 确认）"
-                className="w-64 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              />
-              {dropdownOpen && filteredOptions.length > 0 && (
-                <ul
-                  role="listbox"
-                  className="absolute left-0 top-full z-20 mt-1 max-h-60 w-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg"
-                >
-                  {filteredOptions.map((opt, idx) => (
-                    <li key={opt.code} role="option" aria-selected={idx === activeOptionIndex}>
-                      <button
-                        type="button"
-                        onMouseEnter={() => setActiveOptionIndex(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          selectSymbol(opt.code);
-                        }}
-                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left ${
-                          idx === activeOptionIndex
-                            ? "bg-slate-900 text-white"
-                            : opt.code === effectiveCode
-                              ? "bg-sky-50 font-semibold text-sky-800"
-                              : "text-slate-800 hover:bg-slate-100"
-                        }`}
-                      >
-                        <span>
-                          <span className="font-mono font-medium">{opt.code}</span> · {opt.name}
-                        </span>
-                        {opt.assetType && (
-                          <span
-                            className={`text-[10px] ${
-                              idx === activeOptionIndex ? "text-slate-300" : "text-slate-400"
-                            }`}
-                          >
-                            {opt.assetType}
-                          </span>
-                        )}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            <button
-              type="submit"
-              className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
-            >
-              诊断
-            </button>
-          </form>
+          <DiagnosticsSymbolCombobox
+            options={universeOptions}
+            selectedCode={effectiveCode}
+            onSelect={selectSymbol}
+          />
 
           <div className="ml-auto flex flex-wrap items-center gap-2 text-xs">
             <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5">
@@ -377,72 +202,13 @@ export const DiagnosticsPage: React.FC = () => {
       </section>
 
       {!effectiveCode && (
-        <section className="space-y-5 rounded-lg border border-slate-200 bg-white p-6">
-          <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
-              <Search className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">请选择要诊断的标的</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                在上方搜索代码或名称，或点击下方快捷标签开始计算日 K 线、技术指标与信号拆解。
-              </p>
-            </div>
-          </div>
-
-          {holdingOptions.length > 0 && (
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium text-slate-500">
-                {account === "live" ? "实盘" : "模拟盘"}当前持仓（{holdingOptions.length}）
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {holdingOptions.map((item) => (
-                  <button
-                    key={item.code}
-                    type="button"
-                    onClick={() => selectSymbol(item.code)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 transition-colors hover:border-slate-400 hover:bg-white"
-                  >
-                    <span className="font-mono font-semibold text-slate-900">{item.code}</span>
-                    <span>{item.name}</span>
-                    {typeof item.pnlPct === "number" && (
-                      <span
-                        className={`font-mono text-[11px] font-medium ${
-                          item.pnlPct >= 0 ? "text-red-600" : "text-green-600"
-                        }`}
-                      >
-                        {fmtDiagPct(item.pnlPct)}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {quickUniverseOptions.length > 0 && (
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium text-slate-500">股票池快捷入口</div>
-              <div className="flex flex-wrap gap-2">
-                {quickUniverseOptions.map((opt) => (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    onClick={() => selectSymbol(opt.code)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 transition-colors hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900"
-                  >
-                    <span className="font-mono font-medium text-slate-900">{opt.code}</span>
-                    <span>{opt.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {holdingOptions.length === 0 && quickUniverseOptions.length === 0 && draftQuery.isLoading && (
-            <div className="text-xs text-slate-400">正在加载快捷标的列表...</div>
-          )}
-        </section>
+        <DiagnosticsEmptyState
+          account={account}
+          holdingOptions={holdingOptions}
+          quickUniverseOptions={quickUniverseOptions}
+          isLoadingOptions={draftQuery.isLoading}
+          onSelectSymbol={selectSymbol}
+        />
       )}
 
       {effectiveCode && diagQuery.isLoading && (

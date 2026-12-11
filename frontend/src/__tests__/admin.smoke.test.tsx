@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { AppRouter } from "../router";
+import { AppRouter } from "@/router";
 
 function renderRoute(initialPath: string) {
   const qc = new QueryClient({
@@ -87,7 +87,9 @@ function mockAdminFetch() {
             ],
           },
           risk_profile: {
-            groups: [{ id: "stops", title: "硬止损与移动止盈", fields: ["label", "hard_stop_pct"] }],
+            groups: [
+              { id: "stops", title: "硬止损与移动止盈", fields: ["label", "hard_stop_pct"] },
+            ],
           },
           universe: {
             groups: [{ id: "pool", title: "标的池预设", fields: ["defensive_etfs_only"] }],

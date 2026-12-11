@@ -1,12 +1,6 @@
 import React from "react";
 import type { BackupFileEntry } from "@/api/client";
-
-export function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
+import { formatBytes } from "@/lib/format";
 
 export interface BackupsAndRestoreCardProps {
   backups: BackupFileEntry[];
@@ -26,7 +20,8 @@ export const BackupsAndRestoreCard: React.FC<BackupsAndRestoreCardProps> = ({
   <section className="rounded-lg border border-slate-200 bg-white p-5">
     <h2 className="mb-1 text-base font-bold text-slate-900">备份列表与安全冷恢复</h2>
     <p className="mb-3 text-xs text-slate-500">
-      恢复前强制执行 PRAGMA integrity_check + Schema 兼容校验，损坏文件将被 400 拦截，恢复前自动备份当前主库。
+      恢复前强制执行 PRAGMA integrity_check + Schema 兼容校验，损坏文件将被 400
+      拦截，恢复前自动备份当前主库。
     </p>
 
     <div className="mb-3 flex gap-2">
@@ -60,9 +55,7 @@ export const BackupsAndRestoreCard: React.FC<BackupsAndRestoreCardProps> = ({
           {backups.map((bk) => (
             <tr key={bk.path}>
               <td className="py-1.5 pr-2 font-mono text-slate-800">{bk.filename}</td>
-              <td className="py-1.5 pr-2 font-mono text-slate-500">
-                {formatBytes(bk.size_bytes)}
-              </td>
+              <td className="py-1.5 pr-2 font-mono text-slate-500">{formatBytes(bk.size_bytes)}</td>
               <td className="py-1.5 text-right">
                 <button
                   type="button"

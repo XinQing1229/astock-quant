@@ -7,6 +7,7 @@ import {
   type AccountType,
   type AsyncJobRecord,
 } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 
 export function usePrecloseRefreshJob(account: AccountType) {
   const queryClient = useQueryClient();
@@ -21,14 +22,12 @@ export function usePrecloseRefreshJob(account: AccountType) {
       setActiveJob(job);
       if (job.status === "succeeded") {
         void queryClient.invalidateQueries({
-          queryKey: ["front-decision", targetAccount, "preclose"],
+          queryKey: queryKeys.front.decision(targetAccount, "preclose"),
         });
         return;
       }
       if (job.status === "failed" || job.status === "cancelled") {
-        setRefreshError(
-          job.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。"
-        );
+        setRefreshError(job.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。");
         return;
       }
       unsubRef.current = subscribeJobEvents(
@@ -37,15 +36,10 @@ export function usePrecloseRefreshJob(account: AccountType) {
           setActiveJob(nextJob);
           if (nextJob.status === "succeeded") {
             void queryClient.invalidateQueries({
-              queryKey: ["front-decision", targetAccount, "preclose"],
+              queryKey: queryKeys.front.decision(targetAccount, "preclose"),
             });
-          } else if (
-            nextJob.status === "failed" ||
-            nextJob.status === "cancelled"
-          ) {
-            setRefreshError(
-              nextJob.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。"
-            );
+          } else if (nextJob.status === "failed" || nextJob.status === "cancelled") {
+            setRefreshError(nextJob.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。");
           }
         },
         (err) => {
@@ -99,15 +93,12 @@ export function usePrecloseRefreshJob(account: AccountType) {
         account
       );
     } catch (err) {
-      setRefreshError(
-        err instanceof Error ? err.message : "提交 14:30 刷新任务失败"
-      );
+      setRefreshError(err instanceof Error ? err.message : "提交 14:30 刷新任务失败");
     }
   }, [account, attachJobStream]);
 
   const isRefreshing =
-    activeJob !== null &&
-    (activeJob.status === "queued" || activeJob.status === "running");
+    activeJob !== null && (activeJob.status === "queued" || activeJob.status === "running");
 
   return {
     activeJob,

@@ -34,7 +34,8 @@ export const DataAuditCard: React.FC<DataAuditCardProps> = ({
     }
     const order: Record<string, number> = { ERROR: 0, WARN: 1, INFO: 2 };
     return Array.from(groups.values()).sort(
-      (a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9) || b.items.length - a.items.length
+      (a, b) =>
+        (order[a.severity] ?? 9) - (order[b.severity] ?? 9) || b.items.length - a.items.length
     );
   }, [audit?.issues, severityFilter]);
 
@@ -80,8 +81,8 @@ export const DataAuditCard: React.FC<DataAuditCardProps> = ({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-slate-600">
-                  共 <strong className="text-slate-900">{audit.issues.length}</strong> 条告警（按类别归并为{" "}
-                  {groupedAuditIssues.length} 组）
+                  共 <strong className="text-slate-900">{audit.issues.length}</strong>{" "}
+                  条告警（按类别归并为 {groupedAuditIssues.length} 组）
                 </span>
                 <div className="inline-flex gap-1">
                   {(["ALL", "ERROR", "WARN", "INFO"] as const).map((sev) => (

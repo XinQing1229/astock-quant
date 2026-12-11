@@ -6,6 +6,8 @@ type AsyncJobRecord = components["schemas"]["AsyncJobRecord"];
 
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
 const BACKOFF_DELAYS_MS = [1000, 2000, 4000];
+const HIDDEN_POLL_INTERVAL_MS = 5000;
+const MAX_CONSECUTIVE_POLL_ERRORS = 8;
 
 function subscribeSseJobEvents(
   eventsBaseUrl: string,
@@ -18,9 +20,13 @@ function subscribeSseJobEvents(
 ): () => void {
   let closed = false;
   let retryAttempt = 0;
+  let consecutivePollErrors = 0;
   let lastEventId = "";
   let es: EventSource | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const isDocumentHidden = () =>
+    typeof document !== "undefined" && document.visibilityState === "hidden";
 
   const cleanup = () => {
     closed = true;
@@ -32,6 +38,18 @@ function subscribeSseJobEvents(
       clearTimeout(timer);
       timer = null;
     }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+  };
+
+  const schedulePoll = (baseDelayMs: number) => {
+    if (closed) return;
+    if (timer) clearTimeout(timer);
+    const delay = isDocumentHidden() ? Math.max(baseDelayMs, HIDDEN_POLL_INTERVAL_MS) : baseDelayMs;
+    timer = setTimeout(() => {
+      void pollFallback();
+    }, delay);
   };
 
   const pollFallback = async () => {
@@ -39,19 +57,43 @@ function subscribeSseJobEvents(
     try {
       const job = await pollFetcher(jobId);
       if (closed) return;
+      consecutivePollErrors = 0;
       onUpdate(job);
       if (TERMINAL_STATUSES.has(job.status)) {
         cleanup();
         return;
       }
-      timer = setTimeout(pollFallback, pollIntervalMs);
+      schedulePoll(pollIntervalMs);
     } catch (err) {
-      if (!closed) {
-        onError?.(err instanceof Error ? err : new Error(String(err)));
-        timer = setTimeout(pollFallback, errorIntervalMs);
+      if (closed) return;
+      consecutivePollErrors += 1;
+      const errorObj = err instanceof Error ? err : new Error(String(err));
+      if (consecutivePollErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+        onError?.(new Error(`连续轮询失败，已暂停进度监听：${errorObj.message}`));
+        cleanup();
+        return;
       }
+      if (consecutivePollErrors === 1) {
+        onError?.(errorObj);
+      }
+      const backedOff = Math.min(errorIntervalMs * consecutivePollErrors, 15_000);
+      schedulePoll(backedOff);
     }
   };
+
+  const onVisibilityChange = () => {
+    if (closed || isDocumentHidden()) return;
+    // When returning to foreground during polling fallback, refresh immediately
+    if (!es && timer) {
+      clearTimeout(timer);
+      timer = null;
+      void pollFallback();
+    }
+  };
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
 
   const connectSse = () => {
     if (closed) return;
@@ -59,9 +101,7 @@ function subscribeSseJobEvents(
       void pollFallback();
       return;
     }
-    const qs = lastEventId
-      ? `?last_event_id=${encodeURIComponent(lastEventId)}`
-      : "";
+    const qs = lastEventId ? `?last_event_id=${encodeURIComponent(lastEventId)}` : "";
     es = new EventSource(`${eventsBaseUrl}${qs}`);
     es.addEventListener("progress", (ev) => {
       if (closed) return;

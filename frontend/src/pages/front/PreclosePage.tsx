@@ -1,12 +1,20 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { formatMoney } from "@/lib/format";
+import { MARKET_REGIME_LABELS } from "@/constants/labels";
+import { formatAgeSeconds, formatPct } from "@/lib/format";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, AlertCircle } from "lucide-react";
 import {
+  confirmFrontTrades,
+  createBatchUuid,
   fetchFrontDecision,
   type AccountType,
   type ActionableOrderView,
 } from "@/api/client";
+import { invalidateAccountQueries, queryKeys } from "@/api/queryKeys";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { FeedbackBanner } from "@/components/common/FeedbackBanner";
 import { FrontLayout } from "@/components/front/FrontLayout";
 import { OrderConfirmModal } from "@/components/front/OrderConfirmModal";
 import {
@@ -15,19 +23,15 @@ import {
   PrecloseKpiStrip,
   TopCandidatesCard,
 } from "@/components/front/PrecloseSections";
+import { getBatchEligibleOrders } from "@/lib/orders";
 import { SymbolDetailDrawer } from "@/components/front/SymbolDetailDrawer";
+import { useFeedback } from "@/hooks/useFeedback";
 import { usePrecloseRefreshJob } from "@/hooks/usePrecloseRefreshJob";
-import {
-  JOB_STAGE_LABELS,
-  MARKET_REGIME_LABELS,
-  formatAgeSeconds,
-  formatPct,
-} from "@/theme/chartTokens";
+import { JOB_STAGE_LABELS } from "@/constants/labels";
 
 export const PreclosePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType =
-    searchParams.get("account") === "live" ? "live" : "paper";
+  const account: AccountType = searchParams.get("account") === "live" ? "live" : "paper";
 
   const queryClient = useQueryClient();
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
@@ -35,12 +39,15 @@ export const PreclosePage: React.FC = () => {
     order: ActionableOrderView;
     mode: "confirm" | "skip";
   } | null>(null);
+  const [batchDialogOpen, setBatchDialogOpen] = useState<boolean>(false);
+  const [batchUuid, setBatchUuid] = useState<string>("");
+  const [batchSubmitting, setBatchSubmitting] = useState<boolean>(false);
+  const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
 
-  const { activeJob, isRefreshing, refreshError, triggerRefresh } =
-    usePrecloseRefreshJob(account);
+  const { activeJob, isRefreshing, refreshError, triggerRefresh } = usePrecloseRefreshJob(account);
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ["front-decision", account, "preclose"],
+    queryKey: queryKeys.front.decision(account, "preclose"),
     queryFn: ({ signal }) => fetchFrontDecision(account, "preclose", signal),
     retry: 1,
   });
@@ -49,10 +56,85 @@ export const PreclosePage: React.FC = () => {
   const regime = (data?.market_regime ?? {}) as Record<string, number | string>;
   const ddGuard = (data?.dd_guard ?? null) as Record<string, string | number> | null;
 
+  const batchEligibleOrders = useMemo(
+    () => getBatchEligibleOrders(data?.actionable_orders ?? []),
+    [data?.actionable_orders]
+  );
+
+  const batchDialogDescription = useMemo(() => {
+    const sells = batchEligibleOrders.filter((o) => o.side === "SELL");
+    const buys = batchEligibleOrders.filter((o) => o.side === "BUY");
+    const sellAmt = sells.reduce(
+      (acc, o) => acc + o.remaining_shares * Number(o.suggested_limit_price || o.ref_price || 0),
+      0
+    );
+    const buyAmt = buys.reduce(
+      (acc, o) => acc + o.remaining_shares * Number(o.suggested_limit_price || o.ref_price || 0),
+      0
+    );
+    const lines = [
+      "将按「先卖后买」顺序，以各标的建议限价（无则取参考价）一次性入账 PAPER 模拟盘账本：",
+    ];
+    if (sells.length > 0) {
+      lines.push(`• 卖出 ${sells.length} 笔，预估回笼 ${formatMoney(sellAmt)}`);
+    }
+    if (buys.length > 0) {
+      lines.push(`• 买入 ${buys.length} 笔，预估支出 ${formatMoney(buyAmt)}`);
+    }
+    lines.push("确认后将原子写入模拟盘流水与持仓，单笔失败会自动回滚。");
+    return lines.join("\n");
+  }, [batchEligibleOrders]);
+
+  const handleOpenBatchDialog = () => {
+    if (account !== "paper" || batchEligibleOrders.length === 0 || batchSubmitting) return;
+    setBatchUuid(createBatchUuid());
+    setBatchDialogOpen(true);
+  };
+
+  const handleConfirmBatchAll = async () => {
+    if (account !== "paper" || !data || batchEligibleOrders.length === 0 || batchSubmitting) {
+      return;
+    }
+    setBatchSubmitting(true);
+    clearFeedback();
+    const sellsCount = batchEligibleOrders.filter((o) => o.side === "SELL").length;
+    const buysCount = batchEligibleOrders.filter((o) => o.side === "BUY").length;
+    try {
+      await confirmFrontTrades({
+        account: "paper",
+        trade_date: data.as_of_date,
+        expected_active_release_id: data.release_id ?? 1,
+        submission_batch_uuid: batchUuid || createBatchUuid(),
+        entries: batchEligibleOrders.map((o) => ({
+          code: o.code,
+          side: o.side,
+          shares: o.remaining_shares,
+          price: Number(o.suggested_limit_price || o.ref_price),
+          note: `模拟盘一键入账 (${data.version_tag || "v1"})`,
+          name: o.name,
+          entry_atr: 0,
+        })),
+      });
+      setBatchDialogOpen(false);
+      await invalidateAccountQueries(queryClient, "paper");
+      showSuccess(
+        `模拟盘已一键入账 ${batchEligibleOrders.length} 笔建议单（卖 ${sellsCount} 笔 / 买 ${buysCount} 笔）。`
+      );
+    } catch (err) {
+      setBatchDialogOpen(false);
+      showError(err, "批量入账失败", "一键入账失败：");
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
   return (
     <FrontLayout
       account={account}
-      onAccountChange={(next) => setSearchParams({ account: next })}
+      onAccountChange={(next) => {
+        setBatchDialogOpen(false);
+        setSearchParams({ account: next });
+      }}
       versionTag={data?.version_tag}
       asOfDate={data?.as_of_date}
       generatedAt={data?.generated_at}
@@ -62,6 +144,8 @@ export const PreclosePage: React.FC = () => {
       pendingCorporateActions={data?.pending_corporate_actions}
       onRefreshForNewRelease={triggerRefresh}
     >
+      <FeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+
       {/* Page Header — directly on canvas without card wrapper */}
       <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200/90 pb-4">
         <div>
@@ -147,7 +231,8 @@ export const PreclosePage: React.FC = () => {
               <div className="font-semibold">{refreshError}</div>
               {data?.generated_at && (
                 <div className="mt-0.5 text-red-700">
-                  当前仍展示上一份有效快照（生成于 {formatAgeSeconds(data.age_seconds ?? 0)}），未清空页面。
+                  当前仍展示上一份有效快照（生成于 {formatAgeSeconds(data.age_seconds ?? 0)}
+                  ），未清空页面。
                 </div>
               )}
             </div>
@@ -187,11 +272,14 @@ export const PreclosePage: React.FC = () => {
           <PrecloseKpiStrip summary={summary} />
 
           <ActionableOrdersCard
+            account={account}
             orders={data.actionable_orders ?? []}
             selectedSymbol={selectedSymbol}
             isIntradayPreview={Boolean(data.is_intraday_preview)}
             hasNewerRelease={Boolean(data.has_newer_release)}
+            batchPending={batchSubmitting}
             onRefreshForNewRelease={triggerRefresh}
+            onBatchConfirm={handleOpenBatchDialog}
             onSelectSymbol={setSelectedSymbol}
             onOpenModal={(order, mode) => setModalState({ order, mode })}
           />
@@ -230,10 +318,20 @@ export const PreclosePage: React.FC = () => {
         order={modalState?.order ?? null}
         onClose={() => setModalState(null)}
         onSuccess={() => {
-          void queryClient.invalidateQueries({
-            queryKey: ["front-decision", account, "preclose"],
-          });
+          void invalidateAccountQueries(queryClient, account);
         }}
+      />
+
+      <ConfirmDialog
+        open={batchDialogOpen && account === "paper"}
+        title={`模拟盘一键全部入账（${batchEligibleOrders.length} 笔）`}
+        description={batchDialogDescription}
+        confirmLabel={`确认入账 (${batchEligibleOrders.length} 笔)`}
+        pending={batchSubmitting}
+        onConfirm={() => {
+          void handleConfirmBatchAll();
+        }}
+        onCancel={() => setBatchDialogOpen(false)}
       />
     </FrontLayout>
   );

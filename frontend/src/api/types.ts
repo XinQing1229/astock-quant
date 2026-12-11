@@ -24,6 +24,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/front/symbols/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Front Symbols
+         * @description Search stocks/ETFs by code, name, or industry with latest score and limit price.
+         */
+        get: operations["search_front_symbols_api_front_symbols_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/front/decision/symbol/{code}": {
         parameters: {
             query?: never;
@@ -33,7 +53,7 @@ export interface paths {
         };
         /**
          * Get Front Symbol Detail
-         * @description Return on-demand single-symbol stop levels, trigger prices, factor scores, and reasons.
+         * @description Return on-demand single-symbol score, suggested limit price, stop levels, factor scores, and reasons.
          */
         get: operations["get_front_symbol_detail_api_front_decision_symbol__code__get"];
         put?: never;
@@ -58,6 +78,26 @@ export interface paths {
          * @description Trigger single-flight async 14:30 preclose refresh bound to active_release_id.
          */
         post: operations["refresh_front_decision_api_front_decision_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/front/decision/refresh/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Active Front Refresh
+         * @description Return the latest queued/running preclose_refresh job for (account, mode), or None.
+         */
+        get: operations["get_active_front_refresh_api_front_decision_refresh_active_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -273,6 +313,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/releases/l5-gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Admin Release L5 Gate
+         * @description Build read-only L5 Research Evidence Pack & Paper Soak gate evaluation.
+         */
+        get: operations["get_admin_release_l5_gate_api_admin_releases_l5_gate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/releases/publish": {
         parameters: {
             query?: never;
@@ -471,7 +531,7 @@ export interface paths {
         put?: never;
         /**
          * Restore Admin Database
-         * @description Safely pre-validate backup integrity/schema and perform supervisor-orchestrated or inline cold restore.
+         * @description Safely pre-validate backup integrity/schema/path and perform supervisor-orchestrated or inline cold restore.
          */
         post: operations["restore_admin_database_api_admin_data_restore_post"];
         delete?: never;
@@ -495,7 +555,7 @@ export interface paths {
         put?: never;
         /**
          * Submit Admin Job
-         * @description Enqueue an async background job in ops.db (with pre-validation for restore jobs).
+         * @description Enqueue an async background job in ops.db with canonical lock_class enforcement and restore validation.
          */
         post: operations["submit_admin_job_api_admin_jobs_post"];
         delete?: never;
@@ -788,6 +848,26 @@ export interface paths {
          * @description Return registered alpha models for the Research Lab selector.
          */
         get: operations["list_admin_alpha_models_api_admin_alpha_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/data-range": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Admin Research Data Range
+         * @description Return the local daily-bar date bounds used to guide research ranges.
+         */
+        get: operations["get_admin_research_data_range_api_admin_data_range_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1889,10 +1969,71 @@ export interface components {
             /** Change Pct */
             change_pct: number;
             /**
+             * As Of Date
+             * @default
+             */
+            as_of_date: string;
+            /**
+             * Industry
+             * @default
+             */
+            industry: string;
+            /**
+             * In Watchlist
+             * @default false
+             */
+            in_watchlist: boolean;
+            /** Rank */
+            rank?: number | null;
+            /**
+             * Universe Size
+             * @default 0
+             */
+            universe_size: number;
+            /**
              * Protected Holding
              * @default false
              */
             protected_holding: boolean;
+            /** Suggested Limit Price */
+            suggested_limit_price?: number | null;
+            /** Buy Limit Price */
+            buy_limit_price?: number | null;
+            /** Sell Limit Price */
+            sell_limit_price?: number | null;
+            /**
+             * Limit Price Note
+             * @default
+             */
+            limit_price_note: string;
+            /** Bid1 Price */
+            bid1_price?: number | null;
+            /** Ask1 Price */
+            ask1_price?: number | null;
+            /** Spread Bps */
+            spread_bps?: number | null;
+            /**
+             * Position Shares
+             * @default 0
+             */
+            position_shares: number;
+            /**
+             * Available Shares
+             * @default 0
+             */
+            available_shares: number;
+            /** Avg Cost */
+            avg_cost?: number | null;
+            /** Unrealized Pnl Pct */
+            unrealized_pnl_pct?: number | null;
+            order_side?: components["schemas"]["OrderSide"] | null;
+            /**
+             * Suggested Shares
+             * @default 0
+             */
+            suggested_shares: number;
+            /** Target Weight */
+            target_weight?: number | null;
             /** Hard Stop Price */
             hard_stop_price?: number | null;
             /** Trailing Stop Price */
@@ -1911,6 +2052,40 @@ export interface components {
             block_reasons?: string[];
             /** Warnings */
             warnings?: string[];
+        };
+        /** FrontSymbolSearchItemDTO */
+        FrontSymbolSearchItemDTO: {
+            /** Code */
+            code: string;
+            /** Name */
+            name: string;
+            asset_type: components["schemas"]["AssetType"];
+            /**
+             * Industry
+             * @default
+             */
+            industry: string;
+            /**
+             * In Watchlist
+             * @default false
+             */
+            in_watchlist: boolean;
+            /**
+             * Is Held
+             * @default false
+             */
+            is_held: boolean;
+            /** Score */
+            score?: number | null;
+            action?: components["schemas"]["SignalAction"] | null;
+            /** Price */
+            price?: number | null;
+            /** Change Pct */
+            change_pct?: number | null;
+            /** Suggested Limit Price */
+            suggested_limit_price?: number | null;
+            /** Rank */
+            rank?: number | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1955,6 +2130,62 @@ export interface components {
          * @enum {string}
          */
         JobStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        /**
+         * L5GateCheck
+         * @description Single check item in the L5 Paper Soak & Evidence Pack release gate.
+         */
+        L5GateCheck: {
+            /** Name */
+            name: string;
+            /** Passed */
+            passed: boolean;
+            /** Actual */
+            actual: string;
+            /** Threshold */
+            threshold: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+        };
+        /**
+         * L5GateResult
+         * @description Structured L5 gate evaluation result (Fail-Closed).
+         */
+        L5GateResult: {
+            /**
+             * Passed
+             * @default false
+             */
+            passed: boolean;
+            /**
+             * Tier
+             * @default FAIL
+             */
+            tier: string;
+            /**
+             * Candidate Content Hash
+             * @default
+             */
+            candidate_content_hash: string;
+            /**
+             * Dataset Hash
+             * @default
+             */
+            dataset_hash: string;
+            /** Experiment Id */
+            experiment_id?: number | null;
+            /** Checks */
+            checks?: components["schemas"]["L5GateCheck"][];
+            /** Block Reasons */
+            block_reasons?: string[];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+        };
         /** MaintenanceStateDTO */
         MaintenanceStateDTO: {
             /**
@@ -2079,6 +2310,92 @@ export interface components {
          * @enum {string}
          */
         OrderSide: "BUY" | "SELL";
+        /**
+         * PaperSoakSummary
+         * @description Aggregated paper-trading soak metrics for L5 release readiness.
+         */
+        PaperSoakSummary: {
+            /**
+             * Account
+             * @default paper
+             */
+            account: string;
+            /**
+             * Start Date
+             * @default
+             */
+            start_date: string;
+            /**
+             * End Date
+             * @default
+             */
+            end_date: string;
+            /**
+             * Soak Trading Days
+             * @default 0
+             */
+            soak_trading_days: number;
+            /**
+             * Signal Order Count
+             * @default 0
+             */
+            signal_order_count: number;
+            /**
+             * Matched Count
+             * @default 0
+             */
+            matched_count: number;
+            /**
+             * Partial Count
+             * @default 0
+             */
+            partial_count: number;
+            /**
+             * Missed Count
+             * @default 0
+             */
+            missed_count: number;
+            /**
+             * Unplanned Count
+             * @default 0
+             */
+            unplanned_count: number;
+            /**
+             * Fill Rate
+             * @default 0
+             */
+            fill_rate: number;
+            /**
+             * Manual Skip Rate
+             * @default 0
+             */
+            manual_skip_rate: number;
+            /**
+             * Weighted Slippage Bps
+             * @default 0
+             */
+            weighted_slippage_bps: number;
+            /**
+             * Assumed Slippage Bps
+             * @default 10
+             */
+            assumed_slippage_bps: number;
+            /**
+             * Slippage Deviation Bps
+             * @default 0
+             */
+            slippage_deviation_bps: number;
+            /**
+             * Etf Premium Block Count
+             * @default 0
+             */
+            etf_premium_block_count: number;
+            /**
+             * Drawdown Guard Trigger Days
+             * @default 0
+             */
+            drawdown_guard_trigger_days: number;
+        };
         /** Position */
         Position: {
             /** Account */
@@ -2145,6 +2462,18 @@ export interface components {
             expected_revision: number;
             /** Expected Active Release Id */
             expected_active_release_id?: number | null;
+            /**
+             * Enforce L5
+             * @default false
+             */
+            enforce_l5: boolean;
+            /** Experiment Id */
+            experiment_id?: number | null;
+            /**
+             * Min Soak Days
+             * @default 20
+             */
+            min_soak_days: number;
         };
         /** RecordCashFlowRequest */
         RecordCashFlowRequest: {
@@ -2251,6 +2580,98 @@ export interface components {
              * @default
              */
             created_at: string;
+        };
+        /**
+         * ReleaseEvidencePack
+         * @description Read-only research & paper-soak evidence bundle binding config hash, dataset hash, experiment & L5 gate.
+         */
+        ReleaseEvidencePack: {
+            /**
+             * Generated At
+             * @default
+             */
+            generated_at: string;
+            /**
+             * Source
+             * @default draft
+             */
+            source: string;
+            /**
+             * Draft Id
+             * @default default
+             */
+            draft_id: string;
+            /** Draft Revision */
+            draft_revision?: number | null;
+            /** Release Id */
+            release_id?: number | null;
+            /**
+             * Version Tag
+             * @default
+             */
+            version_tag: string;
+            /**
+             * Content Hash
+             * @default
+             */
+            content_hash: string;
+            /**
+             * Dataset Hash
+             * @default
+             */
+            dataset_hash: string;
+            /**
+             * Code Version
+             * @default
+             */
+            code_version: string;
+            /**
+             * Scoring Mode
+             * @default
+             */
+            scoring_mode: string;
+            /**
+             * Profile Name
+             * @default
+             */
+            profile_name: string;
+            /** Experiment Id */
+            experiment_id?: number | null;
+            /**
+             * Experiment Tag
+             * @default
+             */
+            experiment_tag: string;
+            /**
+             * Experiment Split Type
+             * @default
+             */
+            experiment_split_type: string;
+            /**
+             * Experiment Dataset Hash
+             * @default
+             */
+            experiment_dataset_hash: string;
+            /**
+             * Experiment Content Hash
+             * @default
+             */
+            experiment_content_hash: string;
+            /** Experiment Dsr */
+            experiment_dsr?: number | null;
+            /**
+             * Experiment Trial Count
+             * @default 0
+             */
+            experiment_trial_count: number;
+            /** Gate Summaries */
+            gate_summaries?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            paper_soak: components["schemas"]["PaperSoakSummary"];
+            l5_gate: components["schemas"]["L5GateResult"];
         };
         /** ReleaseMeta */
         ReleaseMeta: {
@@ -2529,11 +2950,46 @@ export interface operations {
             };
         };
     };
+    search_front_symbols_api_front_symbols_search_get: {
+        parameters: {
+            query?: {
+                q?: string;
+                account?: "paper" | "live";
+                mode?: "preclose" | "review";
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrontSymbolSearchItemDTO"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_front_symbol_detail_api_front_decision_symbol__code__get: {
         parameters: {
             query?: {
                 account?: "paper" | "live";
                 mode?: "preclose" | "review";
+                live_quote?: boolean;
             };
             header?: never;
             path: {
@@ -2583,6 +3039,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RefreshDecisionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_active_front_refresh_api_front_decision_refresh_active_get: {
+        parameters: {
+            query?: {
+                account?: "paper" | "live";
+                mode?: "preclose" | "review";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AsyncJobRecord"] | null;
                 };
             };
             /** @description Validation Error */
@@ -2943,6 +3431,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseAuditEntry"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_admin_release_l5_gate_api_admin_releases_l5_gate_get: {
+        parameters: {
+            query?: {
+                source?: "draft" | "release";
+                draft_id?: string;
+                release_id?: number | null;
+                experiment_id?: number | null;
+                account?: string;
+                start_date?: string | null;
+                end_date?: string | null;
+                min_soak_days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseEvidencePack"];
                 };
             };
             /** @description Validation Error */
@@ -3936,6 +4462,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlphaModelsResponse"];
+                };
+            };
+        };
+    };
+    get_admin_research_data_range_api_admin_data_range_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string | null;
+                    };
                 };
             };
         };

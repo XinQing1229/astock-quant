@@ -27,7 +27,10 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
-          if (id.includes("echarts") || id.includes("zrender")) {
+          if (id.includes("zrender")) {
+            return "zrender-vendor";
+          }
+          if (id.includes("echarts")) {
             return "echarts-vendor";
           }
           if (id.includes("lightweight-charts")) {
@@ -36,11 +39,7 @@ export default defineConfig({
           if (id.includes("@tanstack")) {
             return "query-vendor";
           }
-          if (
-            id.includes("react-dom") ||
-            id.includes("react-router") ||
-            id.includes("/react/")
-          ) {
+          if (id.includes("react-dom") || id.includes("react-router") || id.includes("/react/")) {
             return "react-vendor";
           }
           return undefined;
@@ -52,5 +51,6 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/testSetup.ts",
+    exclude: ["e2e/**", "node_modules/**", "dist/**"],
   },
 });

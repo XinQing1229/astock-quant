@@ -1,0 +1,60 @@
+export function formatAgeSeconds(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "-";
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}秒前`;
+  if (s < 3600) return `${Math.floor(s / 60)}分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)}小时前`;
+  return `${Math.floor(s / 86400)}天前`;
+}
+
+export function formatMoney(value: number | null | undefined, signed = false): string {
+  if (value == null || !Number.isFinite(value)) return "-";
+  const sign = signed && value > 0 ? "+" : value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  return `${sign}¥${abs.toLocaleString("zh-CN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function formatPct(value: number | null | undefined, signed = false): string {
+  if (value == null || !Number.isFinite(value)) return "-";
+  const sign = signed && value > 0 ? "+" : "";
+  return `${sign}${(value * 100).toFixed(2)}%`;
+}
+
+export function formatPrice(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return "-";
+  return value < 10 ? value.toFixed(3) : value.toFixed(2);
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * Return today's date in YYYY-MM-DD using Asia/Shanghai timezone (with local fallback),
+ * avoiding the 00:00–08:00 CST off-by-one bug caused by `toISOString().slice(0, 10)`.
+ */
+export function todayCnIso(now: Date = new Date()): string {
+  try {
+    const formatted = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+      return formatted;
+    }
+  } catch {
+    // Fallback to local calendar date
+  }
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}

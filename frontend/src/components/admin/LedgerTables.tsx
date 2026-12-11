@@ -1,5 +1,5 @@
 import React from "react";
-import type { CashFlowRecord, Position, TradeRecord } from "../../api/client";
+import type { CashFlowRecord, Position, TradeRecord } from "@/api/client";
 
 interface LedgerPositionsTableProps {
   positions: Position[];
@@ -11,9 +11,7 @@ export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = ({
   hardStops,
 }) => (
   <section className="rounded-lg border border-slate-200 bg-white p-5">
-    <h3 className="mb-3 text-sm font-bold text-slate-900">
-      当前持仓明细（{positions.length} 只）
-    </h3>
+    <h3 className="mb-3 text-sm font-bold text-slate-900">当前持仓明细（{positions.length} 只）</h3>
     <div className="overflow-x-auto">
       <table className="w-full text-left text-xs">
         <thead className="border-b border-slate-200 text-slate-500">
@@ -39,9 +37,7 @@ export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = ({
               <td className="py-2 pr-3 font-mono">¥{p.avg_cost.toFixed(3)}</td>
               <td className="py-2 pr-3 font-mono">¥{p.last_price.toFixed(3)}</td>
               <td className="py-2 pr-3 font-mono text-amber-700">
-                {hardStops[p.code] != null
-                  ? `¥${Number(hardStops[p.code]).toFixed(3)}`
-                  : "-"}
+                {hardStops[p.code] != null ? `¥${Number(hardStops[p.code]).toFixed(3)}` : "-"}
               </td>
               <td
                 className={`py-2 pr-3 font-mono font-semibold ${
@@ -72,10 +68,7 @@ interface LedgerHistoryTablesProps {
   cashflows: CashFlowRecord[];
 }
 
-export const LedgerHistoryTables: React.FC<LedgerHistoryTablesProps> = ({
-  trades,
-  cashflows,
-}) => (
+export const LedgerHistoryTables: React.FC<LedgerHistoryTablesProps> = ({ trades, cashflows }) => (
   <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
     <section className="rounded-lg border border-slate-200 bg-white p-5">
       <h3 className="mb-3 text-sm font-bold text-slate-900">最近成交流水</h3>
@@ -139,8 +132,7 @@ export const LedgerHistoryTables: React.FC<LedgerHistoryTablesProps> = ({
                     cf.amount >= 0 ? "text-red-600" : "text-green-600"
                   }`}
                 >
-                  {cf.amount >= 0 ? "+" : ""}
-                  ¥{cf.amount.toFixed(2)}
+                  {cf.amount >= 0 ? "+" : ""}¥{cf.amount.toFixed(2)}
                 </td>
                 <td className="py-1.5 pr-2 font-mono">{(cf.unit_nav ?? 1).toFixed(4)}</td>
                 <td className="py-1.5 text-slate-600">{cf.note || "-"}</td>

@@ -40,6 +40,31 @@ const PageFallback: React.FC<{ label?: string }> = ({ label = "正在加载页�
   </div>
 );
 
+const FrontRoutes: React.FC = () => (
+  <ErrorBoundary scopeLabel="前台交易决策">
+    <Routes>
+      <Route index element={<PreclosePage />} />
+      <Route
+        path="review"
+        element={
+          <Suspense fallback={<PageFallback label="正在加载盘后复盘..." />}>
+            <ReviewPage />
+          </Suspense>
+        }
+      />
+      <Route
+        path="lookup"
+        element={
+          <Suspense fallback={<PageFallback label="正在加载个股查询..." />}>
+            <SymbolLookupPage />
+          </Suspense>
+        }
+      />
+      <Route path="*" element={<Navigate to="/front" replace />} />
+    </Routes>
+  </ErrorBoundary>
+);
+
 const AdminRoutes: React.FC = () => (
   <ErrorBoundary scopeLabel="管理后台">
     <Suspense fallback={<PageFallback label="正在加载管理后台模块..." />}>
@@ -64,23 +89,7 @@ export const AppRouter: React.FC = () => {
   return (
     <Routes>
       <Route path="/" element={<Navigate to="/front" replace />} />
-      <Route path="/front" element={<PreclosePage />} />
-      <Route
-        path="/front/review"
-        element={
-          <Suspense fallback={<PageFallback label="正在加载盘后复盘..." />}>
-            <ReviewPage />
-          </Suspense>
-        }
-      />
-      <Route
-        path="/front/lookup"
-        element={
-          <Suspense fallback={<PageFallback label="正在加载个股查询..." />}>
-            <SymbolLookupPage />
-          </Suspense>
-        }
-      />
+      <Route path="/front/*" element={<FrontRoutes />} />
       <Route path="/admin/*" element={<AdminRoutes />} />
       <Route path="*" element={<Navigate to="/front" replace />} />
     </Routes>

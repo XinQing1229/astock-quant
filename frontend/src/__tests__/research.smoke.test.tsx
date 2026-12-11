@@ -3,7 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AppRouter } from "../router";
+import { AppRouter } from "@/router";
 
 const mockDraft = {
   draft_id: "default",
@@ -235,8 +235,16 @@ describe("P3 Diagnostics & Research Lab smoke tests", () => {
         if (url.includes("/api/admin/alpha-models")) {
           return okJson({
             models: [
-              { name: "alpha_static", label: "先验静态 (alpha_static)", factor_lab_supported: true },
-              { name: "alpha_static_pit", label: "PIT基本面静态 (alpha_static_pit)", factor_lab_supported: true },
+              {
+                name: "alpha_static",
+                label: "先验静态 (alpha_static)",
+                factor_lab_supported: true,
+              },
+              {
+                name: "alpha_static_pit",
+                label: "PIT基本面静态 (alpha_static_pit)",
+                factor_lab_supported: true,
+              },
             ],
           });
         }

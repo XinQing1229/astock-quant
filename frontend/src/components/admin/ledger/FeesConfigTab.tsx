@@ -1,0 +1,125 @@
+import React, { useEffect, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { type AccountType, type FeeConfig, updateAdminAccountFees } from "@/api/client";
+
+const DEFAULT_FEES: FeeConfig = {
+  stock_commission_rate: 0.00025,
+  stock_min_commission: 5,
+  stock_stamp_duty_rate: 0.0005,
+  stock_transfer_fee_rate: 0.00001,
+  etf_commission_rate: 0.0001,
+  etf_min_commission: 5,
+  etf_exempt_min5: false,
+};
+
+interface FeesConfigTabProps {
+  account: AccountType;
+  accountSuffix: string;
+  fees?: FeeConfig;
+  onSuccess: (message: string) => void;
+  onError: (err: unknown, fallback: string) => void;
+}
+
+export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
+  account,
+  accountSuffix,
+  fees,
+  onSuccess,
+  onError,
+}) => {
+  const [feesForm, setFeesForm] = useState<FeeConfig>(fees ?? DEFAULT_FEES);
+
+  useEffect(() => {
+    if (fees) setFeesForm(fees);
+  }, [fees]);
+
+  const feesMut = useMutation({
+    mutationFn: () => updateAdminAccountFees(account, feesForm),
+    onSuccess: () => onSuccess("账户费率配置已保存。"),
+    onError: (err) => onError(err, "保存失败"),
+  });
+
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <label className="flex flex-col gap-1">
+          <span className="text-slate-600">股票佣金率</span>
+          <input
+            type="number"
+            step="0.00001"
+            value={feesForm.stock_commission_rate ?? 0}
+            onChange={(e) =>
+              setFeesForm({
+                ...feesForm,
+                stock_commission_rate: parseFloat(e.target.value),
+              })
+            }
+            className="rounded-md border border-slate-200 px-2.5 py-1.5 font-mono focus:border-slate-900 focus:outline-none"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-slate-600">股票最低佣金 (元)</span>
+          <input
+            type="number"
+            step="0.5"
+            value={feesForm.stock_min_commission ?? 0}
+            onChange={(e) =>
+              setFeesForm({
+                ...feesForm,
+                stock_min_commission: parseFloat(e.target.value),
+              })
+            }
+            className="rounded-md border border-slate-200 px-2.5 py-1.5 font-mono focus:border-slate-900 focus:outline-none"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-slate-600">印花税率</span>
+          <input
+            type="number"
+            step="0.0001"
+            value={feesForm.stock_stamp_duty_rate ?? 0}
+            onChange={(e) =>
+              setFeesForm({
+                ...feesForm,
+                stock_stamp_duty_rate: parseFloat(e.target.value),
+              })
+            }
+            className="rounded-md border border-slate-200 px-2.5 py-1.5 font-mono focus:border-slate-900 focus:outline-none"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-slate-600">ETF 佣金率</span>
+          <input
+            type="number"
+            step="0.00001"
+            value={feesForm.etf_commission_rate ?? 0}
+            onChange={(e) =>
+              setFeesForm({
+                ...feesForm,
+                etf_commission_rate: parseFloat(e.target.value),
+              })
+            }
+            className="rounded-md border border-slate-200 px-2.5 py-1.5 font-mono focus:border-slate-900 focus:outline-none"
+          />
+        </label>
+        <label className="flex items-center gap-2 pt-5">
+          <input
+            type="checkbox"
+            checked={Boolean(feesForm.etf_exempt_min5)}
+            onChange={(e) => setFeesForm({ ...feesForm, etf_exempt_min5: e.target.checked })}
+            className="accent-slate-900"
+          />
+          <span>ETF 免五</span>
+        </label>
+      </div>
+      <button
+        type="button"
+        disabled={feesMut.isPending}
+        onClick={() => feesMut.mutate()}
+        className="rounded-md bg-slate-900 px-4 py-1.5 font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"
+      >
+        保存费率配置{accountSuffix}
+      </button>
+    </div>
+  );
+};

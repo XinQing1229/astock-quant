@@ -11,8 +11,8 @@ import {
   type ISeriesApi,
   type Time,
 } from "lightweight-charts";
-import type { DiagnosticBarDTO } from "../../api/client";
-import { CHART_TOKENS } from "../../theme/chartTokens";
+import type { DiagnosticBarDTO } from "@/api/client";
+import { CHART_TOKENS } from "@/theme/chartTokens";
 import { canRenderCanvas } from "./canvasUtils";
 
 export interface PriceLineMarker {
@@ -33,6 +33,30 @@ interface CandlestickChartProps {
   onVisibleRangeChange?: (fromDate: string, toDate: string) => void;
 }
 
+interface OverlaySeriesRefs {
+  ma5: ISeriesApi<"Line">;
+  ma10: ISeriesApi<"Line">;
+  ma20: ISeriesApi<"Line">;
+  ma60: ISeriesApi<"Line">;
+  bollUpper: ISeriesApi<"Line">;
+  bollMid: ISeriesApi<"Line">;
+  bollLower: ISeriesApi<"Line">;
+}
+
+function extractLinePoints(
+  bars: DiagnosticBarDTO[],
+  getter: (b: DiagnosticBarDTO) => number | null | undefined
+): Array<{ time: Time; value: number }> {
+  const pts: Array<{ time: Time; value: number }> = [];
+  for (const b of bars) {
+    const v = getter(b);
+    if (v != null && Number.isFinite(v)) {
+      pts.push({ time: b.trade_date as Time, value: v });
+    }
+  }
+  return pts;
+}
+
 export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   bars,
   height = 360,
@@ -43,15 +67,23 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rangeCbRef = useRef(onVisibleRangeChange);
-  rangeCbRef.current = onVisibleRangeChange;
+  const chartRef = useRef<IChartApi | null>(null);
+  const volSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const overlayRef = useRef<OverlaySeriesRefs | null>(null);
   const priceLineRefs = useRef<IPriceLine[]>([]);
-  const maSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
-  const bollSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
+  const prevFirstBarDateRef = useRef<string>("");
   const showMARef = useRef(showMA);
   const showBollRef = useRef(showBoll);
-  showMARef.current = showMA;
-  showBollRef.current = showBoll;
+
+  useEffect(() => {
+    rangeCbRef.current = onVisibleRangeChange;
+  }, [onVisibleRangeChange]);
+
+  useEffect(() => {
+    showMARef.current = showMA;
+    showBollRef.current = showBoll;
+  }, [showMA, showBoll]);
 
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
 
@@ -63,10 +95,10 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     return map;
   }, [bars]);
 
+  // 1. Create chart & series instances once per container/height (avoids destroy/recreate on bar updates)
   useEffect(() => {
-    setHoveredDate(null);
     const el = containerRef.current;
-    if (!el || bars.length === 0 || !canRenderCanvas()) return;
+    if (!el || !canRenderCanvas()) return;
 
     const chart: IChartApi = createChart(el, {
       width: el.clientWidth || 720,
@@ -93,8 +125,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         mode: 0,
       },
     });
+    chartRef.current = chart;
 
-    // 1. Volume histogram at the bottom layer
     const volSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" },
       priceScaleId: "",
@@ -104,29 +136,10 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     volSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.82, bottom: 0 },
     });
-    volSeries.setData(
-      bars.map((b) => ({
-        time: b.trade_date as Time,
-        value: b.volume ?? 0,
-        color: b.close >= b.open ? CHART_TOKENS.upSoft : CHART_TOKENS.downSoft,
-      }))
-    );
+    volSeriesRef.current = volSeries;
 
-    // 2. MA / BOLL overlay lines rendered BEHIND candlesticks (toggled via `visible` to preserve zoom)
-    const addOverlayLine = (
-      getter: (b: DiagnosticBarDTO) => number | null | undefined,
-      color: string,
-      visible: boolean,
-      dashed = false
-    ): ISeriesApi<"Line"> | null => {
-      const pts = bars
-        .map((b) => {
-          const v = getter(b);
-          return v != null ? { time: b.trade_date as Time, value: v } : null;
-        })
-        .filter((p): p is { time: Time; value: number } => p !== null);
-      if (pts.length === 0) return null;
-      const line = chart.addSeries(LineSeries, {
+    const createLine = (color: string, visible: boolean, dashed = false) =>
+      chart.addSeries(LineSeries, {
         color,
         lineWidth: 1,
         lineStyle: dashed ? LineStyle.Dashed : LineStyle.Solid,
@@ -135,24 +148,18 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         crosshairMarkerVisible: false,
         visible,
       });
-      line.setData(pts);
-      return line;
+
+    overlayRef.current = {
+      ma5: createLine(CHART_TOKENS.ma5, showMARef.current),
+      ma10: createLine(CHART_TOKENS.ma10, showMARef.current),
+      ma20: createLine(CHART_TOKENS.ma20, showMARef.current),
+      ma60: createLine(CHART_TOKENS.ma60, showMARef.current),
+      bollUpper: createLine(CHART_TOKENS.bollBand, showBollRef.current, true),
+      bollMid: createLine(CHART_TOKENS.ma20, showBollRef.current),
+      bollLower: createLine(CHART_TOKENS.bollBand, showBollRef.current, true),
     };
 
-    maSeriesRef.current = [
-      addOverlayLine((b) => b.ma5, CHART_TOKENS.ma5, showMARef.current),
-      addOverlayLine((b) => b.ma10, CHART_TOKENS.ma10, showMARef.current),
-      addOverlayLine((b) => b.ma20, CHART_TOKENS.ma20, showMARef.current),
-      addOverlayLine((b) => b.ma60, CHART_TOKENS.ma60, showMARef.current),
-    ].filter((s): s is ISeriesApi<"Line"> => s !== null);
-
-    bollSeriesRef.current = [
-      addOverlayLine((b) => b.boll_upper, CHART_TOKENS.bollBand, showBollRef.current, true),
-      addOverlayLine((b) => b.boll_mid, CHART_TOKENS.ma20, showBollRef.current),
-      addOverlayLine((b) => b.boll_lower, CHART_TOKENS.bollBand, showBollRef.current, true),
-    ].filter((s): s is ISeriesApi<"Line"> => s !== null);
-
-    // 3. Candlesticks added LAST so K-line bodies & wicks always render ON TOP of MA/BOLL lines
+    // Candlesticks added LAST so K-line bodies & wicks render ON TOP of MA/BOLL lines
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: CHART_TOKENS.up,
       downColor: CHART_TOKENS.down,
@@ -160,19 +167,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       wickUpColor: CHART_TOKENS.up,
       wickDownColor: CHART_TOKENS.down,
     });
-
-    candleSeries.setData(
-      bars.map((b) => ({
-        time: b.trade_date as Time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }))
-    );
     candleSeriesRef.current = candleSeries;
-
-    chart.timeScale().fitContent();
 
     let rangeTimerId: number | null = null;
     let lastFrom = "";
@@ -235,14 +230,73 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       if (hoverRafId !== null) window.cancelAnimationFrame(hoverRafId);
       if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
       ro?.disconnect();
+      chartRef.current = null;
+      volSeriesRef.current = null;
       candleSeriesRef.current = null;
+      overlayRef.current = null;
       priceLineRefs.current = [];
-      maSeriesRef.current = [];
-      bollSeriesRef.current = [];
+      prevFirstBarDateRef.current = "";
       chart.remove();
     };
+  }, [height]);
+
+  // 2. Incrementally push bar data without recreating chart (preserves zoom/pan on live updates)
+  useEffect(() => {
+    setHoveredDate(null);
+    const chart = chartRef.current;
+    const volSeries = volSeriesRef.current;
+    const candleSeries = candleSeriesRef.current;
+    const overlays = overlayRef.current;
+    if (!chart || !volSeries || !candleSeries || !overlays) return;
+
+    if (bars.length === 0) {
+      volSeries.setData([]);
+      candleSeries.setData([]);
+      overlays.ma5.setData([]);
+      overlays.ma10.setData([]);
+      overlays.ma20.setData([]);
+      overlays.ma60.setData([]);
+      overlays.bollUpper.setData([]);
+      overlays.bollMid.setData([]);
+      overlays.bollLower.setData([]);
+      prevFirstBarDateRef.current = "";
+      return;
+    }
+
+    volSeries.setData(
+      bars.map((b) => ({
+        time: b.trade_date as Time,
+        value: b.volume ?? 0,
+        color: b.close >= b.open ? CHART_TOKENS.upSoft : CHART_TOKENS.downSoft,
+      }))
+    );
+
+    overlays.ma5.setData(extractLinePoints(bars, (b) => b.ma5));
+    overlays.ma10.setData(extractLinePoints(bars, (b) => b.ma10));
+    overlays.ma20.setData(extractLinePoints(bars, (b) => b.ma20));
+    overlays.ma60.setData(extractLinePoints(bars, (b) => b.ma60));
+    overlays.bollUpper.setData(extractLinePoints(bars, (b) => b.boll_upper));
+    overlays.bollMid.setData(extractLinePoints(bars, (b) => b.boll_mid));
+    overlays.bollLower.setData(extractLinePoints(bars, (b) => b.boll_lower));
+
+    candleSeries.setData(
+      bars.map((b) => ({
+        time: b.trade_date as Time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      }))
+    );
+
+    const firstDate = bars[0]?.trade_date ?? "";
+    if (prevFirstBarDateRef.current !== firstDate) {
+      prevFirstBarDateRef.current = firstDate;
+      chart.timeScale().fitContent();
+    }
   }, [bars, height]);
 
+  // 3. Sync price line markers
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
@@ -263,18 +317,24 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         })
       );
     }
-  }, [bars, priceLines]);
+  }, [bars, priceLines, height]);
 
+  // 4. Toggle MA / BOLL visibility without resetting zoom
   useEffect(() => {
-    for (const s of maSeriesRef.current) {
-      s.applyOptions({ visible: showMA });
-    }
+    const overlays = overlayRef.current;
+    if (!overlays) return;
+    overlays.ma5.applyOptions({ visible: showMA });
+    overlays.ma10.applyOptions({ visible: showMA });
+    overlays.ma20.applyOptions({ visible: showMA });
+    overlays.ma60.applyOptions({ visible: showMA });
   }, [showMA]);
 
   useEffect(() => {
-    for (const s of bollSeriesRef.current) {
-      s.applyOptions({ visible: showBoll });
-    }
+    const overlays = overlayRef.current;
+    if (!overlays) return;
+    overlays.bollUpper.applyOptions({ visible: showBoll });
+    overlays.bollMid.applyOptions({ visible: showBoll });
+    overlays.bollLower.applyOptions({ visible: showBoll });
   }, [showBoll]);
 
   const activeBar =
@@ -301,9 +361,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     <div className="relative w-full overflow-hidden rounded-lg border border-slate-200 bg-white">
       {legendItems.length > 0 && (
         <div className="pointer-events-none absolute left-3 top-2 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded bg-white/85 px-2 py-0.5 font-mono text-[11px] backdrop-blur-[1px]">
-          {activeBar && (
-            <span className="text-slate-400">{activeBar.trade_date}</span>
-          )}
+          {activeBar && <span className="text-slate-400">{activeBar.trade_date}</span>}
           {legendItems.map((it) => (
             <span key={it.label} className="inline-flex items-center gap-1">
               <span
@@ -313,9 +371,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
               <span style={{ color: it.color }} className="font-semibold">
                 {it.label}
               </span>
-              <span className="text-slate-600">
-                {it.value != null ? it.value.toFixed(2) : "-"}
-              </span>
+              <span className="text-slate-600">{it.value != null ? it.value.toFixed(2) : "-"}</span>
             </span>
           ))}
         </div>

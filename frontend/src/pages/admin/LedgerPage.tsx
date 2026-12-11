@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import {
@@ -9,6 +10,7 @@ import {
   fetchAdminAccountTrades,
   resetAdminAccount,
 } from "@/api/client";
+import { invalidateAccountQueries, queryKeys } from "@/api/queryKeys";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { FeedbackBanner } from "@/components/common/FeedbackBanner";
 import { LedgerHistoryTables, LedgerPositionsTable } from "@/components/admin/LedgerTables";
@@ -17,40 +19,40 @@ import { useFeedback } from "@/hooks/useFeedback";
 
 export const LedgerPage: React.FC = () => {
   const qc = useQueryClient();
-  const [account, setAccount] = useState<AccountType>("paper");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const account: AccountType = searchParams.get("account") === "live" ? "live" : "paper";
+  const setAccount = (next: AccountType) => {
+    setSearchParams({ account: next }, { replace: true });
+  };
   const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
   const [pendingResetCap, setPendingResetCap] = useState<string | null>(null);
 
   const summaryQuery = useQuery({
-    queryKey: ["admin-account-summary", account],
+    queryKey: queryKeys.admin.accountSummary(account),
     queryFn: () => fetchAdminAccountSummary(account),
   });
 
   const tradesQuery = useQuery({
-    queryKey: ["admin-account-trades", account],
+    queryKey: queryKeys.admin.accountTrades(account),
     queryFn: () => fetchAdminAccountTrades(account, 100),
   });
 
   const cashflowsQuery = useQuery({
-    queryKey: ["admin-account-cashflows", account],
+    queryKey: queryKeys.admin.accountCashflows(account),
     queryFn: () => fetchAdminAccountCashflows(account, 100),
   });
 
   const pendingCaQuery = useQuery({
-    queryKey: ["admin-account-pending-ca", account],
+    queryKey: queryKeys.admin.accountPendingCa(account),
     queryFn: () => fetchAdminAccountPendingCA(account),
   });
 
   const refreshAccount = () => {
-    void qc.invalidateQueries({ queryKey: ["admin-account-summary", account] });
-    void qc.invalidateQueries({ queryKey: ["admin-account-trades", account] });
-    void qc.invalidateQueries({ queryKey: ["admin-account-cashflows", account] });
-    void qc.invalidateQueries({ queryKey: ["admin-account-pending-ca", account] });
+    void invalidateAccountQueries(qc, account);
   };
 
   const resetMut = useMutation({
-    mutationFn: (cap: string) =>
-      resetAdminAccount(account, cap ? parseFloat(cap) : undefined),
+    mutationFn: (cap: string) => resetAdminAccount(account, cap ? parseFloat(cap) : undefined),
     onSuccess: () => {
       showSuccess(`已重置 ${account} 账户（已自动创建重置前滚动备份）。`);
       refreshAccount();
@@ -108,9 +110,7 @@ export const LedgerPage: React.FC = () => {
                 type="button"
                 onClick={() => setAccount("paper")}
                 className={`rounded px-3 py-1 font-semibold transition ${
-                  !isLive
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:text-slate-900"
+                  !isLive ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 模拟盘 (paper)
@@ -119,9 +119,7 @@ export const LedgerPage: React.FC = () => {
                 type="button"
                 onClick={() => setAccount("live")}
                 className={`rounded px-3 py-1 font-semibold transition ${
-                  isLive
-                    ? "bg-red-600 text-white"
-                    : "text-slate-600 hover:text-red-700"
+                  isLive ? "bg-red-600 text-white" : "text-slate-600 hover:text-red-700"
                 }`}
               >
                 实盘 (live)
@@ -167,8 +165,8 @@ export const LedgerPage: React.FC = () => {
                   summary.total_pnl >= 0 ? "text-red-600" : "text-green-600"
                 }`}
               >
-                {summary.total_pnl >= 0 ? "+" : ""}
-                ¥{summary.total_pnl.toFixed(2)} ({(summary.total_pnl_pct * 100).toFixed(2)}%)
+                {summary.total_pnl >= 0 ? "+" : ""}¥{summary.total_pnl.toFixed(2)} (
+                {(summary.total_pnl_pct * 100).toFixed(2)}%)
               </div>
             </div>
             <div className="bg-slate-50/50 px-3.5 py-2.5">
@@ -202,10 +200,7 @@ export const LedgerPage: React.FC = () => {
         onRequestReset={(cap) => setPendingResetCap(cap)}
       />
 
-      <LedgerHistoryTables
-        trades={tradesQuery.data ?? []}
-        cashflows={cashflowsQuery.data ?? []}
-      />
+      <LedgerHistoryTables trades={tradesQuery.data ?? []} cashflows={cashflowsQuery.data ?? []} />
     </div>
   );
 };

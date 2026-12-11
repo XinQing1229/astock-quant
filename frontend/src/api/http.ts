@@ -8,18 +8,21 @@ export class ApiError extends Error {
   }
 }
 
-export interface RequestOptions extends RequestInit {
+export interface RequestOptions<T = unknown> extends RequestInit {
   timeoutMs?: number;
+  /** Optional runtime validator for parsed JSON payloads. */
+  validate?: (data: unknown) => T;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-export async function requestJson<T>(
-  url: string,
-  init?: RequestOptions
-): Promise<T> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: externalSignal, ...fetchInit } =
-    init ?? {};
+export async function requestJson<T>(url: string, init?: RequestOptions<T>): Promise<T> {
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal: externalSignal,
+    validate,
+    ...fetchInit
+  } = init ?? {};
 
   const controller = new AbortController();
   let timedOut = false;
@@ -52,10 +55,12 @@ export async function requestJson<T>(
     });
     const text = await resp.text();
     let parsed: unknown = null;
+    let jsonParseFailed = false;
     if (text) {
       try {
         parsed = JSON.parse(text);
       } catch {
+        jsonParseFailed = true;
         parsed = { detail: text };
       }
     }
@@ -65,6 +70,12 @@ export async function requestJson<T>(
           ? String((parsed as { detail: unknown }).detail)
           : `HTTP ${resp.status}`;
       throw new ApiError(resp.status, detail);
+    }
+    if (jsonParseFailed) {
+      throw new ApiError(502, `接口返回了非 JSON 响应 (${url})`);
+    }
+    if (validate) {
+      return validate(parsed);
     }
     return parsed as T;
   } catch (err) {

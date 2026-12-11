@@ -29,11 +29,7 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
     : "text-slate-600 hover:text-slate-900";
 
   return (
-    <div
-      data-testid="workspace-switcher"
-      aria-label="前后台切换"
-      className={containerClass}
-    >
+    <div data-testid="workspace-switcher" aria-label="前后台切换" className={containerClass}>
       <Link
         to={frontTo}
         data-testid="workspace-switch-front"

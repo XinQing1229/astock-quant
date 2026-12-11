@@ -78,13 +78,101 @@
         }
       }
     },
+    "/api/front/symbols/search": {
+      "get": {
+        "tags": [
+          "front"
+        ],
+        "summary": "Search Front Symbols",
+        "description": "Search stocks/ETFs by code, name, or industry with latest score and limit price.",
+        "operationId": "search_front_symbols_api_front_symbols_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "paper",
+                "live"
+              ],
+              "type": "string",
+              "default": "paper",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "preclose",
+                "review"
+              ],
+              "type": "string",
+              "default": "preclose",
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FrontSymbolSearchItemDTO"
+                  },
+                  "title": "Response Search Front Symbols Api Front Symbols Search Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/front/decision/symbol/{code}": {
       "get": {
         "tags": [
           "front"
         ],
         "summary": "Get Front Symbol Detail",
-        "description": "Return on-demand single-symbol stop levels, trigger prices, factor scores, and reasons.",
+        "description": "Return on-demand single-symbol score, suggested limit price, stop levels, factor scores, and reasons.",
         "operationId": "get_front_symbol_detail_api_front_decision_symbol__code__get",
         "parameters": [
           {
@@ -122,6 +210,16 @@
               "type": "string",
               "default": "preclose",
               "title": "Mode"
+            }
+          },
+          {
+            "name": "live_quote",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Live Quote"
             }
           }
         ],
@@ -737,6 +835,150 @@
                     "$ref": "#/components/schemas/ReleaseAuditEntry"
                   },
                   "title": "Response List Admin Release Audit Api Admin Releases Audit Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/releases/l5-gate": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Release L5 Gate",
+        "description": "Build read-only L5 Research Evidence Pack & Paper Soak gate evaluation.",
+        "operationId": "get_admin_release_l5_gate_api_admin_releases_l5_gate_get",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "draft",
+                "release"
+              ],
+              "type": "string",
+              "default": "draft",
+              "title": "Source"
+            }
+          },
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          },
+          {
+            "name": "experiment_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Experiment Id"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "paper",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "start_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date"
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date"
+            }
+          },
+          {
+            "name": "min_soak_days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 250,
+              "minimum": 1,
+              "default": 20,
+              "title": "Min Soak Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseEvidencePack"
                 }
               }
             }
@@ -2228,6 +2470,39 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AlphaModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/data-range": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Research Data Range",
+        "description": "Return the local daily-bar date bounds used to guide research ranges.",
+        "operationId": "get_admin_research_data_range_api_admin_data_range_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object",
+                  "title": "Response Get Admin Research Data Range Api Admin Data Range Get"
                 }
               }
             }
@@ -4621,10 +4896,170 @@
             "type": "number",
             "title": "Change Pct"
           },
+          "as_of_date": {
+            "type": "string",
+            "title": "As Of Date",
+            "default": ""
+          },
+          "industry": {
+            "type": "string",
+            "title": "Industry",
+            "default": ""
+          },
+          "in_watchlist": {
+            "type": "boolean",
+            "title": "In Watchlist",
+            "default": false
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank"
+          },
+          "universe_size": {
+            "type": "integer",
+            "title": "Universe Size",
+            "default": 0
+          },
           "protected_holding": {
             "type": "boolean",
             "title": "Protected Holding",
             "default": false
+          },
+          "suggested_limit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Limit Price"
+          },
+          "buy_limit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buy Limit Price"
+          },
+          "sell_limit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sell Limit Price"
+          },
+          "limit_price_note": {
+            "type": "string",
+            "title": "Limit Price Note",
+            "default": ""
+          },
+          "bid1_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bid1 Price"
+          },
+          "ask1_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ask1 Price"
+          },
+          "spread_bps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spread Bps"
+          },
+          "position_shares": {
+            "type": "integer",
+            "title": "Position Shares",
+            "default": 0
+          },
+          "available_shares": {
+            "type": "integer",
+            "title": "Available Shares",
+            "default": 0
+          },
+          "avg_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Cost"
+          },
+          "unrealized_pnl_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unrealized Pnl Pct"
+          },
+          "order_side": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderSide"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggested_shares": {
+            "type": "integer",
+            "title": "Suggested Shares",
+            "default": 0
+          },
+          "target_weight": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Weight"
           },
           "hard_stop_price": {
             "anyOf": [
@@ -4710,6 +5145,108 @@
           "change_pct"
         ],
         "title": "FrontSymbolDetailDTO"
+      },
+      "FrontSymbolSearchItemDTO": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "asset_type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "industry": {
+            "type": "string",
+            "title": "Industry",
+            "default": ""
+          },
+          "in_watchlist": {
+            "type": "boolean",
+            "title": "In Watchlist",
+            "default": false
+          },
+          "is_held": {
+            "type": "boolean",
+            "title": "Is Held",
+            "default": false
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "change_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Pct"
+          },
+          "suggested_limit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Limit Price"
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "asset_type"
+        ],
+        "title": "FrontSymbolSearchItemDTO"
       },
       "HTTPValidationError": {
         "properties": {
@@ -4833,6 +5370,97 @@
           "cancelled"
         ],
         "title": "JobStatus"
+      },
+      "L5GateCheck": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "passed": {
+            "type": "boolean",
+            "title": "Passed"
+          },
+          "actual": {
+            "type": "string",
+            "title": "Actual"
+          },
+          "threshold": {
+            "type": "string",
+            "title": "Threshold"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "passed",
+          "actual",
+          "threshold"
+        ],
+        "title": "L5GateCheck",
+        "description": "Single check item in the L5 Paper Soak & Evidence Pack release gate."
+      },
+      "L5GateResult": {
+        "properties": {
+          "passed": {
+            "type": "boolean",
+            "title": "Passed",
+            "default": false
+          },
+          "tier": {
+            "type": "string",
+            "title": "Tier",
+            "default": "FAIL"
+          },
+          "candidate_content_hash": {
+            "type": "string",
+            "title": "Candidate Content Hash",
+            "default": ""
+          },
+          "dataset_hash": {
+            "type": "string",
+            "title": "Dataset Hash",
+            "default": ""
+          },
+          "experiment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Id"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/L5GateCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "block_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Block Reasons"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "L5GateResult",
+        "description": "Structured L5 gate evaluation result (Fail-Closed)."
       },
       "MaintenanceStateDTO": {
         "properties": {
@@ -5011,6 +5639,93 @@
         ],
         "title": "OrderSide"
       },
+      "PaperSoakSummary": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account",
+            "default": "paper"
+          },
+          "start_date": {
+            "type": "string",
+            "title": "Start Date",
+            "default": ""
+          },
+          "end_date": {
+            "type": "string",
+            "title": "End Date",
+            "default": ""
+          },
+          "soak_trading_days": {
+            "type": "integer",
+            "title": "Soak Trading Days",
+            "default": 0
+          },
+          "signal_order_count": {
+            "type": "integer",
+            "title": "Signal Order Count",
+            "default": 0
+          },
+          "matched_count": {
+            "type": "integer",
+            "title": "Matched Count",
+            "default": 0
+          },
+          "partial_count": {
+            "type": "integer",
+            "title": "Partial Count",
+            "default": 0
+          },
+          "missed_count": {
+            "type": "integer",
+            "title": "Missed Count",
+            "default": 0
+          },
+          "unplanned_count": {
+            "type": "integer",
+            "title": "Unplanned Count",
+            "default": 0
+          },
+          "fill_rate": {
+            "type": "number",
+            "title": "Fill Rate",
+            "default": 0.0
+          },
+          "manual_skip_rate": {
+            "type": "number",
+            "title": "Manual Skip Rate",
+            "default": 0.0
+          },
+          "weighted_slippage_bps": {
+            "type": "number",
+            "title": "Weighted Slippage Bps",
+            "default": 0.0
+          },
+          "assumed_slippage_bps": {
+            "type": "number",
+            "title": "Assumed Slippage Bps",
+            "default": 10.0
+          },
+          "slippage_deviation_bps": {
+            "type": "number",
+            "title": "Slippage Deviation Bps",
+            "default": 0.0
+          },
+          "etf_premium_block_count": {
+            "type": "integer",
+            "title": "Etf Premium Block Count",
+            "default": 0
+          },
+          "drawdown_guard_trigger_days": {
+            "type": "integer",
+            "title": "Drawdown Guard Trigger Days",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "PaperSoakSummary",
+        "description": "Aggregated paper-trading soak metrics for L5 release readiness."
+      },
       "Position": {
         "properties": {
           "account": {
@@ -5121,6 +5836,29 @@
               }
             ],
             "title": "Expected Active Release Id"
+          },
+          "enforce_l5": {
+            "type": "boolean",
+            "title": "Enforce L5",
+            "default": false
+          },
+          "experiment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Id"
+          },
+          "min_soak_days": {
+            "type": "integer",
+            "maximum": 250.0,
+            "minimum": 1.0,
+            "title": "Min Soak Days",
+            "default": 20
           }
         },
         "type": "object",
@@ -5342,6 +6080,145 @@
           "to_release_id"
         ],
         "title": "ReleaseAuditEntry"
+      },
+      "ReleaseEvidencePack": {
+        "properties": {
+          "generated_at": {
+            "type": "string",
+            "title": "Generated At",
+            "default": ""
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "draft"
+          },
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id",
+            "default": "default"
+          },
+          "draft_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Revision"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "version_tag": {
+            "type": "string",
+            "title": "Version Tag",
+            "default": ""
+          },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash",
+            "default": ""
+          },
+          "dataset_hash": {
+            "type": "string",
+            "title": "Dataset Hash",
+            "default": ""
+          },
+          "code_version": {
+            "type": "string",
+            "title": "Code Version",
+            "default": ""
+          },
+          "scoring_mode": {
+            "type": "string",
+            "title": "Scoring Mode",
+            "default": ""
+          },
+          "profile_name": {
+            "type": "string",
+            "title": "Profile Name",
+            "default": ""
+          },
+          "experiment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Id"
+          },
+          "experiment_tag": {
+            "type": "string",
+            "title": "Experiment Tag",
+            "default": ""
+          },
+          "experiment_split_type": {
+            "type": "string",
+            "title": "Experiment Split Type",
+            "default": ""
+          },
+          "experiment_dataset_hash": {
+            "type": "string",
+            "title": "Experiment Dataset Hash",
+            "default": ""
+          },
+          "experiment_content_hash": {
+            "type": "string",
+            "title": "Experiment Content Hash",
+            "default": ""
+          },
+          "experiment_dsr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Dsr"
+          },
+          "experiment_trial_count": {
+            "type": "integer",
+            "title": "Experiment Trial Count",
+            "default": 0
+          },
+          "gate_summaries": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Gate Summaries"
+          },
+          "paper_soak": {
+            "$ref": "#/components/schemas/PaperSoakSummary"
+          },
+          "l5_gate": {
+            "$ref": "#/components/schemas/L5GateResult"
+          }
+        },
+        "type": "object",
+        "required": [
+          "paper_soak",
+          "l5_gate"
+        ],
+        "title": "ReleaseEvidencePack",
+        "description": "Read-only research & paper-soak evidence bundle binding config hash, dataset hash, experiment & L5 gate."
       },
       "ReleaseMeta": {
         "properties": {

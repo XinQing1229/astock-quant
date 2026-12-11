@@ -1,9 +1,4 @@
-export type LabTab =
-  | "backtest"
-  | "compare_fills"
-  | "sensitivity"
-  | "factor_lab"
-  | "walk_forward";
+export type LabTab = "backtest" | "compare_fills" | "sensitivity" | "factor_lab" | "walk_forward";
 
 export const TAB_DEFS: Array<{ id: LabTab; label: string; jobType: string }> = [
   { id: "backtest", label: "历史回测", jobType: "run_backtest" },
@@ -34,4 +29,34 @@ export function formatRunAt(raw?: string | null): string {
     return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
   }
   return raw.replace("T", " ").slice(0, 16);
+}
+
+export interface DateRangeFields {
+  startDate: string;
+  endDate: string;
+  useLatestEnd: boolean;
+}
+
+export function validateResearchDateRange(
+  fields: DateRangeFields,
+  earliestDate: string,
+  latestDate: string
+): string {
+  if (!fields.startDate) return "请选择起始日期。";
+  if (earliestDate && fields.startDate < earliestDate) {
+    return `起始日期早于本地最早行情 ${earliestDate}。`;
+  }
+  if (latestDate && fields.startDate > latestDate) {
+    return `起始日期不能晚于最新行情 ${latestDate}。`;
+  }
+  if (!fields.useLatestEnd && !fields.endDate) {
+    return "请选择结束日期，或开启“截至最新”。";
+  }
+  if (!fields.useLatestEnd && fields.endDate < fields.startDate) {
+    return "结束日期不能早于起始日期。";
+  }
+  if (latestDate && !fields.useLatestEnd && fields.endDate > latestDate) {
+    return `结束日期不能晚于最新行情 ${latestDate}。`;
+  }
+  return "";
 }

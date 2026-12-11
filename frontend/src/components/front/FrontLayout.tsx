@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { AlertTriangle, ShieldAlert, Clock, RefreshCw } from "lucide-react";
-import type { AccountType, CorporateAction } from "../../api/client";
-import { formatAgeSeconds } from "../../theme/chartTokens";
-import { AppHeader } from "../common/AppHeader";
+import type { AccountType, CorporateAction } from "@/api/client";
+import { formatAgeSeconds } from "@/lib/format";
+import { AppHeader } from "@/components/common/AppHeader";
 
 interface FrontLayoutProps {
   account: AccountType;
@@ -49,11 +49,11 @@ const SnapshotAgeTimer: React.FC<{
 };
 
 const preloadReviewPage = () => {
-  void import("../../pages/front/ReviewPage");
+  void import("@/pages/front/ReviewPage");
 };
 
 const preloadLookupPage = () => {
-  void import("../../pages/front/SymbolLookupPage");
+  void import("@/pages/front/SymbolLookupPage");
 };
 
 export const FrontLayout: React.FC<FrontLayoutProps> = ({
@@ -80,9 +80,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
     <div
       data-testid="front-shell"
       data-account={account}
-      className={`min-h-screen relative ${
-        isLive ? "bg-orange-50/30" : "bg-[#F7F8FA]"
-      }`}
+      className={`min-h-screen relative ${isLive ? "bg-orange-50/30" : "bg-[#F7F8FA]"}`}
     >
       {/* Subtle LIVE watermark to prevent mis-clicking paper vs live */}
       {isLive && (
@@ -128,9 +126,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
             <Link
               to={`/front?account=${account}`}
               className={`px-3 py-1 rounded text-xs font-medium transition ${
-                isPreclose
-                  ? "bg-white text-slate-900"
-                  : "text-white/75 hover:text-white"
+                isPreclose ? "bg-white text-slate-900" : "text-white/75 hover:text-white"
               }`}
             >
               14:30 持仓建议
@@ -140,9 +136,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               onMouseEnter={preloadReviewPage}
               onFocus={preloadReviewPage}
               className={`px-3 py-1 rounded text-xs font-medium transition ${
-                isReview
-                  ? "bg-white text-slate-900"
-                  : "text-white/75 hover:text-white"
+                isReview ? "bg-white text-slate-900" : "text-white/75 hover:text-white"
               }`}
             >
               盘后复盘
@@ -153,9 +147,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               onMouseEnter={preloadLookupPage}
               onFocus={preloadLookupPage}
               className={`px-3 py-1 rounded text-xs font-medium transition ${
-                isLookup
-                  ? "bg-white text-slate-900"
-                  : "text-white/75 hover:text-white"
+                isLookup ? "bg-white text-slate-900" : "text-white/75 hover:text-white"
               }`}
             >
               个股查询
@@ -189,9 +181,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
                 data-testid="switch-live"
                 onClick={() => onAccountChange("live")}
                 className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                  isLive
-                    ? "bg-yellow-300 text-red-900 font-bold"
-                    : "text-white/75 hover:text-white"
+                  isLive ? "bg-yellow-300 text-red-900 font-bold" : "text-white/75 hover:text-white"
                 }`}
               >
                 实盘
@@ -228,7 +218,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               </div>
             </div>
             <Link
-              to="/admin/ledger"
+              to={`/admin/ledger?account=${account}`}
               className="px-2.5 py-1 rounded bg-red-600 text-white text-xs font-medium hover:bg-red-700 transition"
             >
               前往后台同步除权 →
@@ -245,7 +235,8 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               <span>
-                后台已发布更新的生产版本（当前展示快照来自 {versionTag || "旧版本"}），建议重算最新决策。
+                后台已发布更新的生产版本（当前展示快照来自 {versionTag || "旧版本"}
+                ），建议重算最新决策。
               </span>
             </div>
             {onRefreshForNewRelease && (
@@ -269,7 +260,8 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
           >
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span>
-              当前为 14:30 前盘中预览态（已按 A 股 U 型曲线折算量能），确认成交按钮已锁定；请于 14:30–14:55 刷新确认最终指令。
+              当前为 14:30 前盘中预览态（已按 A 股 U 型曲线折算量能），确认成交按钮已锁定；请于
+              14:30–14:55 刷新确认最终指令。
             </span>
           </div>
         )}

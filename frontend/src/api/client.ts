@@ -1,10 +1,6 @@
 import type { components } from "./types";
 
-export type {
-  FrontDecisionDTO,
-  FrontSymbolDetailDTO,
-  FrontSymbolSearchItemDTO,
-} from "./front";
+export type { FrontDecisionDTO, FrontSymbolDetailDTO, FrontSymbolSearchItemDTO } from "./front";
 export type { ConfigDraft } from "./admin";
 export type ConfirmOrderEntry = components["schemas"]["ConfirmOrderEntry"];
 export type ConfirmTradesRequest = components["schemas"]["ConfirmTradesRequest"];
@@ -33,8 +29,7 @@ export type DraftUniverseToggleRegimeRequest =
   components["schemas"]["DraftUniverseToggleRegimeRequest"];
 export type DraftUniverseDecoupleEtfsRequest =
   components["schemas"]["DraftUniverseDecoupleEtfsRequest"];
-export type DraftUniverseDecoupleResponse =
-  components["schemas"]["DraftUniverseDecoupleResponse"];
+export type DraftUniverseDecoupleResponse = components["schemas"]["DraftUniverseDecoupleResponse"];
 export type DataHealthResponse = components["schemas"]["DataHealthResponse"];
 export type DataQualityReport = components["schemas"]["DataQualityReport"];
 export type BackupFileEntry = components["schemas"]["BackupFileEntry"];

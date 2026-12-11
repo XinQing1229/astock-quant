@@ -1,10 +1,5 @@
 import React from "react";
-import { ArrowRight, Calendar } from "lucide-react";
-import type {
-  AdminResearchDataRange,
-  AlphaModelItemDTO,
-  AsyncJobRecord,
-} from "@/api/client";
+import type { AdminResearchDataRange, AlphaModelItemDTO, AsyncJobRecord } from "@/api/client";
 import {
   Select,
   SelectContent,
@@ -12,7 +7,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TAB_DEFS, type LabTab } from "./researchFormatters";
+import { TAB_DEFS, validateResearchDateRange, type LabTab } from "./researchFormatters";
+import { ResearchDateRangeBar } from "./ResearchDateRangeBar";
+import { ResearchJobProgressBanner } from "./ResearchJobProgressBanner";
 
 export interface ResearchParamsState {
   source: "release" | "draft";
@@ -50,15 +47,6 @@ export interface ResearchParameterPanelProps {
   activeJob: AsyncJobRecord | null;
 }
 
-const DATE_INPUT_CLASS =
-  "w-[116px] bg-transparent font-mono text-xs text-slate-800 outline-none " +
-  "[&::-webkit-calendar-picker-indicator]:cursor-pointer " +
-  "[&::-webkit-calendar-picker-indicator]:opacity-40 " +
-  "[&::-webkit-calendar-picker-indicator]:transition-opacity " +
-  "[&::-webkit-calendar-picker-indicator]:hover:opacity-90 " +
-  "disabled:cursor-default disabled:text-slate-400 " +
-  "disabled:[&::-webkit-calendar-picker-indicator]:hidden";
-
 export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
   activeTab,
   onTabChange,
@@ -76,48 +64,11 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
   onCancelJob,
   activeJob,
 }) => {
-  const earliestDate = availableDateRange?.earliest_date ?? "";
-  const latestDate = availableDateRange?.latest_date ?? "";
-  const deriveStartDate = (years: number) => {
-    if (!latestDate) return "";
-    const [year, month, day] = latestDate.split("-").map(Number);
-    const targetYear = year - years;
-    const maxDay = new Date(Date.UTC(targetYear, month, 0)).getUTCDate();
-    const targetDay = Math.min(day, maxDay);
-    const candidate = `${targetYear}-${String(month).padStart(2, "0")}-${String(targetDay).padStart(2, "0")}`;
-    return earliestDate && candidate < earliestDate ? earliestDate : candidate;
-  };
-  const setDatePreset = (years?: number) => {
-    const startDate = years === undefined ? earliestDate : deriveStartDate(years);
-    if (startDate) {
-      onParamsChange({ startDate, endDate: "", useLatestEnd: true });
-    }
-  };
-  const toggleUseLatestEnd = () => {
-    const next = !params.useLatestEnd;
-    onParamsChange({
-      useLatestEnd: next,
-      endDate: next ? "" : params.endDate || latestDate,
-    });
-  };
-  const dateError = !params.startDate
-    ? "请选择起始日期。"
-    : earliestDate && params.startDate < earliestDate
-      ? `起始日期早于本地最早行情 ${earliestDate}。`
-      : latestDate && params.startDate > latestDate
-        ? `起始日期不能晚于最新行情 ${latestDate}。`
-        : !params.useLatestEnd && !params.endDate
-          ? "请选择结束日期，或开启“截至最新”。"
-          : !params.useLatestEnd && params.endDate < params.startDate
-            ? "结束日期不能早于起始日期。"
-            : latestDate && !params.useLatestEnd && params.endDate > latestDate
-              ? `结束日期不能晚于最新行情 ${latestDate}。`
-              : "";
-  const activePreset = params.useLatestEnd
-    ? params.startDate === earliestDate && earliestDate
-      ? "all"
-      : [1, 3, 5].find((years) => params.startDate === deriveStartDate(years)) ?? null
-    : null;
+  const dateError = validateResearchDateRange(
+    params,
+    availableDateRange?.earliest_date ?? "",
+    availableDateRange?.latest_date ?? ""
+  );
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -177,132 +128,18 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
       </div>
 
       {/* Row 1: Unified Date Range Toolbar */}
-      <div className="mt-3.5 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-xs font-medium text-slate-600">回测区间</span>
+      <ResearchDateRangeBar
+        startDate={params.startDate}
+        endDate={params.endDate}
+        useLatestEnd={params.useLatestEnd}
+        availableDateRange={availableDateRange}
+        dateRangeLoading={dateRangeLoading}
+        dateRangeError={dateRangeError}
+        dateError={dateError}
+        onChange={onParamsChange}
+      />
 
-            {/* Single-bar Range Input */}
-            <div
-              className={`inline-flex h-8.5 items-center rounded-lg border bg-white px-2.5 transition-[border-color,box-shadow] ${
-                dateError
-                  ? "border-red-300 ring-2 ring-red-100"
-                  : "border-slate-200 hover:border-slate-300 focus-within:border-slate-900 focus-within:ring-2 focus-within:ring-slate-900/10"
-              }`}
-            >
-              <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <input
-                type="date"
-                aria-label="起始日期"
-                value={params.startDate}
-                min={earliestDate || undefined}
-                max={latestDate || undefined}
-                onChange={(e) => onParamsChange({ startDate: e.target.value })}
-                className={DATE_INPUT_CLASS}
-              />
-              <ArrowRight className="mx-1.5 h-3 w-3 shrink-0 text-slate-300" />
-              <input
-                id="research-end-date"
-                type="date"
-                aria-label="结束日期"
-                value={params.useLatestEnd ? latestDate : params.endDate}
-                min={params.startDate || earliestDate || undefined}
-                max={latestDate || undefined}
-                disabled={params.useLatestEnd}
-                onChange={(e) => onParamsChange({ endDate: e.target.value })}
-                className={DATE_INPUT_CLASS}
-              />
-              <div className="ml-1.5 border-l border-slate-200 pl-2">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={params.useLatestEnd}
-                  onClick={toggleUseLatestEnd}
-                  title={
-                    params.useLatestEnd
-                      ? "已锁定为最新行情日，点击可自定义结束日期"
-                      : "点击锁定为最新行情日"
-                  }
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                    params.useLatestEnd
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      params.useLatestEnd ? "bg-emerald-400" : "bg-slate-400"
-                    }`}
-                  />
-                  截至最新
-                </button>
-              </div>
-            </div>
-
-            {/* Segmented Quick Presets */}
-            <div
-              className="inline-flex h-8.5 items-center rounded-lg border border-slate-200/80 bg-slate-100/80 p-0.5 text-[11px]"
-              aria-label="常用回测区间"
-            >
-              {[
-                { label: "近 1 年", years: 1 },
-                { label: "近 3 年", years: 3 },
-                { label: "近 5 年", years: 5 },
-              ].map(({ label, years }) => (
-                <button
-                  key={years}
-                  type="button"
-                  disabled={!latestDate || !earliestDate}
-                  aria-pressed={activePreset === years}
-                  onClick={() => setDatePreset(years)}
-                  className={`h-full rounded-md px-2.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                    activePreset === years
-                      ? "bg-white text-slate-900"
-                      : "text-slate-500 hover:text-slate-900"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={!latestDate || !earliestDate}
-                aria-pressed={activePreset === "all"}
-                onClick={() => setDatePreset()}
-                className={`h-full rounded-md px-2.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                  activePreset === "all"
-                    ? "bg-white text-slate-900"
-                    : "text-slate-500 hover:text-slate-900"
-                }`}
-              >
-                全部
-              </button>
-            </div>
-          </div>
-
-          {/* Local Data Coverage Hint */}
-          <span
-            className="font-mono text-[11px] text-slate-400"
-            aria-live="polite"
-          >
-            {dateRangeLoading
-              ? "正在读取本地行情日期…"
-              : dateRangeError
-                ? "本地行情日期暂不可用"
-                : earliestDate && latestDate
-                  ? `本地行情 ${earliestDate} ~ ${latestDate}`
-                  : "暂无本地日线行情"}
-          </span>
-        </div>
-
-        {dateError && (
-          <p role="alert" className="text-[11px] text-red-600">
-            {dateError}
-          </p>
-        )}
-      </div>
-
-      {/* Row 2: Model, Risk Profile, Fill Mode & Submit — aligned single row */}
+      {/* Row 2: Model, Risk Profile, Fill Mode & Submit */}
       <div className="mt-3 grid grid-cols-1 items-end gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
         <div className="flex flex-col gap-1">
           <span className="text-[11px] font-medium text-slate-500">Alpha 模型</span>
@@ -465,55 +302,12 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
         )}
       </div>
 
-      {/* Active Job Banner with visual progress bar & cancel action */}
       {activeJob && (
-        <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-slate-800">
-                当前任务：{activeJob.job_type}
-              </span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
-                  activeJob.status === "succeeded"
-                    ? "bg-emerald-100 text-emerald-800"
-                    : activeJob.status === "failed"
-                      ? "bg-red-100 text-red-700"
-                      : activeJob.status === "running" || activeJob.status === "queued"
-                        ? "bg-amber-100 text-amber-800"
-                        : "bg-slate-200 text-slate-700"
-                }`}
-              >
-                {activeJob.status}
-              </span>
-              <span className="text-slate-500">
-                阶段：{activeJob.stage || "-"} · 进度：
-                <strong className="font-mono text-slate-800">{activeJob.progress_pct}%</strong>
-              </span>
-            </div>
-            {(activeJob.status === "queued" || activeJob.status === "running") && onCancelJob && (
-              <button
-                type="button"
-                disabled={isCancelling}
-                onClick={onCancelJob}
-                className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50"
-              >
-                {isCancelling ? "取消中..." : "取消任务"}
-              </button>
-            )}
-          </div>
-          {(activeJob.status === "queued" || activeJob.status === "running") && (
-            <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
-              <div
-                className="h-full bg-slate-900 transition-all duration-300"
-                style={{ width: `${Math.max(4, activeJob.progress_pct ?? 0)}%` }}
-              />
-            </div>
-          )}
-          {activeJob.error_message && (
-            <div className="text-red-600">错误：{activeJob.error_message}</div>
-          )}
-        </div>
+        <ResearchJobProgressBanner
+          activeJob={activeJob}
+          isCancelling={isCancelling}
+          onCancelJob={onCancelJob}
+        />
       )}
     </section>
   );

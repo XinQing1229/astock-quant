@@ -1,10 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  deleteAdminExperiment,
-  fetchAdminExperiments,
-  type ExperimentRecord,
-} from "@/api/client";
+import { deleteAdminExperiment, fetchAdminExperiments, type ExperimentRecord } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 import {
   Select,
   SelectContent,
@@ -80,14 +77,14 @@ export const ExperimentTrackerSection: React.FC = () => {
   );
 
   const experimentsQuery = useQuery({
-    queryKey: ["admin-experiments", currentDatasetOnly],
+    queryKey: queryKeys.admin.experiments(currentDatasetOnly),
     queryFn: ({ signal }) => fetchAdminExperiments({ limit: 50, currentDatasetOnly, signal }),
   });
 
   const deleteExpMutation = useMutation({
     mutationFn: (expId: number) => deleteAdminExperiment(expId),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-experiments"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.admin.allExperiments });
     },
   });
 
@@ -156,10 +153,7 @@ export const ExperimentTrackerSection: React.FC = () => {
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
           <div className="flex items-center gap-1.5">
             <span className="text-slate-500">排序：</span>
-            <Select
-              value={expSortField}
-              onValueChange={(v) => setExpSortField(v as ExpSortField)}
-            >
+            <Select value={expSortField} onValueChange={(v) => setExpSortField(v as ExpSortField)}>
               <SelectTrigger aria-label="历史实验排序字段" size="sm" className="w-28">
                 <SelectValue />
               </SelectTrigger>
@@ -194,7 +188,8 @@ export const ExperimentTrackerSection: React.FC = () => {
 
       {sortedGroups.length === 0 ? (
         <p className="mt-3 text-xs text-slate-500">
-          暂无已保存的研究实验。勾选上方「完成后写入实验库并计算 DSR」后运行回测或 Walk-Forward 即可记录。
+          暂无已保存的研究实验。勾选上方「完成后写入实验库并计算 DSR」后运行回测或 Walk-Forward
+          即可记录。
         </p>
       ) : (
         <div className="mt-3 space-y-3">
@@ -294,9 +289,7 @@ export const ExperimentTrackerSection: React.FC = () => {
                             >
                               {formatRunAt(exp.run_at)}
                             </td>
-                            <td className="py-1.5 font-medium text-slate-900">
-                              {exp.tag || "-"}
-                            </td>
+                            <td className="py-1.5 font-medium text-slate-900">{exp.tag || "-"}</td>
                             <td className="py-1.5 text-slate-600">
                               {exp.start_date}~{exp.end_date} ({exp.split_type})
                             </td>

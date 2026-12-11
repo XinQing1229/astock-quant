@@ -10,10 +10,9 @@ import {
   restoreAdminDatabase,
   submitAdminJob,
 } from "@/api/client";
-import {
-  BackupsAndRestoreCard,
-  formatBytes,
-} from "@/components/admin/ops/BackupsAndRestoreCard";
+import { invalidateOpsQueries, queryKeys } from "@/api/queryKeys";
+import { BackupsAndRestoreCard } from "@/components/admin/ops/BackupsAndRestoreCard";
+import { formatBytes } from "@/lib/format";
 import { DataAuditCard } from "@/components/admin/ops/DataAuditCard";
 import { OpsJobMonitorCard } from "@/components/admin/ops/OpsJobMonitorCard";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
@@ -28,22 +27,22 @@ export const OpsJobsPage: React.FC = () => {
   const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
 
   const healthQuery = useQuery({
-    queryKey: ["admin-data-health"],
+    queryKey: queryKeys.admin.dataHealth,
     queryFn: ({ signal }) => fetchAdminDataHealth(signal),
   });
 
   const auditQuery = useQuery({
-    queryKey: ["admin-data-audit", auditMode],
+    queryKey: queryKeys.admin.dataAudit(auditMode),
     queryFn: () => fetchAdminDataAudit(auditMode),
   });
 
   const backupsQuery = useQuery({
-    queryKey: ["admin-backups"],
+    queryKey: queryKeys.admin.backups,
     queryFn: ({ signal }) => fetchAdminBackups(signal),
   });
 
   const jobsQuery = useQuery({
-    queryKey: ["admin-jobs"],
+    queryKey: queryKeys.admin.jobs,
     queryFn: () => fetchAdminJobs(50),
     refetchInterval: (query) => {
       const list = query.state.data ?? [];
@@ -53,11 +52,7 @@ export const OpsJobsPage: React.FC = () => {
   });
 
   const refreshAll = () => {
-    void qc.invalidateQueries({ queryKey: ["admin-data-health"] });
-    void qc.invalidateQueries({ queryKey: ["admin-data-audit"] });
-    void qc.invalidateQueries({ queryKey: ["admin-backups"] });
-    void qc.invalidateQueries({ queryKey: ["admin-jobs"] });
-    void qc.invalidateQueries({ queryKey: ["admin-health"] });
+    void invalidateOpsQueries(qc);
   };
 
   const backupMut = useMutation({
@@ -138,7 +133,8 @@ export const OpsJobsPage: React.FC = () => {
           <div>
             <h2 className="text-base font-bold text-slate-900">SQLite 健康状态与运维操作</h2>
             <p className="text-xs text-slate-500">
-              所有耗时同步、清理与压缩均通过独立 ops.db 异步队列执行，避免阻塞 14:30–14:55 尾盘决策窗口。
+              所有耗时同步、清理与压缩均通过独立 ops.db 异步队列执行，避免阻塞 14:30–14:55
+              尾盘决策窗口。
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

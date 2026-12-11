@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import type { AsyncJobRecord } from "@/api/client";
-import { JOB_STAGE_LABELS, JOB_STATUS_LABELS } from "@/theme/chartTokens";
+import { JOB_STAGE_LABELS, JOB_STATUS_LABELS } from "@/constants/labels";
 
 export interface OpsJobMonitorCardProps {
   jobs: AsyncJobRecord[];
@@ -9,10 +9,7 @@ export interface OpsJobMonitorCardProps {
 
 type JobFilter = "all" | "active" | "failed" | "succeeded";
 
-export const OpsJobMonitorCard: React.FC<OpsJobMonitorCardProps> = ({
-  jobs,
-  onCancelJob,
-}) => {
+export const OpsJobMonitorCard: React.FC<OpsJobMonitorCardProps> = ({ jobs, onCancelJob }) => {
   const [statusFilter, setStatusFilter] = useState<JobFilter>("all");
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
 
@@ -139,7 +136,11 @@ export const OpsJobMonitorCard: React.FC<OpsJobMonitorCardProps> = ({
                   <td className="max-w-[260px] px-2 py-2 text-red-600">
                     {errMsg ? (
                       <div>
-                        <span className={isErrExpanded ? "whitespace-pre-wrap break-all" : "block truncate"}>
+                        <span
+                          className={
+                            isErrExpanded ? "whitespace-pre-wrap break-all" : "block truncate"
+                          }
+                        >
                           {errMsg}
                         </span>
                         {isLongErr && (

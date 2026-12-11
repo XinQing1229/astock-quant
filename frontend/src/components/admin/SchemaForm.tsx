@@ -172,9 +172,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           key={group.id}
           className="rounded-lg border border-slate-200/80 bg-slate-50/50 p-4"
         >
-          <h3 className="mb-3 text-xs font-semibold tracking-wide text-slate-700">
-            {group.title}
-          </h3>
+          <h3 className="mb-3 text-xs font-semibold tracking-wide text-slate-700">{group.title}</h3>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {group.fields.map((field) => {
               const prop = properties[field];
