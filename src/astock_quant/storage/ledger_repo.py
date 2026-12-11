@@ -32,6 +32,8 @@ class LedgerRepoMixin:
         initial_capital: float,
         fees: FeeConfig,
     ) -> None:
+        if self.get_account(account) is not None:
+            return
         now = _now_iso()
         with self.transaction() as conn:
             conn.execute(

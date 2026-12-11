@@ -628,5 +628,14 @@ class ResearchServiceMixin:
             eff_hash = str(self.db.compute_current_data_version().get("dataset_hash") or "") or None
         return self.db.list_experiments(limit=limit, split_type=split_type, dataset_hash=eff_hash)
 
+    def get_global_bar_date_range(self) -> tuple[str | None, str | None]:
+        """Return the earliest and latest local daily-bar dates."""
+        return self.db.get_global_bar_date_range()
+
+    def get_current_dataset_hash(self) -> str:
+        """Return the deterministic dataset hash of the current local market dataset."""
+        cur_ver = self.db.compute_current_data_version()
+        return str(cur_ver.get("dataset_hash") or "")
+
     def delete_experiment(self, exp_id: int) -> bool:
         return self.db.delete_experiment(exp_id)

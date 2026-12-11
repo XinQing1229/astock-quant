@@ -930,10 +930,19 @@ def apply_migrations(
         (9, _migrate_to_v9),
         (10, _migrate_to_v10),
     )
+    migrated = False
     for target_ver, fn in steps:
         if current < target_ver:
             _run_migration_atomically(conn, target_ver, fn)
             current = target_ver
+            migrated = True
+
+    if migrated:
+        try:
+            conn.execute("PRAGMA analysis_limit=400;")
+            conn.execute("ANALYZE;")
+        except sqlite3.Error as exc:
+            logger.warning("Post-migration ANALYZE skipped: %s", exc)
 
     return current
 

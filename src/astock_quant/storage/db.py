@@ -179,3 +179,20 @@ class QuantDB(
         with self._read_conn() as conn:
             row = conn.execute("PRAGMA user_version").fetchone()
         return int(row[0]) if row else 0
+
+    def analyze(self, analysis_limit: int = 400) -> int:
+        """Refresh sqlite_stat1 statistics using bounded PRAGMA analysis_limit + ANALYZE."""
+        limit = max(100, int(analysis_limit))
+        conn = self._open_raw_connection(isolation_level=None)
+        try:
+            conn.execute(f"PRAGMA analysis_limit={limit};")
+            conn.execute("ANALYZE;")
+            stat_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'"
+            ).fetchone()
+            if not stat_exists:
+                return 0
+            row = conn.execute("SELECT COUNT(*) FROM sqlite_stat1").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -40,6 +41,19 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/front", tags=["front"])
 
+_COLD_START_LOCKS_GUARD = threading.Lock()
+_COLD_START_LOCKS: dict[tuple[str, str, str, int | None], threading.Lock] = {}
+
+
+def _get_cold_start_lock(db_path: str, account: str, mode: str, release_id: int | None) -> threading.Lock:
+    key = (db_path, account, mode, release_id)
+    with _COLD_START_LOCKS_GUARD:
+        lock = _COLD_START_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _COLD_START_LOCKS[key] = lock
+        return lock
+
 
 @router.get("/decision", response_model=FrontDecisionDTO)
 def get_front_decision(
@@ -73,21 +87,25 @@ def get_front_decision(
                 logger.warning("Failed to parse stored fallback decision report: %s", exc)
 
     if report is None:
-        try:
-            report = svc.generate_decision(
-                account=account,
-                mode=mode,
-                save_report=True,
-                update_nav=(mode == "review"),
-                notify=False,
-                auto_sync=False,
-                auto_sync_stale=False,
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=404,
-                detail=f"暂无可用的 {mode} 决策快照，请先同步行情或触发刷新：{exc}",
-            ) from exc
+        lock = _get_cold_start_lock(str(db.db_path), account, mode, svc.release_id)
+        with lock:
+            report = svc.get_cached_decision(account=account, mode=mode)
+            if report is None:
+                try:
+                    report = svc.generate_decision(
+                        account=account,
+                        mode=mode,
+                        save_report=True,
+                        update_nav=False,
+                        notify=False,
+                        auto_sync=False,
+                        auto_sync_stale=False,
+                    )
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"暂无可用的 {mode} 决策快照，请先同步行情或触发刷新：{exc}",
+                    ) from exc
 
     return svc.build_front_decision_dto(report, top_n=15)
 

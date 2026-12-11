@@ -40,7 +40,7 @@ def list_admin_alpha_models(request: Request) -> AlphaModelsResponse:
 def get_admin_research_data_range(request: Request) -> dict[str, str | None]:
     """Return the local daily-bar date bounds used to guide research ranges."""
     svc = open_admin_service(request)
-    earliest, latest = svc.db.get_global_bar_date_range()
+    earliest, latest = svc.get_global_bar_date_range()
     return {"earliest_date": earliest, "latest_date": latest}
 
 
@@ -81,8 +81,7 @@ def list_admin_experiments(
 ) -> ExperimentListResponse:
     """List research experiments grouped by dataset_hash with DSR tracking."""
     svc = open_admin_service(request)
-    cur_ver = svc.db.compute_current_data_version()
-    cur_hash = str(cur_ver.get("dataset_hash") or "")
+    cur_hash = svc.get_current_dataset_hash()
     exps = svc.list_experiments(
         limit=limit,
         split_type=split_type,
@@ -90,7 +89,9 @@ def list_admin_experiments(
     )
     grouped: dict[str, list[Any]] = {}
     for exp in exps:
-        dhash = str((exp.params or {}).get("dataset_hash") or "unknown")
+        params = exp.params or {}
+        dv = params.get("data_version") if isinstance(params.get("data_version"), dict) else {}
+        dhash = str(dv.get("dataset_hash") or params.get("dataset_hash") or "unknown")
         grouped.setdefault(dhash, []).append(exp)
 
     groups: list[ExperimentDatasetGroupDTO] = []

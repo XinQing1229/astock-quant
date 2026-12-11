@@ -71,7 +71,8 @@ class QuantService(
         self.release_content_hash: str = str(release_content_hash or "")
         self.is_draft: bool = bool(is_draft)
         self.market_data = market_data or MarketDataService(self.db, self.config)
-        # LedgerManager.__init__ already ensures default paper/live accounts exist (R1-6).
+        # LedgerManager.__init__ is side-effect-free; default accounts are ensured via
+        # init_workspace() or lazily on demand in LedgerManager._require_account().
         self.ledger = LedgerManager(self.db, self.config)
 
     @classmethod

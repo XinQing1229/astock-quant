@@ -373,6 +373,11 @@ class MarketDataServiceMixin:
             preferred_source=preferred_source,
             sync_calendar_online=sync_calendar_online,
         )
+        if sum(counts.values()) >= 500:
+            try:
+                self.db.analyze(analysis_limit=400)
+            except Exception as exc:
+                logger.warning("Post-sync ANALYZE skipped: %s", exc)
         return counts, dict(self.market_data.last_sync_errors)
 
     def resolve_expected_close_date(

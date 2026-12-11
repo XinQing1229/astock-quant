@@ -297,6 +297,25 @@ class DecisionServiceMixin:
         inferred = infer_corporate_actions_from_bars(code, df) if not df.empty else []
         return merge_corporate_actions(inferred, stored)
 
+    def list_pending_corporate_actions(
+        self,
+        account: str,
+        as_of_date: str | None = None,
+    ) -> list[CorporateAction]:
+        """List unapplied corporate actions affecting current open positions up to `as_of_date`."""
+        positions = self.list_positions(account)
+        applied = self.db.list_applied_corporate_actions(account)
+        eff_date = (as_of_date or today_cn_str())[:10]
+        pending: list[CorporateAction] = []
+        for pos in positions:
+            if pos.total_shares <= 0:
+                continue
+            merged = self._get_merged_corporate_actions(pos.code)
+            for ex_date, act in sorted(merged.items()):
+                if pos.entry_date < ex_date <= eff_date and (pos.code, ex_date) not in applied:
+                    pending.append(act)
+        return pending
+
     def apply_pending_corporate_action(
         self,
         account: str,

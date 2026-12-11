@@ -561,7 +561,7 @@ def test_r1_5_config_env_atomic_validation_db_columns_and_cn_tz(
 
 
 def test_r1_6_service_single_init_and_dashboard_clean_boundary(tmp_path: Path) -> None:
-    # 1. QuantService.__init__ must call init_default_accounts() only once
+    # 1. QuantService.__init__ must be side-effect-free (no DB write via init_default_accounts)
     cfg = load_config()
     cfg.database.path = str(tmp_path / "r1_6.db")
     cfg.database.auto_backup_enabled = False
@@ -572,7 +572,7 @@ def test_r1_6_service_single_init_and_dashboard_clean_boundary(tmp_path: Path) -
         autospec=True,
     ) as spy_init:
         svc = QuantService(cfg)
-    assert spy_init.call_count == 1
+    assert spy_init.call_count == 0
 
     # 2. Public service methods for dashboard (no private _* or strategy.* leakage)
     dates = _biz_dates(date(2025, 1, 2), 90)

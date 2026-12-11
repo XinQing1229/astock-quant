@@ -70,6 +70,7 @@ def _make_dates(start: date, count: int) -> list[str]:
 def test_transaction_atomicity_on_trade_and_replace_bars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = load_config()
     service = QuantService(config=cfg, db_path=tmp_path / "atomic.db")
+    service.ledger.init_default_accounts()
     service.db.upsert_bars([_make_bar("SH600519", "2026-03-02", 1500.0)])
 
     # 1. Simulate crash inside insert_trade -> cash & positions must fully roll back

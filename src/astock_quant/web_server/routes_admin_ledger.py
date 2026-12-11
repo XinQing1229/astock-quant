@@ -13,7 +13,6 @@ from astock_quant.models import (
     Position,
     TradeRecord,
 )
-from astock_quant.core.time_utils import today_cn_str
 from astock_quant.web_server.common import open_admin_service, validate_account
 from astock_quant.web_server.schemas import (
     AdjustCashRequest,
@@ -94,18 +93,7 @@ def list_admin_account_cashflows(
 def list_admin_account_pending_ca(request: Request, account: str) -> list[CorporateAction]:
     acct = validate_account(account)
     svc = open_admin_service(request)
-    positions = svc.list_positions(acct)
-    applied = svc.db.list_applied_corporate_actions(acct)
-    today = today_cn_str()
-    pending: list[CorporateAction] = []
-    for pos in positions:
-        if pos.total_shares <= 0:
-            continue
-        merged = svc._get_merged_corporate_actions(pos.code)
-        for ex_date, act in sorted(merged.items()):
-            if pos.entry_date < ex_date <= today and (pos.code, ex_date) not in applied:
-                pending.append(act)
-    return pending
+    return svc.list_pending_corporate_actions(acct)
 
 
 @router.post("/accounts/{account}/import-pos", response_model=Position)

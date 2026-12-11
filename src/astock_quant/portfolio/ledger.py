@@ -46,7 +46,6 @@ class LedgerManager:
     def __init__(self, db: QuantDB, config: AppConfig) -> None:
         self.db = db
         self.config = config
-        self.init_default_accounts()
 
     def init_default_accounts(self) -> None:
         """Ensure default paper (200k) and live (100k) accounts exist with isolated fee configs."""

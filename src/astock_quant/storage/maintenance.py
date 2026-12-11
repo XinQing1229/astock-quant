@@ -296,6 +296,37 @@ def restore_database_from_backup(
     }
 
 
+def analyze_sqlite_database(
+    db_path: Path | str,
+    *,
+    analysis_limit: int = 400,
+) -> dict[str, Any]:
+    """Run bounded-cost SQLite ANALYZE to refresh sqlite_stat1 query planner statistics."""
+    path = Path(db_path)
+    if not path.exists():
+        raise FileNotFoundError(f"数据库文件不存在: {path}")
+
+    limit = max(100, int(analysis_limit))
+    conn = sqlite3.connect(str(path), isolation_level=None, timeout=30.0)
+    try:
+        conn.execute(f"PRAGMA analysis_limit={limit}")
+        conn.execute("ANALYZE")
+        stat_row = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'"
+        ).fetchone()
+        stat1_rows = 0
+        if stat_row and int(stat_row[0]) > 0:
+            cnt_row = conn.execute("SELECT COUNT(*) FROM sqlite_stat1").fetchone()
+            stat1_rows = int(cnt_row[0]) if cnt_row else 0
+    finally:
+        conn.close()
+    return {
+        "db_path": str(path),
+        "analysis_limit": limit,
+        "stat1_rows": stat1_rows,
+    }
+
+
 def vacuum_sqlite_database(db_path: Path | str) -> dict[str, Any]:
     """Acquire exclusive maintenance lock, checkpoint WAL, run VACUUM + ANALYZE, and report size delta."""
     path = Path(db_path)
