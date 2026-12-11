@@ -150,8 +150,8 @@
 
 ## 7. 实施与回归验证清单
 
-- [ ] **P0-1 落地**：移除 `LedgerManager.__init__` 中的 `self.init_default_accounts()`，并在 `ensure_account()` 中增加前置只读短路。
-- [ ] **P0-1 验证**：跑全量 `pytest`，并补充针对只读 API 不触发 `QuantDB.transaction()` 的单元测试。
-- [ ] **P1-1 落地**：新增 `QuantService.list_pending_corporate_actions()`，替换 `routes_admin_ledger.py` 中的私有方法调用；明确 `GET /api/front/decision` 的未命中回退写库策略。
-- [ ] **P1-2 落地**：实现带 `PRAGMA analysis_limit=400` 的 `analyze_sqlite_database()`，接入大批量同步收尾与迁移收尾；实测确认 `sqlite_stat1` 生成且查询计划正常。
-- [ ] **P2-1 排期**：在功能开发间隙按领域逐步拆分 `cli/app.py`，每次拆分后用 `astock --help` 及现有 CLI 测试验证命令兼容性。
+- [x] **P0-1 落地**：移除 `LedgerManager.__init__` 中的 `self.init_default_accounts()`，并在 `ensure_account()` 中增加前置只读短路。
+- [x] **P0-1 验证**：跑全量 `pytest`，并补充针对只读 API 不触发 `QuantDB.transaction()` 的单元测试。
+- [x] **P1-1 落地**：新增 `QuantService.list_pending_corporate_actions()`，替换 `routes_admin_ledger.py` 中的私有方法调用；为 `GET /api/front/decision` 冷启动回退加单飞锁并取消 NAV 写入；收敛 `routes_admin_research.py` 不再直接访问 `svc.db`。
+- [x] **P1-2 落地**：实现带 `PRAGMA analysis_limit=400` 的 `analyze_sqlite_database()` 与 `QuantDB.analyze()`，接入大批量同步收尾与迁移收尾；实测确认 `sqlite_stat1` 生成且查询计划正常。
+- [x] **P2-1 落地**：将 `cli/app.py`（3,047 行）按领域拆分为 `app.py`（72 行）+ `renderers.py` / `decision.py` / `research.py` / `watchlist.py` / `ledger.py` / `ops.py`，并通过全量 CLI 测试与 `--help` 兼容性验证。
