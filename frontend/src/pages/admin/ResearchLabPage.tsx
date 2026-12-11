@@ -18,7 +18,7 @@ const DEFAULT_PARAMS: ResearchParamsState = {
   startDate: "2023-01-01",
   endDate: "",
   useLatestEnd: true,
-  scoringMode: "alpha_static",
+  scoringMode: "alpha_static_pit",
   profileName: "aggressive",
   fillMode: "close",
   usePit: true,
@@ -134,7 +134,7 @@ export const ResearchLabPage: React.FC = () => {
   };
 
   const alphaModels = alphaModelsQuery.data?.models ?? [
-    { name: "alpha_static", label: "先验静态 (alpha_static)", factor_lab_supported: true },
+    { name: "alpha_static_pit", label: "PIT基本面静态 (alpha_static_pit)", factor_lab_supported: true },
   ];
 
   return (

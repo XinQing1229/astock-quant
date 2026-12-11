@@ -12,40 +12,70 @@ import {
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { fmtNum, fmtPct, formatRunAt } from "./researchFormatters";
 
-type ExpSortField = "run_at" | "id" | "annual_return" | "sharpe_ratio" | "max_drawdown" | "dsr";
+type ExpSortField =
+  | "run_at"
+  | "annual_return"
+  | "sharpe_ratio"
+  | "calmar_ratio"
+  | "max_drawdown"
+  | "excess_return"
+  | "annual_turnover"
+  | "win_rate"
+  | "dsr";
 type SortDir = "desc" | "asc";
 
 const EXP_SORT_OPTIONS: Array<{ value: ExpSortField; label: string }> = [
   { value: "run_at", label: "实验时间" },
   { value: "annual_return", label: "年化收益" },
   { value: "sharpe_ratio", label: "夏普比率" },
+  { value: "calmar_ratio", label: "卡玛比率" },
   { value: "max_drawdown", label: "最大回撤" },
+  { value: "excess_return", label: "基准超额" },
+  { value: "annual_turnover", label: "年化换手" },
+  { value: "win_rate", label: "胜率" },
   { value: "dsr", label: "DSR" },
-  { value: "id", label: "ID" },
 ];
+
+function toFiniteNum(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function fmtTurnover(v: unknown): string {
+  const n = toFiniteNum(v);
+  if (n === null) return "-";
+  return `${n.toFixed(2)}x`;
+}
+
+function fmtDays(v: unknown, digits = 0): string {
+  const n = toFiniteNum(v);
+  if (n === null) return "-";
+  return `${n.toFixed(digits)} 天`;
+}
+
+function fmtCount(v: unknown): string {
+  const n = toFiniteNum(v);
+  if (n === null) return "-";
+  return `${Math.round(n)} 笔`;
+}
 
 function getExpSortValue(exp: ExperimentRecord, field: ExpSortField): number | null {
   const m = (exp.metrics as Record<string, unknown> | undefined) ?? {};
   switch (field) {
-    case "id":
-      return exp.id != null && Number.isFinite(exp.id) ? exp.id : null;
     case "run_at": {
       if (!exp.run_at) return null;
       const ts = Date.parse(exp.run_at);
       return Number.isFinite(ts) ? ts : null;
     }
-    case "annual_return": {
-      const n = Number(m.annual_return);
-      return Number.isFinite(n) ? n : null;
-    }
-    case "sharpe_ratio": {
-      const n = Number(m.sharpe_ratio);
-      return Number.isFinite(n) ? n : null;
-    }
-    case "max_drawdown": {
-      const n = Number(m.max_drawdown);
-      return Number.isFinite(n) ? n : null;
-    }
+    case "annual_return":
+    case "sharpe_ratio":
+    case "calmar_ratio":
+    case "max_drawdown":
+    case "excess_return":
+    case "annual_turnover":
+    case "win_rate":
+      return toFiniteNum(m[field]);
     case "dsr":
       return exp.dsr != null && Number.isFinite(exp.dsr) ? exp.dsr : null;
   }
@@ -72,6 +102,7 @@ export const ExperimentTrackerSection: React.FC = () => {
   const [currentDatasetOnly, setCurrentDatasetOnly] = useState<boolean>(false);
   const [expSortField, setExpSortField] = useState<ExpSortField>("run_at");
   const [expSortDir, setExpSortDir] = useState<SortDir>("desc");
+  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
   const [pendingDeleteExp, setPendingDeleteExp] = useState<{ id: number; tag?: string } | null>(
     null
   );
@@ -97,6 +128,11 @@ export const ExperimentTrackerSection: React.FC = () => {
     }
   };
 
+  const toggleExpand = (expId: number | null | undefined) => {
+    if (expId == null) return;
+    setExpandedIds((prev) => ({ ...prev, [expId]: !prev[expId] }));
+  };
+
   const sortedGroups = useMemo(() => {
     const groups = experimentsQuery.data?.groups ?? [];
     return groups.map((grp) => ({
@@ -109,10 +145,10 @@ export const ExperimentTrackerSection: React.FC = () => {
     <section className="rounded-lg border border-slate-200 bg-white p-4">
       <ConfirmDialog
         open={Boolean(pendingDeleteExp)}
-        title={`确认删除实验 #${pendingDeleteExp?.id ?? ""}`}
-        description={`确认永久删除历史实验 #${pendingDeleteExp?.id ?? ""}${
-          pendingDeleteExp?.tag ? ` (${pendingDeleteExp.tag})` : ""
-        } 吗？删除后将无法恢复，同组 DSR 试验计数也将重新计算。`}
+        title="确认删除历史实验"
+        description={`确认永久删除实验${
+          pendingDeleteExp?.tag ? `「${pendingDeleteExp.tag}」` : ""
+        }吗？删除后将无法恢复，同组 DSR 试验计数也将重新计算。`}
         confirmLabel="确认删除"
         tone="danger"
         pending={deleteExpMutation.isPending}
@@ -148,6 +184,7 @@ export const ExperimentTrackerSection: React.FC = () => {
             <code className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono">
               {experimentsQuery.data?.current_dataset_hash || "-"}
             </code>
+            <span className="ml-2 text-[11px] text-slate-400">点击任意行可展开完整量化归因指标</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
@@ -198,21 +235,47 @@ export const ExperimentTrackerSection: React.FC = () => {
             const renderSortTh = (
               field: ExpSortField,
               label: string,
-              align: "left" | "right" = "left"
+              align: "left" | "center" | "right" = "left",
+              widthClass = ""
             ) => {
               const active = expSortField === field;
               const arrow = active ? (expSortDir === "desc" ? "↓" : "↑") : "↕";
+              const ariaSort = active
+                ? expSortDir === "desc"
+                  ? "descending"
+                  : "ascending"
+                : "none";
+              const alignCls =
+                align === "center"
+                  ? "text-center"
+                  : align === "right"
+                    ? "text-right"
+                    : "text-left";
+              const btnAlignCls =
+                align === "center"
+                  ? "justify-center pl-2.5"
+                  : align === "right"
+                    ? "flex-row-reverse justify-start"
+                    : "justify-start";
               return (
-                <th className={`py-1 ${align === "right" ? "text-right" : "text-left"}`}>
+                <th
+                  scope="col"
+                  aria-sort={ariaSort}
+                  className={`whitespace-nowrap px-2 py-1.5 ${alignCls} ${widthClass}`}
+                >
                   <button
                     type="button"
                     onClick={() => handleSortColumn(field)}
-                    className={`inline-flex items-center gap-1 transition-colors hover:text-slate-900 ${
-                      align === "right" ? "flex-row-reverse" : ""
-                    } ${active ? "font-semibold text-slate-900" : "text-slate-500"}`}
+                    className={`inline-flex w-full items-center gap-0.5 transition-colors hover:text-slate-900 ${btnAlignCls} ${
+                      active ? "font-semibold text-slate-900" : "text-slate-500"
+                    }`}
                   >
                     <span>{label}</span>
-                    <span className={active ? "text-slate-900" : "text-slate-300"}>{arrow}</span>
+                    <span
+                      className={`text-[10px] ${active ? "text-slate-900" : "text-slate-300"}`}
+                    >
+                      {arrow}
+                    </span>
                   </button>
                 </th>
               );
@@ -223,7 +286,9 @@ export const ExperimentTrackerSection: React.FC = () => {
                 className={`rounded-lg border p-3 ${
                   !grp.dataset_hash || grp.dataset_hash === "unknown"
                     ? "border-amber-200 bg-amber-50/40"
-                    : "border-slate-200 bg-slate-50/50"
+                    : grp.is_current_dataset
+                      ? "border-emerald-200 bg-emerald-50/25"
+                      : "border-slate-200 bg-slate-50/50"
                 }`}
               >
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -255,76 +320,279 @@ export const ExperimentTrackerSection: React.FC = () => {
                     )}
                     <span className="text-slate-500">共 {grp.count} 项</span>
                   </div>
-                  <div className="text-slate-600">
+                  <div className="tabular-nums text-slate-600">
                     最高 DSR：{grp.best_dsr != null ? grp.best_dsr.toFixed(3) : "-"} · 最高夏普：
                     {grp.best_sharpe != null ? grp.best_sharpe.toFixed(2) : "-"}
                   </div>
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full table-fixed text-left text-xs tabular-nums">
                     <thead className="border-b border-slate-200 text-slate-500">
                       <tr>
-                        {renderSortTh("id", "ID")}
-                        {renderSortTh("run_at", "实验时间")}
-                        <th className="py-1">标签</th>
-                        <th className="py-1">区间</th>
-                        <th className="py-1">模型</th>
-                        {renderSortTh("annual_return", "年化", "right")}
-                        {renderSortTh("sharpe_ratio", "夏普", "right")}
-                        {renderSortTh("max_drawdown", "回撤", "right")}
-                        {renderSortTh("dsr", "DSR (试验数)", "right")}
-                        <th className="py-1 text-right">操作</th>
+                        {renderSortTh("run_at", "实验 / 时间", "left", "w-auto")}
+                        <th scope="col" className="w-[152px] whitespace-nowrap px-2 py-1.5">
+                          区间
+                        </th>
+                        <th scope="col" className="w-[138px] whitespace-nowrap px-2 py-1.5">
+                          模型 / 口径
+                        </th>
+                        {renderSortTh("annual_return", "年化", "center", "w-[74px]")}
+                        {renderSortTh("sharpe_ratio", "夏普", "center", "w-[58px]")}
+                        {renderSortTh("calmar_ratio", "卡玛", "center", "w-[58px]")}
+                        {renderSortTh("max_drawdown", "回撤", "center", "w-[66px]")}
+                        {renderSortTh("excess_return", "超额", "center", "w-[80px]")}
+                        {renderSortTh("annual_turnover", "换手", "center", "w-[64px]")}
+                        {renderSortTh("dsr", "DSR", "center", "w-[64px]")}
+                        <th
+                          scope="col"
+                          className="w-[48px] whitespace-nowrap px-2 py-1.5 text-center"
+                        >
+                          操作
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {sortedExps.map((exp) => {
                         const m = (exp.metrics as Record<string, unknown>) ?? {};
+                        const isExpanded = exp.id != null ? Boolean(expandedIds[exp.id]) : false;
+                        const excessNum = toFiniteNum(m.excess_return);
+                        const turnoverNum = toFiniteNum(m.annual_turnover);
+                        const fillMode = exp.fill_mode || "";
+                        const profileName = exp.profile_name || "";
+
                         return (
-                          <tr key={String(exp.id)} className="hover:bg-white/70">
-                            <td className="py-1.5 font-mono text-slate-500">#{exp.id}</td>
-                            <td
-                              className="whitespace-nowrap py-1.5 pr-3 font-mono text-slate-600"
-                              title={exp.run_at || undefined}
+                          <React.Fragment key={String(exp.id)}>
+                            <tr
+                              onClick={() => toggleExpand(exp.id)}
+                              className={`cursor-pointer transition-colors hover:bg-white/80 ${
+                                isExpanded ? "bg-white/90" : ""
+                              }`}
                             >
-                              {formatRunAt(exp.run_at)}
-                            </td>
-                            <td className="py-1.5 font-medium text-slate-900">{exp.tag || "-"}</td>
-                            <td className="py-1.5 text-slate-600">
-                              {exp.start_date}~{exp.end_date} ({exp.split_type})
-                            </td>
-                            <td className="py-1.5 text-slate-600">{exp.scoring_mode}</td>
-                            <td className="py-1.5 text-right font-mono">
-                              {fmtPct(m.annual_return, true)}
-                            </td>
-                            <td className="py-1.5 text-right font-mono">
-                              {fmtNum(m.sharpe_ratio)}
-                            </td>
-                            <td className="py-1.5 text-right font-mono">
-                              {fmtPct(m.max_drawdown)}
-                            </td>
-                            <td className="py-1.5 text-right font-mono">
-                              {exp.dsr != null
-                                ? `${exp.dsr.toFixed(3)} (m=${exp.trial_count})`
-                                : "-"}
-                            </td>
-                            <td className="py-1.5 text-right">
-                              {exp.id != null && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPendingDeleteExp({
-                                      id: exp.id!,
-                                      tag: exp.tag || undefined,
-                                    })
-                                  }
-                                  className="text-red-600 hover:underline"
-                                >
-                                  删除
-                                </button>
-                              )}
-                            </td>
-                          </tr>
+                              <td className="px-2 py-2 align-top">
+                                <div className="flex items-start gap-1">
+                                  <button
+                                    type="button"
+                                    aria-expanded={isExpanded}
+                                    aria-label={`展开或收起实验 ${exp.tag || formatRunAt(exp.run_at)} 详情`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleExpand(exp.id);
+                                    }}
+                                    className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                                  >
+                                    {isExpanded ? "▾" : "▸"}
+                                  </button>
+                                  <div className="min-w-0 flex-1">
+                                    <div
+                                      className="truncate font-medium leading-5 text-slate-900"
+                                      title={exp.tag || undefined}
+                                    >
+                                      {exp.tag || "-"}
+                                    </div>
+                                    <div
+                                      className="mt-0.5 font-mono text-[10px] text-slate-400"
+                                      title={exp.run_at || undefined}
+                                    >
+                                      {formatRunAt(exp.run_at)}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-2 align-top">
+                                <div className="font-mono text-[11px] leading-5 text-slate-700">
+                                  {exp.start_date}~{exp.end_date}
+                                </div>
+                                {exp.split_type && (
+                                  <div className="mt-0.5">
+                                    <span className="inline-block rounded bg-slate-100 px-1 py-0.5 text-[10px] leading-none text-slate-600">
+                                      {exp.split_type === "walk_forward" ? "WF" : exp.split_type}
+                                    </span>
+                                  </div>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-2 align-top">
+                                <div className="font-medium leading-5 text-slate-800">
+                                  {exp.scoring_mode}
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1">
+                                  {fillMode && (
+                                    <span
+                                      className={`rounded px-1 py-0.5 text-[10px] font-medium leading-none ${
+                                        fillMode === "next_open"
+                                          ? "bg-sky-100 text-sky-800"
+                                          : "bg-slate-100 text-slate-600"
+                                      }`}
+                                    >
+                                      {fillMode}
+                                    </span>
+                                  )}
+                                  {profileName && (
+                                    <span className="rounded bg-slate-100 px-1 py-0.5 text-[10px] leading-none text-slate-600">
+                                      {profileName}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-2 text-center align-top font-mono leading-5">
+                                {fmtPct(m.annual_return, true)}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-2 text-center align-top font-mono leading-5">
+                                {fmtNum(m.sharpe_ratio)}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-2 text-center align-top font-mono leading-5 text-slate-700">
+                                {fmtNum(m.calmar_ratio)}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-2 text-center align-top font-mono leading-5">
+                                {fmtPct(m.max_drawdown)}
+                              </td>
+                              <td
+                                className={`whitespace-nowrap px-2 py-2 text-center align-top font-mono leading-5 ${
+                                  excessNum !== null
+                                    ? excessNum >= 0
+                                      ? "text-emerald-700"
+                                      : "text-rose-600"
+                                    : "text-slate-500"
+                                }`}
+                              >
+                                {fmtPct(m.excess_return, true)}
+                              </td>
+                              <td
+                                className={`whitespace-nowrap px-2 py-2 text-center align-top font-mono leading-5 ${
+                                  turnoverNum !== null && turnoverNum > 5.0
+                                    ? "font-medium text-amber-700"
+                                    : "text-slate-700"
+                                }`}
+                                title={
+                                  turnoverNum !== null && turnoverNum > 5.0
+                                    ? "高于 L3 单边年化换手合格线 (5.0x)"
+                                    : undefined
+                                }
+                              >
+                                {fmtTurnover(m.annual_turnover)}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-2 text-center align-top font-mono">
+                                {exp.dsr != null ? (
+                                  <div>
+                                    <div className="leading-5">{exp.dsr.toFixed(3)}</div>
+                                    <div className="mt-0.5 text-[10px] text-slate-400">
+                                      m={exp.trial_count}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="leading-5">-</span>
+                                )}
+                              </td>
+                              <td
+                                className="whitespace-nowrap px-2 py-2 text-center align-top leading-5"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {exp.id != null && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPendingDeleteExp({
+                                        id: exp.id!,
+                                        tag: exp.tag || undefined,
+                                      })
+                                    }
+                                    className="text-red-600 hover:underline"
+                                  >
+                                    删除
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr className="bg-slate-50/90">
+                                <td colSpan={11} className="px-4 py-2.5">
+                                  <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-[11px] sm:grid-cols-3 lg:grid-cols-6">
+                                    <div>
+                                      <span className="text-slate-400">总收益率</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtPct(m.total_return, true)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">胜率 / 盈亏比</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtPct(m.win_rate)} / {fmtNum(m.profit_loss_ratio)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">盈利因子 (PF)</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtNum(m.profit_factor)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">交易笔数 / 均持</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtCount(m.trade_count)} / {fmtDays(m.avg_holding_days, 1)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">Sortino / 年化波动</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtNum(m.sortino_ratio)} / {fmtPct(m.annual_volatility)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">信息比率 (IR)</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtNum(m.information_ratio)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">Alpha / Beta</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtPct(m.alpha, true)} / {fmtNum(m.beta)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">最长水下修复</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtDays(m.max_drawdown_recovery_days)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">费用拖累占比</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtPct(m.fee_drag_pct)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">估测全收益超额</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtPct(m.estimated_tr_excess_return, true)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">最大连亏</span>
+                                      <div className="font-mono font-medium text-slate-800">
+                                        {fmtCount(m.max_consecutive_losses)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400">配置哈希</span>
+                                      <div
+                                        className="truncate font-mono text-slate-600"
+                                        title={String(
+                                          (exp.params as Record<string, unknown> | undefined)
+                                            ?.config_content_hash ?? "-"
+                                        )}
+                                      >
+                                        {String(
+                                          (exp.params as Record<string, unknown> | undefined)
+                                            ?.config_content_hash ?? "-"
+                                        ).slice(0, 12)}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
                         );
                       })}
                     </tbody>
