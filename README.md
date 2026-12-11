@@ -73,9 +73,8 @@
 │   ├── backups/                 # 在线热备快照目录（默认滚动保留 7 份）
 │   └── logs/                    # 轮转运行日志 (astock.log) 与 launchd 调度日志
 ├── docs/
-│   ├── todo.md                  # 路线图、质量门禁、样本外对比与架构拆分记录
-│   ├── 因子与策略系统优化方案.md # 因子消融、PIT 基本面和晋级门禁
-│   └── 性能优化文档.md           # 性能优化规划与基线
+│   ├── todo.md                  # 路线图、质量门禁、干净基线与待办清单
+│   └── strategy-evaluation.md   # 策略目标指标体系、机构基准对照与 L0–L5 发布门禁
 ├── scripts/launchd/
 │   ├── com.astock_quant.preclose.plist
 │   ├── com.astock_quant.review.plist
@@ -198,16 +197,27 @@ npm run dev
 - **数据运维与双账本管理（`/admin/ops` & `/admin/ledger`）**：SQLite 健康体检、热备/恢复、异步作业队列监控、持仓导入/手工交易/出入金与待处理除权同步
 - **个股诊断与研究实验室（`/admin/diagnostics` & `/admin/studio`）**：TradingView Lightweight Charts 日 K 线与 ECharts MACD/RSI 联动诊断，以及异步回测、4 变体执行差距对照、参数敏感性、因子实验室、Walk-Forward 样本外验证与按 `dataset_hash` 分组的 DSR 实验追踪台
 
-### 策略研究与发布前验证流程
+### 策略目标指标与五层评估门禁（L0–L5）
 
-在研究实验室（`/admin/studio`，或对应 CLI 命令）迭代未发布草稿并准备发布到生产版本前，建议按以下顺序逐步验证与排雷：
+针对本项目「10 万–50 万纯多头、有效池 ~1,440 只精选 Top 5–8、14:30 尾盘人工执行 + 4 只跨类避险 ETF」的结构特征，评估标准不照搬市场中性或百股指增模板，而是以**跨牛熊（2016–2026）PIT 保守撮合口径**下的风险调整收益、尾部生存能力、换手摩擦与实盘保真度为核心：
 
-1. **因子实验室（`factor-lab`）——验证底层选股能力**：先剥离仓位与止损等交易规则，检验当前 Alpha 模型及 4 大因子族在未来 `5D / 10D / 20D` 的横截面 RankIC、Newey-West 统计量（`ICIR_NW`、`t_stat_NW`）与扣费分层收益（必要时勾选 Zoo 扫描经典因子储备库）。若底层因子本身不显著，应优先调整模型或因子，避免在无效信号上盲目调参。
-2. **历史回测（`backtest`）——评估完整策略表现**：在完整风控、真实费率、滑点与 PIT 历史快照约束下查看年化收益、最大回撤、夏普/卡玛比率及基准超额，并勾选写入实验追踪台以记录实验标签和多重检验校正后的 **DSR**（Deflated Sharpe Ratio）。
-3. **执行差距 (4 变体)（`compare-fills`）+ 参数敏感性（`sensitivity`）——上线前排雷**：
-   - **执行差距 (4 变体)** 并排对比 `close`、`close + 盘中止损`、`next_open`、`next_open + 盘中止损`，确认收益不依赖理想化尾盘成交，在次日开盘与盘中止损路径下超额仍能存活；
-   - **参数敏感性** 在买入阈值偏移（`-4 / 0 / +4`）与硬止损偏移（`-2% / +2%`）的 `3 × 2` 网格上确认策略表现呈平稳高原而非单点尖刺（仅用于稳定性检查，切勿直接按最优行反向挑参）。
-4. **Walk-Forward 滚动验证（`walk-forward`）——样本外终检与发布**：使用 `expanding` 或 `rolling` 窗口完成滚动样本外验证，确认正收益窗口胜率、窗口中位夏普与拼接样本外收益稳健后，再前往发布治理中心（`/admin/releases`）将草稿发布为生产版本。
+| 评估维度 | 核心指标 | 合格线（可小仓实盘） | 优秀线（核心主力） |
+| :--- | :--- | :--- | :--- |
+| **收益与效率** | 年化净收益 / 全样本 Sharpe / Calmar | 10%–12% / ≥ 0.80 / ≥ 0.60 | ≥ 15% / ≥ 1.05 / ≥ 0.90 |
+| **回撤与生存** | 最大回撤（积极/均衡）/ 最长水下修复期 | ≤ 20% / ≤ 15% ；≤ 250 交易日 | ≤ 15% / ≤ 12% ；≤ 150 交易日 |
+| **头部选股力** | 全池 RankIC / NW-ICIR & Top 1%–2% 纯多头超额 | ≥ 0.03 / ≥ 0.35 ；头部扣费显著为正 | ≥ 0.045 / ≥ 0.50 ；头部超额 ≥ 8%/年 |
+| **交易与稳健** | 单边年换手 / 滑点盈亏平衡 / DSR | ≤ 5.0x / ≥ 1.5x / ≥ 0.65 | ≤ 3.5x / ≥ 2.0x / ≥ 0.85 |
+| **实盘保真** | 实测执行缺口 / 人工跳过率（`paper` 浸泡） | 偏差 ≤ ±10 bps / 跳过 ≤ 10% | 偏差 ≤ ±5 bps / 跳过 ≤ 5% |
+
+在研究实验室（`/admin/studio` 或对应 CLI 命令）迭代未发布草稿并准备发布至生产版本前，按以下 **L0–L5 五层递进门禁** 顺序检验（前置层未过即阻断发布）：
+
+1. **L0 数据可信与头部多头 Alpha（`data audit --strict` → `factor-lab`）**：先确保 PIT、复权与数据质量零 `ERROR`，再检验 5D/10D/20D RankIC、`ICIR_NW` 与头部多头组扣费净超额，防止高 IC 仅由不可做空的尾部贡献。
+2. **L1–L2 三层归因与风控净增值（`backtest-layered --pit`）**：分解 `L1_SIGNAL → L2_RISK_OVERLAY → L3_EXECUTION_NET`，要求风控层显著提升 Sharpe/Calmar，并剔除负净增值止损/过滤规则。
+3. **L3 撮合鲁棒性、成本压力与参数高原（`compare-fills` + `sensitivity`）**：并排核对 4 变体撮合（确保 `next_open` 仍存活）、滑点与退市压力、3×2 参数高原（严禁按最优行反向挑参）、4 大 A 股极端压力切片与 Barra 风格暴露。
+4. **L4 跨牛熊 Walk-Forward 与统计终检（`walk-forward --pit --save-exp`）**：验证 `expanding`/`rolling` 样本外正收益窗口胜率（≥ 65%）、窗口中位 Sharpe（≥ 0.70）及按 `dataset_hash` 隔离的 DSR。
+5. **L5 模拟盘浸泡与发布证据包（`paper` 账本 + `/admin/releases`）**：在 `paper` 账本观察 20–40 个交易日，核验 `account slippage` 执行缺口、跳过率与配置/实验哈希一致性后，再发布至实盘前台。
+
+完整的机构策略范式对照、项目约束分析、各层阻断红线与实盘降级机制，详见 [docs/strategy-evaluation.md](docs/strategy-evaluation.md)。
 
 ## 配置与环境变量
 
@@ -246,4 +256,4 @@ bash scripts/launchd/install.sh --uninstall
 .venv/bin/pytest --basetemp=.pytest_tmp -q
 ```
 
-完整的演进路线、数据可信门禁（Gate 0–4）、模块化拆分记录、历史三引擎 Walk-Forward 样本外对照及后续 D2 规划项（如 `[D2-3]` ETF 官方公司行为来源），请参见 [docs/todo.md](docs/todo.md)。
+完整的演进路线、数据可信门禁（Gate 0–4）、干净基线与后续规划项请参见 [docs/todo.md](docs/todo.md)；策略目标指标体系与 L0–L5 发布评估规范请参见 [docs/strategy-evaluation.md](docs/strategy-evaluation.md)。
