@@ -119,12 +119,21 @@ class QuantService(
         market_data: MarketDataService | None = None,
     ) -> QuantService:
         """Build a stateless draft-bound QuantService for studio research/backtest/preview."""
-        from astock_quant.storage.releases import ReleaseRepository
+        from astock_quant.storage.releases import (
+            ReleaseRepository,
+            compute_release_content_hash,
+        )
 
         repo = ReleaseRepository(db)
         draft = repo.get_draft(draft_id)
         eff_config = repo.build_app_config_from_draft(infra_config, draft)
         tracked = [WatchlistItem.model_validate(item) for item in draft.resolved_universe_json]
+        draft_hash = compute_release_content_hash(
+            draft.strategy_json,
+            draft.profiles_json,
+            draft.universe_spec_json,
+            draft.resolved_universe_json,
+        )
         return cls(
             config=eff_config,
             db=db,
@@ -132,7 +141,7 @@ class QuantService(
             tracked_items=tracked,
             release_id=None,
             release_version_tag=f"draft:{draft.draft_id}@r{draft.revision}",
-            release_content_hash="",
+            release_content_hash=draft_hash,
             is_draft=True,
         )
 

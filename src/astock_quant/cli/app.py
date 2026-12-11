@@ -638,6 +638,54 @@ def _render_factor_lab_result(res: FactorLabResult) -> None:
             )
         console.print(zt)
 
+    if res.long_only_head:
+        head_labels = {"top_1pct": "Top 1%", "top_2pct": "Top 2%", "top_k": "Top-K"}
+        h_t = Table(
+            title="纯多头头部组超额（vs 等权可交易池 · 次日开盘扣费净超额）",
+            box=box.ROUNDED,
+            header_style="bold green",
+        )
+        h_t.add_column("前瞻期", justify="right")
+        h_t.add_column("头部切片", style="bold")
+        h_t.add_column("日均标的数", justify="right")
+        h_t.add_column("等权池毛收益", justify="right")
+        h_t.add_column("头部扣费净收益", justify="right")
+        h_t.add_column("扣费净超额", justify="right")
+        h_t.add_column("年化净超额", justify="right")
+        h_t.add_column("t_stat_NW", justify="right")
+        h_t.add_column("超额胜率", justify="right")
+        h_t.add_column("样本日", justify="right")
+        for b in res.long_only_head:
+            h_t.add_row(
+                f"{b.horizon}D",
+                head_labels.get(b.bucket, b.bucket),
+                f"{b.avg_count:.1f}",
+                _fmt_pct(b.pool_ew_gross, signed=True),
+                _fmt_pct(b.head_net, signed=True),
+                _fmt_pct(b.excess_net, signed=True),
+                _fmt_pct(b.excess_ann, signed=True),
+                f"{b.t_stat_nw:+.2f}",
+                f"{b.excess_win_rate:.1%}",
+                str(b.sample_days),
+            )
+        console.print(h_t)
+
+    if res.l0_gate is not None:
+        g = res.l0_gate
+        g_style = "bold green" if g.tier in ("EXCELLENT", "PASS") else ("bold yellow" if g.tier == "INSUFFICIENT_DATA" else "bold red")
+        border = "green" if g.passed else ("yellow" if g.tier == "INSUFFICIENT_DATA" else "red")
+        g_lines = [f"[{g_style}]{g.summary}[/{g_style}]"]
+        for ck in g.checks:
+            flag = "[green]PASS[/green]" if ck.passed else "[red]FAIL[/red]"
+            g_lines.append(f"• {flag} [bold]{ck.name}[/bold]：{ck.actual}  （门槛：{ck.threshold}）")
+        console.print(
+            Panel(
+                "\n".join(g_lines),
+                title=f"[{g_style}]L0 数据与纯多头头部 Alpha 门禁 ({g.tier})[/{g_style}]",
+                border_style=border,
+            )
+        )
+
     if res.verdict:
         console.print(
             Panel(
@@ -1179,15 +1227,18 @@ def cmd_backtest_layered(
     end: Optional[str] = typer.Option(None, "--end", help="结束日期 (YYYY-MM-DD)"),
     capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
     fill: str = typer.Option("close", "--fill", help="成交模式：close 或 next_open"),
-    profile: Optional[str] = typer.Option(None, "--profile", help="风控档位"),
-    scoring: Optional[str] = typer.Option(None, "--scoring", help="打分模型：alpha_static / alpha_ml / legacy"),
+    profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风控档位"),
+    scoring: Optional[str] = typer.Option(None, "--scoring", "--scoring-mode", help="打分模型：alpha_static_pit / alpha_static / alpha_ml"),
     account_fees: str = typer.Option("paper", "--fee-account", help="沿用哪个账本的费率配置"),
+    intraday_stop: Optional[bool] = typer.Option(None, "--intraday-stop/--no-intraday-stop", help="是否在 L3 层开启盘中止损路径近似"),
     use_pit: bool = typer.Option(True, "--pit/--no-pit", help="是否启用历史 PIT 成分快照"),
+    strict_l1_l2: bool = typer.Option(False, "--strict-l1-l2", help="L1-L2 严格门禁模式：未通过时以非零状态码退出"),
+    draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行三层归因回测"),
 ) -> None:
-    """运行信号 → 风控 → 执行净值三层分层归因回测（P2-1）。"""
-    service = _get_service()
+    """运行信号 → 风控 → 执行净值三层分层归因回测与 L1-L2 门禁审计。"""
+    service = _get_service(use_draft=draft)
     try:
-        with console.status("[bold cyan]正在运行三层分层归因回测 (L1→L2→L3)...[/bold cyan]"):
+        with console.status("[bold cyan]正在运行三层分层归因回测 (L1→L2→L3) 与 L1-L2 门禁审计...[/bold cyan]"):
             res = service.run_layered_attribution_backtest(
                 start_date=start,
                 end_date=end,
@@ -1196,17 +1247,19 @@ def cmd_backtest_layered(
                 profile_name=profile,
                 account_for_fees=account_fees,
                 scoring_mode=scoring,
+                enable_intraday_stop=intraday_stop,
                 use_pit_snapshots=use_pit,
             )
     except Exception as exc:
         console.print(f"[bold red]三层归因回测失败：{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
 
-    tbl = Table(title=f"三层分层归因回测 ({res.start_date} ~ {res.end_date})", show_lines=True)
+    tbl = Table(title=f"三层分层归因回测 ({res.start_date} ~ {res.end_date} | {res.scoring_mode} | {res.fill_mode})", show_lines=True)
     tbl.add_column("层级", style="bold cyan")
     tbl.add_column("说明", style="white")
     tbl.add_column("年化收益", justify="right")
     tbl.add_column("Sharpe", justify="right")
+    tbl.add_column("Calmar", justify="right")
     tbl.add_column("最大回撤", justify="right")
     tbl.add_column("换手率", justify="right")
     tbl.add_column("交易笔数", justify="right")
@@ -1217,12 +1270,71 @@ def cmd_backtest_layered(
             layer.label,
             f"{layer.annual_return * 100:+.2f}%",
             f"{layer.sharpe_ratio:.2f}",
+            f"{layer.calmar_ratio:.2f}",
             f"{layer.max_drawdown * 100:.2f}%",
             f"{layer.annual_turnover:.2f}x",
             str(layer.trade_count),
             f"¥{layer.total_fees:,.0f}",
         )
     console.print(tbl)
+
+    if res.risk_attribution is not None and res.risk_attribution.rules:
+        attr = res.risk_attribution
+        rt = Table(
+            title=f"L3 风控规则归因审计 (前瞻 {attr.horizon_days} 交易日)",
+            box=box.ROUNDED,
+            header_style="bold cyan",
+        )
+        rt.add_column("风控规则", style="bold", no_wrap=True)
+        rt.add_column("触发次数", justify="right", no_wrap=True)
+        rt.add_column("涉及金额", justify="right", no_wrap=True)
+        rt.add_column("可评估数", justify="right", no_wrap=True)
+        rt.add_column("挽回损失", justify="right", no_wrap=True)
+        rt.add_column("踏空收益", justify="right", no_wrap=True)
+        rt.add_column("净贡献", justify="right", no_wrap=True)
+        rt.add_column("规则胜率", justify="right", no_wrap=True)
+        for r in attr.rules:
+            net_style = "green" if r.net_value_added >= 0 else "red"
+            rt.add_row(
+                r.rule_name,
+                str(r.trigger_count),
+                f"¥{_fmt_money(r.total_notional)}",
+                str(r.evaluated_count),
+                f"¥{_fmt_money(r.avoided_loss_amount)}",
+                f"¥{_fmt_money(r.missed_gain_amount)}",
+                f"[{net_style}]¥{_fmt_money(r.net_value_added, signed=True)}[/{net_style}]",
+                _fmt_pct(r.win_rate),
+            )
+        total_style = "bold green" if attr.net_value_added >= 0 else "bold red"
+        rt.add_section()
+        rt.add_row(
+            "合计",
+            str(attr.total_events),
+            "-",
+            "-",
+            f"¥{_fmt_money(attr.total_avoided_loss)}",
+            f"¥{_fmt_money(attr.total_missed_gain)}",
+            f"[{total_style}]¥{_fmt_money(attr.net_value_added, signed=True)}[/{total_style}]",
+            "-",
+        )
+        console.print(rt)
+
+    if res.l1_l2_gate is not None:
+        g = res.l1_l2_gate
+        g_style = "bold green" if g.tier in ("EXCELLENT", "PASS") else ("bold yellow" if g.tier == "INSUFFICIENT_DATA" else "bold red")
+        border = "green" if g.passed else ("yellow" if g.tier == "INSUFFICIENT_DATA" else "red")
+        g_lines = [f"[{g_style}]{g.summary}[/{g_style}]"]
+        for ck in g.checks:
+            flag = "[green]PASS[/green]" if ck.passed else "[red]FAIL[/red]"
+            g_lines.append(f"• {flag} [bold]{ck.name}[/bold]：{ck.actual}  （门槛：{ck.threshold}）")
+        console.print(
+            Panel(
+                "\n".join(g_lines),
+                title=f"[{g_style}]L1-L2 三层归因与风控净增值门禁 ({g.tier})[/{g_style}]",
+                border_style=border,
+            )
+        )
+
     console.print(
         Panel(
             f"[bold]风控层贡献 (L2 - L1)[/bold]：总收益 {res.risk_overlay_return_delta * 100:+.2f}%  |  "
@@ -1233,6 +1345,139 @@ def cmd_backtest_layered(
             border_style="green",
         )
     )
+    if strict_l1_l2 and (res.l1_l2_gate is None or not res.l1_l2_gate.passed):
+        console.print("[bold red]L1-L2 严格门禁失败：三层归因或风控规则净增值未达标。[/bold red]")
+        raise typer.Exit(code=1)
+
+
+@app.command("backtest-l3")
+def cmd_backtest_l3(
+    start: Optional[str] = typer.Option(None, "--start", help="起始日期 (YYYY-MM-DD)"),
+    end: Optional[str] = typer.Option(None, "--end", help="结束日期 (YYYY-MM-DD)"),
+    capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
+    fill: str = typer.Option("next_open", "--fill", help="主压力测试撮合模式：next_open 或 close"),
+    profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风控档位"),
+    scoring: Optional[str] = typer.Option(None, "--scoring", "--scoring-mode", help="打分模型：alpha_static_pit / alpha_static / alpha_ml"),
+    account_fees: str = typer.Option("paper", "--fee-account", help="沿用哪个账本的费率配置"),
+    use_pit: bool = typer.Option(True, "--pit/--no-pit", help="是否启用历史 PIT 成分快照"),
+    strict_l3: bool = typer.Option(False, "--strict-l3", help="L3 严格门禁模式：未通过时以非零状态码退出"),
+    draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行 L3 鲁棒性审计"),
+) -> None:
+    """运行 L3 撮合鲁棒性、滑点压力曲线、参数高原与极端压力切片门禁审计。"""
+    if fill not in ("close", "next_open"):
+        console.print("[bold red]--fill 仅支持 close 或 next_open[/bold red]")
+        raise typer.Exit(code=1)
+
+    service = _get_service(use_draft=draft)
+    try:
+        with console.status(f"[bold cyan]正在运行 L3 鲁棒性审计 (4变体撮合 + 滑点压力曲线 + 3x2参数高原 | {fill})...[/bold cyan]"):
+            res = service.run_l3_robustness_audit(
+                start_date=start,
+                end_date=end,
+                initial_capital=capital,
+                fill_mode=fill,
+                profile_name=profile,
+                account_for_fees=account_fees,
+                scoring_mode=scoring,
+                use_pit_snapshots=use_pit,
+            )
+    except Exception as exc:
+        console.print(f"[bold red]L3 鲁棒性审计失败：{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+
+    # 1. 4-variant Execution Gap Table
+    gap = res.execution_gap
+    gap_tbl = Table(
+        title=f"1. 撮合一致性与盘中止损路径对照 ({res.start_date} ~ {res.end_date} | {res.scoring_mode})",
+        box=box.ROUNDED,
+        header_style="bold yellow",
+    )
+    gap_tbl.add_column("执行假设", style="bold")
+    gap_tbl.add_column("总收益", justify="right")
+    gap_tbl.add_column("年化收益", justify="right")
+    gap_tbl.add_column("夏普", justify="right")
+    gap_tbl.add_column("最大回撤", justify="right")
+    gap_tbl.add_column("基准超额", justify="right")
+    gap_tbl.add_column("交易笔数", justify="right")
+    gap_tbl.add_column("总费用", justify="right")
+    for row in gap.rows:
+        gap_tbl.add_row(
+            row.variant,
+            _fmt_pct(row.total_return, signed=True),
+            _fmt_pct(row.annual_return, signed=True),
+            f"{row.sharpe_ratio:.2f}",
+            _fmt_pct(row.max_drawdown),
+            _fmt_pct(row.excess_return, signed=True),
+            str(row.trade_count),
+            f"¥{_fmt_money(row.total_fees)}",
+        )
+    console.print(gap_tbl)
+
+    # 2. Slippage Stress Curve Table
+    be = res.breakeven_slippage_mult
+    be_txt = (
+        f">={be:.2f}x"
+        if (be is not None and res.slippage_curve and all(p.excess_return > 0.0 for p in res.slippage_curve))
+        else (f"{be:.2f}x" if be is not None else "-")
+    )
+    slip_tbl = Table(
+        title=f"2. 滑点压力曲线 ({res.fill_mode} | 盈亏平衡倍数: {be_txt})",
+        box=box.ROUNDED,
+        header_style="bold cyan",
+    )
+    slip_tbl.add_column("滑点倍数", style="bold", justify="right")
+    slip_tbl.add_column("总收益", justify="right")
+    slip_tbl.add_column("年化收益", justify="right")
+    slip_tbl.add_column("夏普", justify="right")
+    slip_tbl.add_column("卡玛", justify="right")
+    slip_tbl.add_column("最大回撤", justify="right")
+    slip_tbl.add_column("基准超额", justify="right")
+    slip_tbl.add_column("年化换手", justify="right")
+    slip_tbl.add_column("总费用", justify="right")
+    for pt in res.slippage_curve:
+        slip_tbl.add_row(
+            f"{pt.multiplier:.1f}x",
+            _fmt_pct(pt.total_return, signed=True),
+            _fmt_pct(pt.annual_return, signed=True),
+            f"{pt.sharpe_ratio:.2f}",
+            f"{pt.calmar_ratio:.2f}",
+            _fmt_pct(pt.max_drawdown),
+            _fmt_pct(pt.excess_return, signed=True),
+            f"{pt.annual_turnover:.2f}x",
+            f"¥{_fmt_money(pt.total_fees)}",
+        )
+    console.print(slip_tbl)
+
+    # 3. Parameter Plateau 3x2 Sensitivity Table
+    clean_sens = [
+        {k: v for k, v in r.items() if k != "in_sample_warning"}
+        for r in res.sensitivity_rows
+    ]
+    _render_sensitivity_table(clean_sens)
+
+    # 4. Extreme Stress Scenarios
+    if res.stress_scenarios:
+        _render_stress_scenarios(f"L3 {res.scoring_mode} | {res.fill_mode}", res.stress_scenarios)
+
+    # 5. L3 Fail-Closed Gate Panel
+    g = res.l3_gate
+    g_style = "bold green" if g.tier in ("EXCELLENT", "PASS") else ("bold yellow" if g.tier == "INSUFFICIENT_DATA" else "bold red")
+    border = "green" if g.passed else ("yellow" if g.tier == "INSUFFICIENT_DATA" else "red")
+    g_lines = [f"[{g_style}]{g.summary}[/{g_style}]"]
+    for ck in g.checks:
+        flag = "[green]PASS[/green]" if ck.passed else "[red]FAIL[/red]"
+        g_lines.append(f"• {flag} [bold]{ck.name}[/bold]：{ck.actual}  （门槛：{ck.threshold}）")
+    console.print(
+        Panel(
+            "\n".join(g_lines),
+            title=f"[{g_style}]L3 撮合鲁棒性、滑点压力与参数高原门禁 ({g.tier})[/{g_style}]",
+            border_style=border,
+        )
+    )
+
+    if strict_l3 and not g.passed:
+        console.print("[bold red]L3 严格门禁失败：撮合一致性、滑点压力、参数高原、极端切片或换手边界未达标。[/bold red]")
+        raise typer.Exit(code=1)
 
 
 @app.command("walk-forward")
@@ -1251,9 +1496,10 @@ def cmd_walk_forward(
     pit: bool = typer.Option(True, "--pit/--no-pit", help="按历史 universe_snapshots 快照执行 PIT 验证"),
     save_exp: bool = typer.Option(False, "--save-exp", help="将拼接 OOS 结果写入 research_experiments 并计算 DSR"),
     exp_tag: Optional[str] = typer.Option(None, "--exp-tag", help="实验标签（默认 wf_<scoring>_<fill>）"),
+    strict_l4: bool = typer.Option(False, "--strict-l4", help="L4 严格门禁模式：未通过时以非零状态码退出"),
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行 Walk-Forward 验证"),
 ) -> None:
-    """运行 Walk-Forward 滚动/扩展样本外验证，输出拼接 OOS 净值绩效与分年份/分市况统计。"""
+    """运行 Walk-Forward 滚动/扩展样本外验证，输出拼接 OOS 绩效、DSR、Bootstrap 显著性与 L4 门禁。"""
     service = _get_service(use_draft=draft)
     try:
         with console.status(f"[bold cyan]正在运行 Walk-Forward ({mode} | {fill})...[/bold cyan]"):
@@ -1285,7 +1531,9 @@ def cmd_walk_forward(
             f"[bold]夏普[/bold]：{m.sharpe_ratio:.2f}  |  [bold]卡玛[/bold]：{m.calmar_ratio:.2f}\n"
             f"[bold]基准超额[/bold]：{_fmt_pct(m.excess_return, signed=True)}  |  "
             f"[bold]正收益窗口胜率[/bold]：{wf.oos_positive_window_rate:.1%}  |  "
-            f"[bold]窗口中位夏普[/bold]：{wf.oos_median_sharpe:.2f}",
+            f"[bold]窗口中位夏普[/bold]：{wf.oos_median_sharpe:.2f}\n"
+            f"[bold]DSR[/bold]：{f'{wf.dsr:.4f} (m={wf.trial_count})' if wf.dsr is not None else '-'}  |  "
+            f"[bold]Bootstrap P(SR>0)[/bold]：{f'{wf.bootstrap_sharpe.prob_positive:.1%} (95%CI [{wf.bootstrap_sharpe.ci_low_95:+.2f}, {wf.bootstrap_sharpe.ci_high_95:+.2f}])' if wf.bootstrap_sharpe is not None else '-'}",
             title=f"[bold cyan]Walk-Forward 样本外验证汇总 ({wf.scoring_mode} | {wf.fill_mode})[/bold cyan]",
             border_style="cyan",
         )
@@ -1342,6 +1590,22 @@ def cmd_walk_forward(
     if wf.stress_scenarios:
         _render_stress_scenarios(f"WF-OOS {wf.scoring_mode}", wf.stress_scenarios)
 
+    if wf.l4_gate is not None:
+        g = wf.l4_gate
+        g_style = "bold green" if g.tier in ("EXCELLENT", "PASS") else ("bold yellow" if g.tier == "INSUFFICIENT_DATA" else "bold red")
+        border = "green" if g.passed else ("yellow" if g.tier == "INSUFFICIENT_DATA" else "red")
+        g_lines = [f"[{g_style}]{g.summary}[/{g_style}]"]
+        for ck in g.checks:
+            flag = "[green]PASS[/green]" if ck.passed else "[red]FAIL[/red]"
+            g_lines.append(f"• {flag} [bold]{ck.name}[/bold]：{ck.actual}  （门槛：{ck.threshold}）")
+        console.print(
+            Panel(
+                "\n".join(g_lines),
+                title=f"[{g_style}]L4 Walk-Forward 样本外与统计防过拟合门禁 ({g.tier})[/{g_style}]",
+                border_style=border,
+            )
+        )
+
     if save_exp:
         tag = exp_tag or f"wf_{wf.scoring_mode}_{wf.fill_mode}"
         rec = service.save_walk_forward_experiment(wf, tag=tag)
@@ -1350,6 +1614,10 @@ def cmd_walk_forward(
             f"[green]已写入研究实验库：[/green]id={rec.id} tag={rec.tag} "
             f"split={rec.split_type} trials={rec.trial_count} DSR={dsr_txt}"
         )
+
+    if strict_l4 and (wf.l4_gate is None or not wf.l4_gate.passed):
+        console.print("[bold red]L4 严格门禁失败：样本外多窗口一致性、拼接质量、DSR、Bootstrap 显著性或 OOS/IS 衰减未达标。[/bold red]")
+        raise typer.Exit(code=1)
 
 
 @app.command("factor-lab")
@@ -1362,14 +1630,17 @@ def cmd_factor_lab(
         help="Alpha 引擎：alpha_static_pit / alpha_static / alpha_ml / compare",
     ),
     zoo: bool = typer.Option(False, "--zoo", help="全量扫描经典因子储备库 (Qlib158/WQ101/GTJA191/BarraCNE5)"),
+    pit: bool = typer.Option(True, "--pit/--no-pit", help="按历史 universe_snapshots 快照执行 PIT 无幸存者偏差因子检验"),
+    strict_l0: bool = typer.Option(False, "--strict-l0", help="L0 严格门禁模式：未通过 L0 检验时以非零状态码退出"),
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行因子检验"),
 ) -> None:
-    """运行因子研究实验室：计算 5/10/20 日 RankIC、相关性、Barra暴露及可选经典因子储备库全量体检。"""
+    """运行因子研究实验室：计算 5/10/20 日 RankIC、纯多头头部超额、L0 准入门禁及可选经典因子库体检。"""
     service = _get_service(use_draft=draft)
     valid_fl_modes = [*service.list_alpha_models(factor_lab_only=True)[0], "compare"]
     if scoring_mode not in valid_fl_modes:
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_fl_modes)}[/bold red]")
         raise typer.Exit(code=1)
+    l0_failed_modes: list[str] = []
     try:
         modes = ["alpha_static_pit", "alpha_static"] if scoring_mode == "compare" else [scoring_mode]
         for idx, m in enumerate(modes):
@@ -1379,11 +1650,19 @@ def cmd_factor_lab(
                     end_date=end,
                     scoring_mode=m,
                     include_zoo=zoo and (idx == 0),
+                    use_pit_snapshots=pit,
                 )
             _render_factor_lab_result(res)
+            if res.l0_gate is None or not res.l0_gate.passed:
+                l0_failed_modes.append(m)
     except Exception as exc:
         console.print(f"[bold red]因子检验失败：{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
+    if strict_l0 and l0_failed_modes:
+        console.print(
+            f"[bold red]L0 严格门禁失败：{', '.join(l0_failed_modes)} 未通过 L0 检验。[/bold red]"
+        )
+        raise typer.Exit(code=1)
 
 
 @app.command("experiments")
@@ -1428,6 +1707,103 @@ def cmd_experiments(
             dsr_txt,
         )
     console.print(tbl)
+
+
+@app.command("release-l5")
+def cmd_release_l5(
+    draft: bool = typer.Option(True, "--draft/--active", help="校验草稿配置（默认）或当前生产发布版本"),
+    account: str = typer.Option("paper", "--account", "-a", help="用于浸泡检验的模拟盘账本名称"),
+    exp_id: Optional[int] = typer.Option(None, "--exp-id", help="指定绑定的研究实验 ID（留空自动匹配当前数据集最新实验）"),
+    start: Optional[str] = typer.Option(None, "--start", help="模拟盘浸泡统计起始日期 YYYY-MM-DD"),
+    end: Optional[str] = typer.Option(None, "--end", help="模拟盘浸泡统计结束日期 YYYY-MM-DD"),
+    min_soak_days: int = typer.Option(20, "--min-soak-days", help="最低浸泡交易日数门槛（默认 20 天）"),
+    export_json: Optional[Path] = typer.Option(None, "--export-json", help="将只读研究证据包导出为 JSON 文件"),
+    strict_l5: bool = typer.Option(False, "--strict-l5", help="L5 严格门禁模式：未通过时以非零状态码退出"),
+) -> None:
+    """生成只读研究证据包（Evidence Pack）并执行 L5 模拟盘浸泡发布门禁（Fail-Closed）。"""
+    source = "draft" if draft else "release"
+    service = _get_service(use_draft=draft)
+    try:
+        with console.status(f"[bold cyan]正在生成 L5 研究证据包并校验 {account} 浸泡指标...[/bold cyan]"):
+            pack = service.build_release_evidence_pack(
+                source=source,
+                experiment_id=exp_id,
+                account=account,
+                start_date=start,
+                end_date=end,
+                min_soak_days=min_soak_days,
+            )
+    except Exception as exc:
+        console.print(f"[bold red]L5 证据包生成失败：{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+
+    src_desc = (
+        f"draft:{pack.draft_id}@r{pack.draft_revision}"
+        if pack.source == "draft"
+        else f"release:{pack.version_tag or f'#{pack.release_id}'}"
+    )
+    exp_desc = (
+        f"#{pack.experiment_id} ({pack.experiment_tag or '-'} | {pack.experiment_split_type} | "
+        f"DSR={f'{pack.experiment_dsr:.4f}' if pack.experiment_dsr is not None else '-'}, m={pack.experiment_trial_count})"
+        if pack.experiment_id is not None
+        else "[yellow]未匹配到有效实验记录[/yellow]"
+    )
+    console.print(
+        Panel(
+            f"[bold]校验对象[/bold]：{src_desc}  |  [bold]代码版本[/bold]：v{pack.code_version}  |  "
+            f"[bold]模型 / 档位[/bold]：{pack.scoring_mode} / {pack.profile_name}\n"
+            f"[bold]配置哈希 (content_hash)[/bold]：{pack.content_hash[:16]}…  |  "
+            f"[bold]数据集哈希 (dataset_hash)[/bold]：{pack.dataset_hash[:16] or '-'}…\n"
+            f"[bold]绑定实验[/bold]：{exp_desc}",
+            title="[bold cyan]L5 只读研究证据包 (Release Evidence Pack)[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+
+    soak = pack.paper_soak
+    st = Table(title=f"模拟盘浸泡实测指标 ({soak.account} | {soak.start_date} ~ {soak.end_date})", box=box.ROUNDED, header_style="bold cyan")
+    st.add_column("指标", style="bold")
+    st.add_column("实测值", justify="right")
+    st.add_column("说明")
+    st.add_row("浸泡交易日数", f"{soak.soak_trading_days} 天", f"门槛 ≥ {min_soak_days} 天（优秀 ≥ 40 天）")
+    st.add_row(
+        "建议单 / 成交 / 漏单 / 计划外",
+        f"{soak.signal_order_count} / {soak.matched_count + soak.partial_count} / {soak.missed_count} / {soak.unplanned_count}",
+        f"成交率 {soak.fill_rate:.1%}",
+    )
+    st.add_row("人工跳过/漏单率", f"{soak.manual_skip_rate:.1%}", "门槛 ≤ 10%（优秀 ≤ 5%）")
+    st.add_row(
+        "加权滑点 vs 回测假设",
+        f"{soak.weighted_slippage_bps:+.2f} bps vs {soak.assumed_slippage_bps:.1f} bps",
+        f"偏差 {soak.slippage_deviation_bps:+.2f} bps（允许 ±10 bps）",
+    )
+    st.add_row("ETF 高溢价拒买次数", f"{soak.etf_premium_block_count} 次", "监控避险 ETF 溢价摩擦")
+    st.add_row("账户回撤熔断触发天数", f"{soak.drawdown_guard_trigger_days} 天", "浸泡期风控事件记录")
+    console.print(st)
+
+    g = pack.l5_gate
+    g_style = "bold green" if g.tier in ("EXCELLENT", "PASS") else ("bold yellow" if g.tier == "INSUFFICIENT_DATA" else "bold red")
+    border = "green" if g.passed else ("yellow" if g.tier == "INSUFFICIENT_DATA" else "red")
+    g_lines = [f"[{g_style}]{g.summary}[/{g_style}]"]
+    for ck in g.checks:
+        flag = "[green]PASS[/green]" if ck.passed else "[red]FAIL[/red]"
+        g_lines.append(f"• {flag} [bold]{ck.name}[/bold]：{ck.actual}  （门槛：{ck.threshold}）")
+    console.print(
+        Panel(
+            "\n".join(g_lines),
+            title=f"[{g_style}]L5 模拟盘浸泡与研究证据包发布门禁 ({g.tier})[/{g_style}]",
+            border_style=border,
+        )
+    )
+
+    if export_json is not None:
+        export_json.parent.mkdir(parents=True, exist_ok=True)
+        export_json.write_text(pack.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        console.print(f"[green]已导出只读研究证据包至：{export_json}[/green]")
+
+    if strict_l5 and not g.passed:
+        console.print("[bold red]L5 严格门禁失败：证据包哈希校验、研究实验绑定、模拟盘浸泡时长、执行缺口或人工纪律未达标。[/bold red]")
+        raise typer.Exit(code=1)
 
 
 @app.command("conditional-orders")

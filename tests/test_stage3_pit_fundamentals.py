@@ -248,9 +248,9 @@ def test_alpha_static_pit_plugin_registration_and_isolation():
     assert pit_cfg.universe.use_float_mv_neutralize is True
     assert pit_cfg.strategy.weights.fundamental_quality == pytest.approx(0.20)
     assert pit_cfg.strategy.weights.trend_quality == pytest.approx(0.16)
-    assert pit_cfg.strategy.weights.tail_stability == pytest.approx(0.24)
-    assert pit_cfg.strategy.weights.volume_price_alpha == pytest.approx(0.28)
-    assert pit_cfg.strategy.weights.pullback_control == pytest.approx(0.12)
+    assert pit_cfg.strategy.weights.tail_stability == pytest.approx(0.20)
+    assert pit_cfg.strategy.weights.volume_price_alpha == pytest.approx(0.30)
+    assert pit_cfg.strategy.weights.pullback_control == pytest.approx(0.14)
     assert "neg_idio_vol60" in pit_cfg.strategy.active_factors["tail_stability"]
     assert pit_cfg.strategy.active_factors["fundamental_quality"] == [
         "cfo_to_ni_ttm",

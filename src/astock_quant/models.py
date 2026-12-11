@@ -692,6 +692,47 @@ class FactorZooRow(BaseModel):
     description: str = ""
 
 
+class LongOnlyHeadBucket(BaseModel):
+    """Long-only head slice (Top 1% / Top 2% / Top-K) net excess vs equal-weight pool (L0)."""
+
+    bucket: str  # "top_1pct" | "top_2pct" | "top_k"
+    horizon: int
+    avg_count: float = 0.0
+    sample_days: int = 0
+    pool_ew_gross: float = 0.0
+    head_gross: float = 0.0
+    head_net: float = 0.0
+    excess_gross: float = 0.0
+    excess_net: float = 0.0
+    excess_ann: float = 0.0
+    t_stat_nw: float = 0.0
+    excess_win_rate: float = 0.0
+
+
+class L0GateCheck(BaseModel):
+    """Single check item in the L0 Data & Long-Only Head Alpha gate."""
+
+    name: str
+    passed: bool
+    actual: str
+    threshold: str
+    detail: str = ""
+
+
+class L0GateResult(BaseModel):
+    """Structured L0 gate evaluation result (Fail-Closed)."""
+
+    passed: bool = False
+    tier: str = "FAIL"  # "EXCELLENT" | "PASS" | "FAIL" | "INSUFFICIENT_DATA"
+    primary_horizon: int = 10
+    head_bucket_used: str = "top_2pct"
+    data_audit_checked: bool = False
+    data_audit_error_count: int = 0
+    checks: list[L0GateCheck] = Field(default_factory=list)
+    block_reasons: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
 class FactorLabResult(BaseModel):
     start_date: str
     end_date: str
@@ -707,6 +748,8 @@ class FactorLabResult(BaseModel):
     factor_turnover: dict[str, dict[str, float]] = Field(default_factory=dict)
     zoo_metrics: list[FactorZooRow] = Field(default_factory=list)
     barra_exposures: dict[str, float] = Field(default_factory=dict)
+    long_only_head: list[LongOnlyHeadBucket] = Field(default_factory=list)
+    l0_gate: L0GateResult | None = None
     verdict: str = ""
     notes: list[str] = Field(default_factory=list)
 
@@ -902,6 +945,43 @@ class YearlyPerformance(BaseModel):
     excess_return: float
 
 
+class BootstrapSharpeStats(BaseModel):
+    """Moving Block Bootstrap statistics for stitched OOS Sharpe ratio (L4)."""
+
+    n_obs: int = 0
+    block_size: int = 10
+    n_bootstrap: int = 1000
+    prob_positive: float = 0.0
+    ci_low_95: float = 0.0
+    ci_high_95: float = 0.0
+    mean_sharpe: float = 0.0
+
+
+class L4GateCheck(BaseModel):
+    """Single check item in the L4 Walk-Forward OOS & Statistical Anti-Overfitting gate."""
+
+    name: str
+    passed: bool
+    actual: str
+    threshold: str
+    detail: str = ""
+
+
+class L4GateResult(BaseModel):
+    """Structured L4 gate evaluation result (Fail-Closed)."""
+
+    passed: bool = False
+    tier: str = "FAIL"  # "EXCELLENT" | "PASS" | "FAIL" | "INSUFFICIENT_DATA"
+    window_mode: str = "expanding"
+    fill_mode: str = "close"
+    dsr: float | None = None
+    trial_count: int = 1
+    oos_to_is_sharpe_ratio: float | None = None
+    checks: list[L4GateCheck] = Field(default_factory=list)
+    block_reasons: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
 class WalkForwardResult(BaseModel):
     start_date: str
     end_date: str
@@ -923,6 +1003,81 @@ class WalkForwardResult(BaseModel):
     oos_positive_window_rate: float = 0.0
     oos_median_sharpe: float = 0.0
     oos_median_calmar: float = 0.0
+    dsr: float | None = None
+    trial_count: int = 1
+    bootstrap_sharpe: BootstrapSharpeStats | None = None
+    is_sharpe_ratio: float | None = None
+    l4_gate: L4GateResult | None = None
+
+
+class PaperSoakSummary(BaseModel):
+    """Aggregated paper-trading soak metrics for L5 release readiness."""
+
+    account: str = "paper"
+    start_date: str = ""
+    end_date: str = ""
+    soak_trading_days: int = 0
+    signal_order_count: int = 0
+    matched_count: int = 0
+    partial_count: int = 0
+    missed_count: int = 0
+    unplanned_count: int = 0
+    fill_rate: float = 0.0
+    manual_skip_rate: float = 0.0
+    weighted_slippage_bps: float = 0.0
+    assumed_slippage_bps: float = 10.0
+    slippage_deviation_bps: float = 0.0
+    etf_premium_block_count: int = 0
+    drawdown_guard_trigger_days: int = 0
+
+
+class L5GateCheck(BaseModel):
+    """Single check item in the L5 Paper Soak & Evidence Pack release gate."""
+
+    name: str
+    passed: bool
+    actual: str
+    threshold: str
+    detail: str = ""
+
+
+class L5GateResult(BaseModel):
+    """Structured L5 gate evaluation result (Fail-Closed)."""
+
+    passed: bool = False
+    tier: str = "FAIL"  # "EXCELLENT" | "PASS" | "FAIL" | "INSUFFICIENT_DATA"
+    candidate_content_hash: str = ""
+    dataset_hash: str = ""
+    experiment_id: int | None = None
+    checks: list[L5GateCheck] = Field(default_factory=list)
+    block_reasons: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
+class ReleaseEvidencePack(BaseModel):
+    """Read-only research & paper-soak evidence bundle binding config hash, dataset hash, experiment & L5 gate."""
+
+    generated_at: str = ""
+    source: str = "draft"  # "draft" | "release"
+    draft_id: str = "default"
+    draft_revision: int | None = None
+    release_id: int | None = None
+    version_tag: str = ""
+    content_hash: str = ""
+    dataset_hash: str = ""
+    code_version: str = ""
+    scoring_mode: str = ""
+    profile_name: str = ""
+    experiment_id: int | None = None
+    experiment_tag: str = ""
+    experiment_split_type: str = ""
+    experiment_dataset_hash: str = ""
+    experiment_content_hash: str = ""
+    experiment_dsr: float | None = None
+    experiment_trial_count: int = 0
+    gate_summaries: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    paper_soak: PaperSoakSummary
+    l5_gate: L5GateResult
 
 
 # ---------- P0: Release Governance, Async Jobs & Front DTOs ----------
@@ -1212,6 +1367,28 @@ class LayeredBacktestLayer(BaseModel):
     total_fees: float = 0.0
 
 
+class L1L2GateCheck(BaseModel):
+    """Single check item in the L1-L2 Layered Attribution & Risk Rule Audit gate."""
+
+    name: str
+    passed: bool
+    actual: str
+    threshold: str
+    detail: str = ""
+
+
+class L1L2GateResult(BaseModel):
+    """Structured L1-L2 gate evaluation result (Fail-Closed)."""
+
+    passed: bool = False
+    tier: str = "FAIL"  # "EXCELLENT" | "PASS" | "FAIL" | "INSUFFICIENT_DATA"
+    fill_mode: str = "close"
+    checks: list[L1L2GateCheck] = Field(default_factory=list)
+    negative_rules: list[str] = Field(default_factory=list)
+    block_reasons: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
 class LayeredBacktestResult(BaseModel):
     """Three-layer attribution backtest comparing Signal -> Risk Overlay -> Execution Net (P2-1)."""
 
@@ -1219,10 +1396,67 @@ class LayeredBacktestResult(BaseModel):
     end_date: str
     profile_name: str
     scoring_mode: str
+    fill_mode: str = "close"
     layers: list[LayeredBacktestLayer] = Field(default_factory=list)
     risk_overlay_return_delta: float = 0.0
     risk_overlay_mdd_delta: float = 0.0
     execution_drag_return: float = 0.0
+    risk_attribution: RiskAttributionSummary | None = None
+    l1_l2_gate: L1L2GateResult | None = None
+    summary: str = ""
+
+
+class SlippageStressPoint(BaseModel):
+    """Single multiplier point on the slippage stress curve (L3)."""
+
+    multiplier: float
+    total_return: float = 0.0
+    annual_return: float = 0.0
+    max_drawdown: float = 0.0
+    sharpe_ratio: float = 0.0
+    calmar_ratio: float = 0.0
+    excess_return: float = 0.0
+    annual_turnover: float = 0.0
+    trade_count: int = 0
+    total_fees: float = 0.0
+
+
+class L3GateCheck(BaseModel):
+    """Single check item in the L3 Execution, Cost Stress & Parameter Plateau gate."""
+
+    name: str
+    passed: bool
+    actual: str
+    threshold: str
+    detail: str = ""
+
+
+class L3GateResult(BaseModel):
+    """Structured L3 gate evaluation result (Fail-Closed)."""
+
+    passed: bool = False
+    tier: str = "FAIL"  # "EXCELLENT" | "PASS" | "FAIL" | "INSUFFICIENT_DATA"
+    fill_mode: str = "next_open"
+    breakeven_slippage_mult: float | None = None
+    checks: list[L3GateCheck] = Field(default_factory=list)
+    block_reasons: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
+class L3RobustnessResult(BaseModel):
+    """Unified L3 robustness audit: 4-variant fills, slippage curve, parameter plateau & stress slices."""
+
+    start_date: str
+    end_date: str
+    profile_name: str
+    scoring_mode: str
+    fill_mode: str = "next_open"
+    execution_gap: ExecutionGapComparison
+    slippage_curve: list[SlippageStressPoint] = Field(default_factory=list)
+    breakeven_slippage_mult: float | None = None
+    sensitivity_rows: list[dict[str, Any]] = Field(default_factory=list)
+    stress_scenarios: list[StressScenarioPerformance] = Field(default_factory=list)
+    l3_gate: L3GateResult
     summary: str = ""
 
 

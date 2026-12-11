@@ -51,13 +51,18 @@ class StaticAlphaModel(BaseAlphaModel):
         )
 
 
+_ASYMMETRIC_DEFENSIVE_CAPS: dict[str, float] = {
+    "tail_stability": 1.0,
+}
+
+
 @register_alpha_model(
     AlphaModelSpec(
         name="alpha_static_pit",
-        label="PIT基本面+低波合成",
+        label="PIT多头Alpha+非对称防御合成",
         description=(
-            "阶段3 9/9全门禁晋级候选（S3-Fund20-F3）：5大家族先验合成"
-            "（20% PIT基本面质量 + 特质低波 neg_idio_vol60）+ 真实PIT市值中性化"
+            "5大家族纯多头稳健增强版：以正IC量价稳健趋势(qlib_neg_wvma60)替代负IC动量族，"
+            "保留低滑点衰减的量价背离+PIT基本面主干，并对尾部稳健做上界封顶(<=1.0σ)防死股拥挤"
         ),
         supports_factor_lab=True,
         needs_all_factors=False,
@@ -68,17 +73,44 @@ class StaticAlphaModel(BaseAlphaModel):
             },
             "weights": {
                 "trend_quality": 0.16,
-                "tail_stability": 0.24,
-                "volume_price_alpha": 0.28,
-                "pullback_control": 0.12,
+                "tail_stability": 0.20,
+                "volume_price_alpha": 0.30,
+                "pullback_control": 0.14,
                 "fundamental_quality": 0.20,
             },
             "active_factors": {
-                "tail_stability": ["neg_skew_60d", "qlib_neg_wvma60", "neg_idio_vol60"],
+                "trend_quality": ["qlib_neg_wvma60"],
+                "volume_price_alpha": [
+                    "wq012_s20",
+                    "qlib_neg_cord20",
+                    "gtja_neg_hl_vol20",
+                ],
+                "pullback_control": ["rev_10d", "wq_tp_bias20"],
+                "tail_stability": ["neg_skew_60d", "neg_idio_vol60"],
                 "fundamental_quality": ["cfo_to_ni_ttm", "ep_ttm", "div_yield_ttm"],
             },
         },
     )
 )
 class StaticPitAlphaModel(StaticAlphaModel):
-    """Stage 3 promoted 5-family PIT fundamental + idiosyncratic low-vol static synthesis."""
+    """Long-only head-calibrated 5-family PIT alpha with upper-capped defensive/quality families."""
+
+    def compute_equity_z(self, ctx: AlphaContext) -> EquityAlphaResult:
+        comp = pd.DataFrame(0.0, index=ctx.dates, columns=ctx.equity_codes, dtype=float)
+        for fam, weight in ctx.prior_weights.items():
+            fz = ctx.equity_family_z.get(fam)
+            if fz is None:
+                continue
+            vals = fz.fillna(0.0)
+            cap = _ASYMMETRIC_DEFENSIVE_CAPS.get(fam)
+            if cap is not None:
+                vals = vals.clip(upper=cap)
+            comp = comp + vals * float(weight)
+
+        weights_by_date = {dt: dict(ctx.prior_weights) for dt in ctx.dates}
+        return EquityAlphaResult(
+            raw_composite_z=comp,
+            weights_by_date=weights_by_date,
+            component_z=dict(ctx.equity_family_z),
+            component_labels=dict(STATIC_FAMILY_LABELS),
+        )

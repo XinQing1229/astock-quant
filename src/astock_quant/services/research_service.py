@@ -15,6 +15,9 @@ from astock_quant.models import (
     ExperimentRecord,
     FactorLabResult,
     InstrumentMeta,
+    L3RobustnessResult,
+    ReleaseEvidencePack,
+    SlippageStressPoint,
     WalkForwardResult,
     WatchlistItem,
 )
@@ -338,6 +341,9 @@ class ResearchServiceMixin:
             scoring_mode=scoring_mode,
             empty_error_msg="自选池为空，无法运行 Walk-Forward 滚动验证。",
         )
+        cur_ver = self.db.compute_current_data_version()
+        ds_hash = str(cur_ver.get("dataset_hash") or "")
+        trial_count = max(1, int(self.db.count_experiments(dataset_hash=ds_hash)))
         return run_walk_forward_validation(
             **ctx,
             config=self.config,
@@ -348,6 +354,7 @@ class ResearchServiceMixin:
             fill_mode=fill_mode,
             scoring_mode=scoring_mode,
             enable_intraday_stop=enable_intraday_stop,
+            trial_count=trial_count,
         )
 
     def run_sensitivity_check(
@@ -379,6 +386,68 @@ class ResearchServiceMixin:
             scoring_mode=scoring_mode,
         )
 
+    def run_slippage_stress(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "next_open",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        scoring_mode: str | None = None,
+        codes: list[str] | None = None,
+        use_pit_snapshots: bool = True,
+        multipliers: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 3.0),
+    ) -> list[SlippageStressPoint]:
+        ctx = self._prepare_backtest_context(
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            profile_name=profile_name,
+            account_for_fees=account_for_fees,
+            codes=codes,
+            use_pit_snapshots=use_pit_snapshots,
+            scoring_mode=scoring_mode,
+            empty_error_msg="自选池为空，无法运行滑点压力曲线测试。",
+        )
+        return self._make_backtest_engine().run_slippage_stress_curve(
+            **ctx,
+            fill_mode=fill_mode,
+            scoring_mode=scoring_mode,
+            multipliers=multipliers,
+        )
+
+    def run_l3_robustness_audit(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "next_open",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        scoring_mode: str | None = None,
+        codes: list[str] | None = None,
+        use_pit_snapshots: bool = True,
+        slippage_multipliers: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 3.0),
+    ) -> L3RobustnessResult:
+        ctx = self._prepare_backtest_context(
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            profile_name=profile_name,
+            account_for_fees=account_for_fees,
+            codes=codes,
+            use_pit_snapshots=use_pit_snapshots,
+            scoring_mode=scoring_mode,
+            empty_error_msg="自选池为空，无法运行 L3 鲁棒性审计。",
+        )
+        return self._make_backtest_engine().run_l3_robustness_audit(
+            **ctx,
+            fill_mode=fill_mode,
+            scoring_mode=scoring_mode,
+            slippage_multipliers=slippage_multipliers,
+        )
+
     def run_factor_lab(
         self,
         start_date: str | None = None,
@@ -388,6 +457,8 @@ class ResearchServiceMixin:
         account_for_fees: str = "paper",
         top_k: int | None = None,
         include_zoo: bool = False,
+        use_pit_snapshots: bool = True,
+        check_data_audit: bool = True,
     ) -> FactorLabResult:
         items = self.list_watchlist(enabled_only=True)
         if codes:
@@ -404,6 +475,7 @@ class ResearchServiceMixin:
         instruments_by_code = self.db.get_instruments_batch(item_codes)
         fee_cfg = self.ledger.get_account_fees(account_for_fees)
         eff_mode = scoring_mode or self.config.strategy.scoring_mode
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
         pit_fin = self._load_pit_financials_if_needed(item_codes, scoring_mode=eff_mode)
         ca_by_code: dict[str, dict[str, CorporateAction]] | None = None
         if pit_fin is not None:
@@ -416,6 +488,10 @@ class ResearchServiceMixin:
                 )
                 for item in items
             }
+        audit_error_count: int | None = None
+        if check_data_audit and hasattr(self, "audit_data_quality"):
+            audit_report = self.audit_data_quality()
+            audit_error_count = sum(1 for iss in audit_report.issues if iss.severity == "ERROR")
         return run_factor_research(
             items=items,
             bars_by_code=bars_by_code,
@@ -428,9 +504,35 @@ class ResearchServiceMixin:
             fee_config=fee_cfg,
             top_k=top_k,
             include_zoo=include_zoo,
+            pit_snapshots=pit_snaps,
             pit_financials=pit_fin,
             corporate_actions_by_code=ca_by_code,
+            data_audit_error_count=audit_error_count,
         )
+
+    def _resolve_current_config_content_hash(self) -> str:
+        existing = str(getattr(self, "release_content_hash", "") or "").strip()
+        if existing:
+            return existing
+        try:
+            from astock_quant.storage.releases import (
+                ReleaseRepository,
+                compute_release_content_hash,
+            )
+
+            repo = ReleaseRepository(self.db)
+            if getattr(self, "is_draft", False):
+                draft = repo.get_draft()
+                return compute_release_content_hash(
+                    draft.strategy_json,
+                    draft.profiles_json,
+                    draft.universe_spec_json,
+                    draft.resolved_universe_json,
+                )
+            active = repo.get_active_release()
+            return str(active.content_hash or "")
+        except Exception:
+            return ""
 
     def save_experiment(
         self,
@@ -453,6 +555,7 @@ class ResearchServiceMixin:
             trial_count=trial_count,
             notes=notes,
             data_version=data_ver,
+            config_content_hash=self._resolve_current_config_content_hash(),
         )
         return self.db.save_experiment(rec)
 
@@ -478,8 +581,40 @@ class ResearchServiceMixin:
             trial_count=trial_count,
             notes=notes,
             data_version=data_ver,
+            config_content_hash=self._resolve_current_config_content_hash(),
         )
         return self.db.save_experiment(rec)
+
+    def build_release_evidence_pack(
+        self,
+        *,
+        source: str = "draft",
+        draft_id: str = "default",
+        release_id: int | None = None,
+        experiment_id: int | None = None,
+        account: str = "paper",
+        start_date: str | None = None,
+        end_date: str | None = None,
+        min_soak_days: int = 20,
+        gate_summaries: dict[str, dict[str, Any]] | None = None,
+    ) -> ReleaseEvidencePack:
+        """Build a read-only L5 ReleaseEvidencePack with Paper Soak & Fail-Closed L5 Gate."""
+        from astock_quant.research.evidence_pack import (
+            build_release_evidence_pack as _build_pack,
+        )
+
+        return _build_pack(
+            self,
+            source=source,
+            draft_id=draft_id,
+            release_id=release_id,
+            experiment_id=experiment_id,
+            account=account,
+            start_date=start_date,
+            end_date=end_date,
+            min_soak_days=min_soak_days,
+            gate_summaries=gate_summaries,
+        )
 
     def list_experiments(
         self,

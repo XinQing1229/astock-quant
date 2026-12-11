@@ -16,9 +16,12 @@ import pandas as pd
 
 from astock_quant.backtest.metrics import (
     compute_backtest_metrics,
+    compute_breakeven_slippage_mult,
     compute_regime_breakdown,
     compute_risk_attribution,
     compute_stress_scenarios,
+    evaluate_l1_l2_gate,
+    evaluate_l3_gate,
     index_bars_for_risk_attribution,
 )
 from astock_quant.config import AppConfig, FeeConfig, RiskProfile
@@ -52,6 +55,7 @@ from astock_quant.models import (
     ExecutionGapComparison,
     ExecutionGapRow,
     InstrumentMeta,
+    L3RobustnessResult,
     LayeredBacktestLayer,
     LayeredBacktestResult,
     MarketRegime,
@@ -62,6 +66,7 @@ from astock_quant.models import (
     RiskEventRecord,
     SecurityStatusRecord,
     SignalAction,
+    SlippageStressPoint,
     StopLossCooldown,
     TradeRecord,
     UniverseSnapshotRow,
@@ -3410,8 +3415,11 @@ class BacktestEngine:
                 pit_financials=pit_financials,
             )
 
-        grid_specs: list[tuple[float, float, RiskProfile]] = []
-        for buy_offset in (-4.0, 0.0, 4.0):
+        use_hyst = bool(getattr(self.config.strategy, "enable_rank_hysteresis", False))
+        base_exit_pct = getattr(self.config.strategy, "exit_rank_pct", None)
+        base_exit_k = int(getattr(self.config.strategy, "exit_rank_top_k", 0))
+        grid_specs: list[tuple[float, float, RiskProfile, AppConfig | None]] = []
+        for buy_offset, exit_mult in ((-4.0, 0.85), (0.0, 1.0), (4.0, 1.15)):
             shifted_thresholds: dict[str, float] = {}
             for regime_key, base_val in base_profile.regime_buy_threshold.items():
                 if base_val >= 900.0:
@@ -3420,6 +3428,18 @@ class BacktestEngine:
                     shifted_thresholds[regime_key] = round(
                         max(40.0, min(95.0, float(base_val) + buy_offset)),
                         2,
+                    )
+            cfg_ov: AppConfig | None = None
+            if use_hyst and abs(exit_mult - 1.0) > 1e-6:
+                if base_exit_pct is not None and float(base_exit_pct) > 0.0:
+                    new_pct = round(max(0.02, min(0.50, float(base_exit_pct) * exit_mult)), 4)
+                    cfg_ov = self.config.model_copy(
+                        update={"strategy": self.config.strategy.model_copy(update={"exit_rank_pct": new_pct})}
+                    )
+                elif base_exit_k > 0:
+                    new_k = max(5, int(round(base_exit_k * exit_mult)))
+                    cfg_ov = self.config.model_copy(
+                        update={"strategy": self.config.strategy.model_copy(update={"exit_rank_top_k": new_k})}
                     )
 
             for stop_offset in (-0.02, 0.02):
@@ -3433,9 +3453,9 @@ class BacktestEngine:
                         "regime_buy_threshold": shifted_thresholds,
                     }
                 )
-                grid_specs.append((buy_offset, new_stop_pct, profile_copy))
+                grid_specs.append((buy_offset, new_stop_pct, profile_copy, cfg_ov))
 
-        def _run_grid_point(prof_copy: RiskProfile) -> BacktestResult:
+        def _run_grid_point(prof_copy: RiskProfile, cfg_ov: AppConfig | None) -> BacktestResult:
             return self._run_prepared(
                 items=items,
                 prepared=prepared,
@@ -3450,13 +3470,14 @@ class BacktestEngine:
                 instruments_by_code=instruments_by_code,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                config_override=cfg_ov,
             )
 
         with ThreadPoolExecutor(max_workers=min(len(grid_specs), os.cpu_count() or 4)) as pool:
-            futs = [pool.submit(_run_grid_point, prof) for _, _, prof in grid_specs]
+            futs = [pool.submit(_run_grid_point, prof, cfg_ov) for _, _, prof, cfg_ov in grid_specs]
             raw_runs: list[tuple[float, float, BacktestResult]] = [
                 (buy_offset, new_stop_pct, fut.result())
-                for (buy_offset, new_stop_pct, _), fut in zip(grid_specs, futs)
+                for (buy_offset, new_stop_pct, _, _), fut in zip(grid_specs, futs)
             ]
 
         trial_count = max(1, len(raw_runs))
@@ -3563,6 +3584,8 @@ class BacktestEngine:
                 "enable_vol_targeting": False,
                 "enable_time_stop": False,
                 "enable_continuous_regime": False,
+                "enable_style_bucket_caps": False,
+                "no_average_down_pnl": -1.0,
                 "min_swap_score_delta": 0.0,
             }
         )
@@ -3669,6 +3692,12 @@ class BacktestEngine:
         risk_ret_delta = round(res_l2.metrics.total_return - res_l1.metrics.total_return, 6)
         risk_mdd_delta = round(res_l2.metrics.max_drawdown - res_l1.metrics.max_drawdown, 6)
         exec_drag = round(res_l3.metrics.total_return - res_l2.metrics.total_return, 6)
+        l1_l2_gate = evaluate_l1_l2_gate(
+            layers=layers,
+            risk_attribution=res_l3.risk_attribution,
+            fill_mode=fill_mode,
+            initial_capital=initial_capital,
+        )
         summary = (
             f"风控叠加层相对纯信号：收益变化 {risk_ret_delta:+.2%}，最大回撤变化 {risk_mdd_delta:+.2%}；"
             f"执行与成本层 ({fill_mode}) 相对零成本风控层拖累 {exec_drag:+.2%}。"
@@ -3678,9 +3707,379 @@ class BacktestEngine:
             end_date=res_l3.end_date,
             profile_name=profile_name,
             scoring_mode=eff_mode,
+            fill_mode=fill_mode,
             layers=layers,
             risk_overlay_return_delta=risk_ret_delta,
             risk_overlay_mdd_delta=risk_mdd_delta,
             execution_drag_return=exec_drag,
+            risk_attribution=res_l3.risk_attribution,
+            l1_l2_gate=l1_l2_gate,
             summary=summary,
+        )
+
+    def _scale_backtest_slippage_config(self, multiplier: float) -> AppConfig:
+        """Return a copied AppConfig with all differentiated slippage rates scaled by multiplier."""
+        m = max(0.0, float(multiplier))
+        bt = self.config.backtest
+        scaled_bt = bt.model_copy(
+            update={
+                "slippage_rate": round(max(0.0, float(bt.slippage_rate) * m), 6),
+                "etf_slippage_rate": round(max(0.0, float(bt.etf_slippage_rate) * m), 6),
+                "main_board_slippage_rate": round(max(0.0, float(bt.main_board_slippage_rate) * m), 6),
+                "growth_board_slippage_rate": round(max(0.0, float(bt.growth_board_slippage_rate) * m), 6),
+            }
+        )
+        return self.config.model_copy(update={"backtest": scaled_bt})
+
+    def run_slippage_stress_curve(
+        self,
+        items: list[WatchlistItem],
+        bars_by_code: dict[str, pd.DataFrame],
+        benchmark_df: pd.DataFrame,
+        start_date: str,
+        end_date: str | None = None,
+        initial_capital: float = 200000.0,
+        fill_mode: str = "next_open",
+        profile_name: str = "aggressive",
+        fee_config: FeeConfig | None = None,
+        style_benchmark_dfs: dict[str, pd.DataFrame] | None = None,
+        corporate_actions_by_code: dict[str, dict[str, CorporateAction]] | None = None,
+        scoring_mode: str | None = None,
+        instruments_by_code: dict[str, InstrumentMeta] | None = None,
+        pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
+        multipliers: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 3.0),
+    ) -> list[SlippageStressPoint]:
+        """Run slippage multiplier stress curve sharing one data preparation and score pass."""
+        if end_date and start_date > end_date:
+            raise ValueError(f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})")
+        profile = self._resolve_profile(profile_name, None)
+        eff_fees = fee_config or self.config.get_account_config("paper").fees
+        eff_mode = scoring_mode or self.config.strategy.scoring_mode
+        prepared = self._prepare_data(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=benchmark_df,
+            start_date=start_date,
+            end_date=end_date,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+        )
+        if prepared.calendar:
+            self._get_or_compute_scores(
+                prepared,
+                items,
+                eff_mode,
+                instruments_by_code=instruments_by_code,
+                pit_snapshots=pit_snapshots,
+                security_status_history=self._default_security_status_history,
+                dataset_hash=self._default_dataset_hash,
+                pit_financials=pit_financials,
+            )
+
+        def _run_mult(mult: float) -> SlippageStressPoint:
+            cfg_ov = self._scale_backtest_slippage_config(mult)
+            res = self._run_prepared(
+                items=items,
+                prepared=prepared,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                fill_mode=fill_mode,
+                profile_name=profile_name,
+                profile=profile,
+                fee_config=eff_fees,
+                scoring_mode=eff_mode,
+                instruments_by_code=instruments_by_code,
+                enable_intraday_stop=False,
+                pit_snapshots=pit_snapshots,
+                pit_financials=pit_financials,
+                config_override=cfg_ov,
+            )
+            m = res.metrics
+            return SlippageStressPoint(
+                multiplier=round(float(mult), 4),
+                total_return=m.total_return,
+                annual_return=m.annual_return,
+                max_drawdown=m.max_drawdown,
+                sharpe_ratio=m.sharpe_ratio,
+                calmar_ratio=m.calmar_ratio,
+                excess_return=m.excess_return,
+                annual_turnover=m.annual_turnover,
+                trade_count=m.trade_count,
+                total_fees=m.total_fees,
+            )
+
+        mult_list = sorted({round(float(x), 4) for x in multipliers if float(x) >= 0.0})
+        with ThreadPoolExecutor(max_workers=min(max(1, len(mult_list)), os.cpu_count() or 4)) as pool:
+            futs = [pool.submit(_run_mult, m) for m in mult_list]
+            return [f.result() for f in futs]
+
+    def run_l3_robustness_audit(
+        self,
+        items: list[WatchlistItem],
+        bars_by_code: dict[str, pd.DataFrame],
+        benchmark_df: pd.DataFrame,
+        start_date: str,
+        end_date: str | None = None,
+        initial_capital: float = 200000.0,
+        fill_mode: str = "next_open",
+        profile_name: str = "aggressive",
+        fee_config: FeeConfig | None = None,
+        style_benchmark_dfs: dict[str, pd.DataFrame] | None = None,
+        corporate_actions_by_code: dict[str, dict[str, CorporateAction]] | None = None,
+        scoring_mode: str | None = None,
+        instruments_by_code: dict[str, InstrumentMeta] | None = None,
+        pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+        pit_financials: list[dict[str, object]] | None = None,
+        slippage_multipliers: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 3.0),
+    ) -> L3RobustnessResult:
+        """Unified L3 robustness audit sharing one data preparation and score pass."""
+        if end_date and start_date > end_date:
+            raise ValueError(f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})")
+        if fill_mode not in ("close", "next_open"):
+            raise ValueError(f"Unsupported fill_mode: {fill_mode!r}")
+
+        base_profile = self._resolve_profile(profile_name, None)
+        eff_fees = fee_config or self.config.get_account_config("paper").fees
+        eff_mode = scoring_mode or self.config.strategy.scoring_mode
+        prepared = self._prepare_data(
+            items=items,
+            bars_by_code=bars_by_code,
+            benchmark_df=benchmark_df,
+            start_date=start_date,
+            end_date=end_date,
+            style_benchmark_dfs=style_benchmark_dfs,
+            corporate_actions_by_code=corporate_actions_by_code,
+        )
+        if prepared.calendar:
+            self._get_or_compute_scores(
+                prepared,
+                items,
+                eff_mode,
+                instruments_by_code=instruments_by_code,
+                pit_snapshots=pit_snapshots,
+                security_status_history=self._default_security_status_history,
+                dataset_hash=self._default_dataset_hash,
+                pit_financials=pit_financials,
+            )
+
+        variants = [
+            ("close (尾盘成交)", "close", False),
+            ("close + 盘中止损", "close", True),
+            ("next_open (次日开盘)", "next_open", False),
+            ("next_open + 盘中止损", "next_open", True),
+        ]
+        mult_list = sorted({round(float(x), 4) for x in slippage_multipliers if float(x) >= 0.0})
+        extra_mults = [m for m in mult_list if abs(m - 1.0) > 1e-6]
+
+        use_hyst = bool(getattr(self.config.strategy, "enable_rank_hysteresis", False))
+        base_exit_pct = getattr(self.config.strategy, "exit_rank_pct", None)
+        base_exit_k = int(getattr(self.config.strategy, "exit_rank_top_k", 0))
+        grid_specs: list[tuple[float, float, RiskProfile, AppConfig | None]] = []
+        for buy_offset, exit_mult in ((-4.0, 0.85), (0.0, 1.0), (4.0, 1.15)):
+            shifted_thresholds: dict[str, float] = {}
+            for regime_key, base_val in base_profile.regime_buy_threshold.items():
+                if base_val >= 900.0:
+                    shifted_thresholds[regime_key] = float(base_val)
+                else:
+                    shifted_thresholds[regime_key] = round(
+                        max(40.0, min(95.0, float(base_val) + buy_offset)),
+                        2,
+                    )
+            cfg_ov: AppConfig | None = None
+            if use_hyst and abs(exit_mult - 1.0) > 1e-6:
+                if base_exit_pct is not None and float(base_exit_pct) > 0.0:
+                    new_pct = round(max(0.02, min(0.50, float(base_exit_pct) * exit_mult)), 4)
+                    cfg_ov = self.config.model_copy(
+                        update={"strategy": self.config.strategy.model_copy(update={"exit_rank_pct": new_pct})}
+                    )
+                elif base_exit_k > 0:
+                    new_k = max(5, int(round(base_exit_k * exit_mult)))
+                    cfg_ov = self.config.model_copy(
+                        update={"strategy": self.config.strategy.model_copy(update={"exit_rank_top_k": new_k})}
+                    )
+            for stop_offset in (-0.02, 0.02):
+                new_stop_pct = round(
+                    max(0.02, min(0.30, float(base_profile.hard_stop_pct) + stop_offset)),
+                    4,
+                )
+                profile_copy = base_profile.model_copy(
+                    update={
+                        "hard_stop_pct": new_stop_pct,
+                        "regime_buy_threshold": shifted_thresholds,
+                    }
+                )
+                grid_specs.append((buy_offset, new_stop_pct, profile_copy, cfg_ov))
+
+        def _run_one(
+            f_mode: str,
+            intra_stop: bool,
+            prof: RiskProfile,
+            cfg_ov: AppConfig | None = None,
+        ) -> BacktestResult:
+            return self._run_prepared(
+                items=items,
+                prepared=prepared,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                fill_mode=f_mode,
+                profile_name=profile_name,
+                profile=prof,
+                fee_config=eff_fees,
+                scoring_mode=eff_mode,
+                instruments_by_code=instruments_by_code,
+                enable_intraday_stop=intra_stop,
+                pit_snapshots=pit_snapshots,
+                pit_financials=pit_financials,
+                config_override=cfg_ov,
+            )
+
+        max_workers = min(len(variants) + len(extra_mults) + len(grid_specs), os.cpu_count() or 4)
+        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+            var_futs = [
+                pool.submit(_run_one, f_mode, intra_stop, base_profile, None)
+                for _, f_mode, intra_stop in variants
+            ]
+            slip_futs = [
+                (m, pool.submit(_run_one, fill_mode, False, base_profile, self._scale_backtest_slippage_config(m)))
+                for m in extra_mults
+            ]
+            grid_futs = [
+                (buy_off, stop_pct, pool.submit(_run_one, fill_mode, False, prof_copy, cfg_ov))
+                for buy_off, stop_pct, prof_copy, cfg_ov in grid_specs
+            ]
+            variant_results = [f.result() for f in var_futs]
+            slip_results_map: dict[float, BacktestResult] = {m: f.result() for m, f in slip_futs}
+            raw_grid_runs = [(buy_off, stop_pct, f.result()) for buy_off, stop_pct, f in grid_futs]
+
+        gap_rows: list[ExecutionGapRow] = []
+        results_by_key: dict[tuple[str, bool], BacktestResult] = {}
+        for (label, f_mode, intra_stop), res in zip(variants, variant_results):
+            results_by_key[(f_mode, intra_stop)] = res
+            gap_rows.append(
+                ExecutionGapRow(
+                    variant=label,
+                    fill_mode=f_mode,
+                    intraday_stop=intra_stop,
+                    total_return=res.metrics.total_return,
+                    annual_return=res.metrics.annual_return,
+                    sharpe_ratio=res.metrics.sharpe_ratio,
+                    max_drawdown=res.metrics.max_drawdown,
+                    excess_return=res.metrics.excess_return,
+                    trade_count=res.metrics.trade_count,
+                    total_fees=res.metrics.total_fees,
+                )
+            )
+
+        res_c = results_by_key[("close", False)]
+        res_cs = results_by_key[("close", True)]
+        res_o = results_by_key[("next_open", False)]
+        res_primary = results_by_key[(fill_mode, False)]
+        decay = round(res_o.metrics.total_return - res_c.metrics.total_return, 6)
+        stop_drag = round(res_cs.metrics.total_return - res_c.metrics.total_return, 6)
+        survives = all(r.excess_return > 0.0 for r in gap_rows)
+        gap_summary = (
+            f"次日开盘相对尾盘收益衰减 {decay:+.2%}；开启盘中止损路径近似影响 {stop_drag:+.2%}；"
+            f"4种执行假设下历史样本内基准超额"
+            f"{'均保持为正（仅反映执行敏感性，不代表样本外稳健性）' if survives else '存在转负场景，需警惕尾盘执行滑点与过拟合风险'}。"
+        )
+        execution_gap = ExecutionGapComparison(
+            start_date=res_c.start_date,
+            end_date=res_c.end_date,
+            profile_name=profile_name,
+            scoring_mode=eff_mode,
+            rows=gap_rows,
+            close_vs_next_open_return_decay=decay,
+            intraday_stop_return_drag=stop_drag,
+            excess_survives=survives,
+            summary=gap_summary,
+            close_result=res_c,
+            next_open_result=res_o,
+        )
+
+        slip_results_map[1.0] = res_primary
+        slippage_curve: list[SlippageStressPoint] = []
+        for mult in mult_list:
+            s_res = slip_results_map.get(mult)
+            if s_res is None:
+                continue
+            sm = s_res.metrics
+            slippage_curve.append(
+                SlippageStressPoint(
+                    multiplier=mult,
+                    total_return=sm.total_return,
+                    annual_return=sm.annual_return,
+                    max_drawdown=sm.max_drawdown,
+                    sharpe_ratio=sm.sharpe_ratio,
+                    calmar_ratio=sm.calmar_ratio,
+                    excess_return=sm.excess_return,
+                    annual_turnover=sm.annual_turnover,
+                    trade_count=sm.trade_count,
+                    total_fees=sm.total_fees,
+                )
+            )
+        breakeven_mult = compute_breakeven_slippage_mult(slippage_curve)
+
+        trial_count = max(1, len(raw_grid_runs))
+        sharpe_vals = [
+            float(r.metrics.sharpe_ratio)
+            for _, _, r in raw_grid_runs
+            if math.isfinite(float(r.metrics.sharpe_ratio))
+        ]
+        sr_std = float(np.std(sharpe_vals, ddof=1)) if len(sharpe_vals) >= 2 else 0.45
+        if not math.isfinite(sr_std) or sr_std <= 1e-6:
+            sr_std = 0.45
+        in_sample_warning = (
+            f"参数敏感性网格属于样本内多重检验（共 {trial_count} 组参数），"
+            "请结合 DSR 与样本外走步检验评估过拟合风险，切勿直接按最优行挑参。"
+        )
+        sensitivity_rows: list[dict[str, Any]] = []
+        for buy_offset, new_stop_pct, g_res in raw_grid_runs:
+            n_obs, skew, kurt = compute_return_moments(g_res.equity_curve)
+            dsr = compute_deflated_sharpe_ratio(
+                observed_sharpe=float(g_res.metrics.sharpe_ratio),
+                n_obs=n_obs,
+                skew=skew,
+                kurtosis=kurt,
+                trial_count=trial_count,
+                sr_std_across_trials=sr_std,
+            )
+            sensitivity_rows.append(
+                {
+                    "buy_offset": buy_offset,
+                    "stop_pct": new_stop_pct,
+                    "total_return": g_res.metrics.total_return,
+                    "annual_return": g_res.metrics.annual_return,
+                    "max_drawdown": g_res.metrics.max_drawdown,
+                    "sharpe_ratio": g_res.metrics.sharpe_ratio,
+                    "trade_count": g_res.metrics.trade_count,
+                    "dsr": dsr,
+                    "in_sample_warning": in_sample_warning,
+                }
+            )
+
+        stress_scenarios = list(res_primary.stress_scenarios)
+        l3_gate = evaluate_l3_gate(
+            execution_gap=execution_gap,
+            slippage_curve=slippage_curve,
+            sensitivity_rows=sensitivity_rows,
+            stress_scenarios=stress_scenarios,
+            fill_mode=fill_mode,
+            annual_turnover=res_primary.metrics.annual_turnover,
+        )
+        return L3RobustnessResult(
+            start_date=res_primary.start_date,
+            end_date=res_primary.end_date,
+            profile_name=profile_name,
+            scoring_mode=eff_mode,
+            fill_mode=fill_mode,
+            execution_gap=execution_gap,
+            slippage_curve=slippage_curve,
+            breakeven_slippage_mult=breakeven_mult,
+            sensitivity_rows=sensitivity_rows,
+            stress_scenarios=stress_scenarios,
+            l3_gate=l3_gate,
+            summary=l3_gate.summary,
         )

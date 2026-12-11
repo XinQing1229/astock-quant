@@ -13,11 +13,18 @@ from astock_quant.data.symbol import normalize_code
 from astock_quant.models import (
     BacktestMetrics,
     CorporateAction,
+    ExecutionGapComparison,
+    L1L2GateCheck,
+    L1L2GateResult,
+    L3GateCheck,
+    L3GateResult,
+    LayeredBacktestLayer,
     OrderSide,
     RegimePerformance,
     RiskAttributionSummary,
     RiskEventRecord,
     RiskRuleAttribution,
+    SlippageStressPoint,
     StressScenarioPerformance,
     TradeRecord,
 )
@@ -779,4 +786,536 @@ def compute_risk_attribution(
         total_missed_gain=total_missed,
         net_value_added=total_net,
         rules=rules,
+    )
+
+
+_L1_L2_NON_RISK_OVERLAY_RULES: frozenset[str] = frozenset(
+    {
+        "PRETRADE_GATE",
+        "RANK_ENTER_FILTER",
+        "MAX_POSITIONS_CAP",
+        "ONE_LOT_EXCEEDS_CAP",
+        "PROTECTED_HOLDING_NO_BUY",
+        "SIGNAL_SELL",
+        "RANK_EXIT",
+        "DEFENSIVE_REBALANCE_TRIM",
+    }
+)
+
+
+def evaluate_l1_l2_gate(
+    layers: list[LayeredBacktestLayer],
+    risk_attribution: RiskAttributionSummary | None,
+    *,
+    fill_mode: str = "close",
+    initial_capital: float = 200000.0,
+    min_sharpe_lift: float = 0.05,
+    min_calmar_lift: float = 0.05,
+    max_annual_exec_drag: float = 0.04,
+    min_rule_eval_count: int = 5,
+    material_rule_drag_ratio: float = 0.02,
+) -> L1L2GateResult:
+    """Evaluate Fail-Closed L1-L2 gate (3-layer attribution + risk rule net value added)."""
+    by_id = {layer.layer_id: layer for layer in layers}
+    l1 = by_id.get("L1_SIGNAL")
+    l2 = by_id.get("L2_RISK_OVERLAY")
+    l3 = by_id.get("L3_EXECUTION_NET")
+
+    if l1 is None or l2 is None or l3 is None or (l1.trade_count == 0 and l2.trade_count == 0 and l3.trade_count == 0):
+        return L1L2GateResult(
+            passed=False,
+            tier="INSUFFICIENT_DATA",
+            fill_mode=fill_mode,
+            checks=[
+                L1L2GateCheck(
+                    name="layered_sample",
+                    passed=False,
+                    actual="三层归因缺少有效成交样本",
+                    threshold="L1/L2/L3 完整且存在有效交易",
+                    detail="无法评估风控层增益与执行摩擦",
+                )
+            ],
+            block_reasons=["三层归因样本不足，无法判定 L1-L2 门禁"],
+            summary="L1-L2 门禁阻断 (INSUFFICIENT_DATA)：三层归因样本不足",
+        )
+
+    checks: list[L1L2GateCheck] = []
+    block_reasons: list[str] = []
+    negative_rules: list[str] = []
+
+    # 1. Risk overlay must NOT simultaneously reduce return AND increase drawdown (red line)
+    ann_ret_delta = l2.annual_return - l1.annual_return
+    mdd_delta = l2.max_drawdown - l1.max_drawdown  # negative means drawdown reduced
+    not_dominated = not (ann_ret_delta < 0.0 and mdd_delta > 0.0)
+    checks.append(
+        L1L2GateCheck(
+            name="risk_overlay_not_dominated",
+            passed=not_dominated,
+            actual=f"L2-L1 年化收益={ann_ret_delta:+.2%}, MaxDD变化={mdd_delta:+.2%}",
+            threshold="禁止同时拉低收益且扩大回撤",
+            detail="风控叠加层双输红线检验",
+        )
+    )
+    if not not_dominated:
+        block_reasons.append(
+            f"风控层双输（L2 相对 L1 年化收益 {ann_ret_delta:+.2%} 且 MaxDD 扩大 {mdd_delta:+.2%}）"
+        )
+
+    # 2. Risk overlay efficiency: L2 Sharpe & Calmar must meaningfully improve over L1
+    sharpe_lift = l2.sharpe_ratio - l1.sharpe_ratio
+    calmar_lift = l2.calmar_ratio - l1.calmar_ratio
+    eff_ok = (sharpe_lift >= min_sharpe_lift) and (calmar_lift >= min_calmar_lift)
+    eff_excellent = (sharpe_lift >= 0.15) and (calmar_lift >= 0.15) and (mdd_delta <= -0.03)
+    checks.append(
+        L1L2GateCheck(
+            name="risk_overlay_efficiency",
+            passed=eff_ok,
+            actual=(
+                f"Sharpe {l1.sharpe_ratio:.2f}->{l2.sharpe_ratio:.2f} ({sharpe_lift:+.2f}), "
+                f"Calmar {l1.calmar_ratio:.2f}->{l2.calmar_ratio:.2f} ({calmar_lift:+.2f})"
+            ),
+            threshold=f"ΔSharpe >= {min_sharpe_lift:+.2f} 且 ΔCalmar >= {min_calmar_lift:+.2f}",
+            detail="L2 风控层风险调整效率相对 L1 纯信号层的提升",
+        )
+    )
+    if not eff_ok:
+        block_reasons.append(
+            f"风控层风险调整效率提升不足 (ΔSharpe={sharpe_lift:+.2f}, ΔCalmar={calmar_lift:+.2f})"
+        )
+
+    # 3. Execution & cost friction (L3 vs L2) bounded and L3 keeps positive Sharpe
+    ann_exec_drag = l2.annual_return - l3.annual_return  # positive = L3 worse than L2
+    exec_ok = (ann_exec_drag <= max_annual_exec_drag) and (l3.sharpe_ratio > 0.0)
+    exec_excellent = (ann_exec_drag <= 0.025) and (l3.sharpe_ratio >= 0.60)
+    checks.append(
+        L1L2GateCheck(
+            name="execution_friction_bounded",
+            passed=exec_ok,
+            actual=(
+                f"L2->L3({fill_mode}) 年化拖累={ann_exec_drag:+.2%}, "
+                f"L3 Sharpe={l3.sharpe_ratio:.2f}, 换手={l3.annual_turnover:.2f}x"
+            ),
+            threshold=f"年化拖累 <= {max_annual_exec_drag:.1%} 且 L3 Sharpe > 0.00",
+            detail="L3 执行与交易成本层相对 L2 零成本层的拖累边界",
+        )
+    )
+    if not exec_ok:
+        block_reasons.append(
+            f"L3 执行摩擦过高或净值失真 (年化拖累={ann_exec_drag:+.2%}, L3 Sharpe={l3.sharpe_ratio:.2f})"
+        )
+
+    # 4. Risk rule attribution net value added audit (portfolio risk-overlay rules only;
+    # exclude universe/capacity screening filters and pure signal exits whose notional sums
+    # scale with rejected universe size rather than portfolio equity).
+    cap_base = max(1.0, float(initial_capital))
+    drag_amt_threshold = -abs(float(material_rule_drag_ratio)) * cap_base
+    evaluated_rules = (
+        [
+            r
+            for r in risk_attribution.rules
+            if r.evaluated_count > 0 and r.rule_name not in _L1_L2_NON_RISK_OVERLAY_RULES
+        ]
+        if risk_attribution is not None
+        else []
+    )
+    if not evaluated_rules:
+        checks.append(
+            L1L2GateCheck(
+                name="risk_rule_net_value_added",
+                passed=True,
+                actual="无达到前瞻评估窗口的组合风控规则触发事件",
+                threshold="组合风控规则总净增值 >= 0 且无显著负贡献规则",
+                detail="组合风控规则前瞻 10D 净增值审计（剔除全池筛选/信号退出项）",
+            )
+        )
+    else:
+        overlay_avoided = round(sum(r.avoided_loss_amount for r in evaluated_rules), 2)
+        overlay_missed = round(sum(r.missed_gain_amount for r in evaluated_rules), 2)
+        overlay_net = round(overlay_avoided - overlay_missed, 2)
+        for r in evaluated_rules:
+            if r.evaluated_count >= min_rule_eval_count and r.net_value_added < drag_amt_threshold:
+                negative_rules.append(
+                    f"{r.rule_name}(评估{r.evaluated_count}次, 胜率{r.win_rate:.1%}, 净贡献¥{r.net_value_added:+,.0f})"
+                )
+        attr_ok = (overlay_net >= 0.0) and (len(negative_rules) == 0)
+        neg_note = f", 显著负贡献={len(negative_rules)}条" if negative_rules else ""
+        checks.append(
+            L1L2GateCheck(
+                name="risk_rule_net_value_added",
+                passed=attr_ok,
+                actual=(
+                    f"组合风控净贡献=¥{overlay_net:+,.0f} "
+                    f"(挽回¥{overlay_avoided:,.0f} / 踏空¥{overlay_missed:,.0f})"
+                    f"{neg_note}"
+                ),
+                threshold=f"组合风控净贡献 >= ¥0 且单规则(>= {min_rule_eval_count}次)净贡献 >= ¥{drag_amt_threshold:,.0f}",
+                detail="组合风控规则前瞻 10D 净增值审计（剔除全池筛选/信号退出项）",
+            )
+        )
+        if not attr_ok:
+            if negative_rules:
+                block_reasons.append("存在显著负净增值风控规则：" + "；".join(negative_rules))
+            else:
+                block_reasons.append(
+                    f"组合风控规则合计净贡献为负 (¥{overlay_net:+,.0f})"
+                )
+
+    passed = all(c.passed for c in checks)
+    if passed and eff_excellent and exec_excellent:
+        tier = "EXCELLENT"
+    elif passed:
+        tier = "PASS"
+    else:
+        tier = "FAIL"
+
+    if passed:
+        summary = (
+            f"L1-L2 门禁通过 ({tier})：L2 相对 L1 ΔSharpe={sharpe_lift:+.2f}、"
+            f"ΔCalmar={calmar_lift:+.2f}、MaxDD变化={mdd_delta:+.2%}；"
+            f"L3({fill_mode}) 年化执行拖累={ann_exec_drag:+.2%}"
+        )
+    else:
+        summary = "L1-L2 门禁阻断 (FAIL)：" + "；".join(block_reasons)
+
+    return L1L2GateResult(
+        passed=passed,
+        tier=tier,
+        fill_mode=fill_mode,
+        checks=checks,
+        negative_rules=negative_rules,
+        block_reasons=block_reasons,
+        summary=summary,
+    )
+
+
+def compute_breakeven_slippage_mult(
+    slippage_curve: list[SlippageStressPoint],
+) -> float | None:
+    """Estimate slippage multiplier where benchmark excess_return crosses zero."""
+    if not slippage_curve:
+        return None
+    pts = sorted(slippage_curve, key=lambda p: float(p.multiplier))
+    if pts[0].excess_return <= 0.0:
+        return 0.0
+    for p1, p2 in zip(pts[:-1], pts[1:]):
+        if p1.excess_return > 0.0 and p2.excess_return <= 0.0:
+            denom = float(p1.excess_return) - float(p2.excess_return)
+            frac = (float(p1.excess_return) / denom) if denom > 1e-12 else 0.0
+            mult = float(p1.multiplier) + frac * (float(p2.multiplier) - float(p1.multiplier))
+            return round(mult, 2)
+    return round(float(pts[-1].multiplier), 2)
+
+
+def evaluate_l3_gate(
+    execution_gap: ExecutionGapComparison | None,
+    slippage_curve: list[SlippageStressPoint],
+    sensitivity_rows: list[dict[str, Any]],
+    stress_scenarios: list[StressScenarioPerformance],
+    *,
+    fill_mode: str = "next_open",
+    annual_turnover: float | None = None,
+    min_next_open_sharpe: float = 0.55,
+    max_fill_ann_diff: float = 0.04,
+    slippage_pass_mult: float = 1.5,
+    slippage_pass_min_sharpe: float = 0.55,
+    min_plateau_positive_rate: float = 0.80,
+    min_plateau_sharpe: float = 0.30,
+    max_plateau_spike: float = 0.35,
+    max_stress_mdd: float = 0.22,
+    min_stress_excess: float = -0.10,
+    max_annual_turnover: float = 5.0,
+) -> L3GateResult:
+    """Evaluate Fail-Closed L3 gate (execution consistency, slippage stress, parameter plateau, stress slices, turnover)."""
+    breakeven_mult = compute_breakeven_slippage_mult(slippage_curve)
+
+    close_row = None
+    open_row = None
+    if execution_gap is not None:
+        for r in execution_gap.rows:
+            if r.fill_mode == "close" and not r.intraday_stop:
+                close_row = r
+            elif r.fill_mode == "next_open" and not r.intraday_stop:
+                open_row = r
+
+    if (
+        close_row is None
+        or open_row is None
+        or (close_row.trade_count == 0 and open_row.trade_count == 0)
+    ):
+        return L3GateResult(
+            passed=False,
+            tier="INSUFFICIENT_DATA",
+            fill_mode=fill_mode,
+            breakeven_slippage_mult=breakeven_mult,
+            checks=[
+                L3GateCheck(
+                    name="execution_sample",
+                    passed=False,
+                    actual="缺少有效的 close / next_open 撮合样本",
+                    threshold="close 与 next_open 均完整且存在有效交易",
+                    detail="无法评估撮合一致性与执行鲁棒性",
+                )
+            ],
+            block_reasons=["撮合对照样本不足，无法判定 L3 门禁"],
+            summary="L3 门禁阻断 (INSUFFICIENT_DATA)：撮合对照样本不足",
+        )
+
+    checks: list[L3GateCheck] = []
+    block_reasons: list[str] = []
+
+    # 1. Fill consistency: close vs next_open (both without intraday_stop)
+    fill_ann_diff = abs(float(close_row.annual_return) - float(open_row.annual_return))
+    fill_ok = (
+        float(close_row.excess_return) > 0.0
+        and float(open_row.excess_return) > 0.0
+        and float(open_row.sharpe_ratio) >= min_next_open_sharpe
+        and fill_ann_diff <= max_fill_ann_diff
+    )
+    fill_excellent = (
+        fill_ok
+        and fill_ann_diff <= 0.025
+        and float(open_row.sharpe_ratio) >= 0.80
+    )
+    checks.append(
+        L3GateCheck(
+            name="fill_consistency",
+            passed=fill_ok,
+            actual=(
+                f"close 超额={close_row.excess_return:+.2%}/年化={close_row.annual_return:+.2%}, "
+                f"next_open 超额={open_row.excess_return:+.2%}/年化={open_row.annual_return:+.2%}/Sharpe={open_row.sharpe_ratio:.2f}, "
+                f"年化差={fill_ann_diff:.2%}"
+            ),
+            threshold=(
+                f"双口径超额 > 0, next_open Sharpe >= {min_next_open_sharpe:.2f}, "
+                f"|年化差| <= {max_fill_ann_diff:.1%}"
+            ),
+            detail="尾盘收盘与次日开盘撮合一致性检验",
+        )
+    )
+    if not fill_ok:
+        block_reasons.append(
+            f"撮合一致性未达标 (close超额={close_row.excess_return:+.2%}, "
+            f"next_open超额={open_row.excess_return:+.2%}, Sharpe={open_row.sharpe_ratio:.2f}, "
+            f"年化差={fill_ann_diff:.2%})"
+        )
+
+    # 2. Slippage stress curve (1.5x PASS / 2.0x EXCELLENT)
+    pt_pass = next(
+        (p for p in slippage_curve if abs(float(p.multiplier) - slippage_pass_mult) < 1e-6),
+        None,
+    )
+    pt_2x = next(
+        (p for p in slippage_curve if abs(float(p.multiplier) - 2.0) < 1e-6),
+        None,
+    )
+    if pt_pass is None:
+        slip_ok = False
+        slip_excellent = False
+        checks.append(
+            L3GateCheck(
+                name="slippage_stress_curve",
+                passed=False,
+                actual=f"缺少 {slippage_pass_mult:.1f}x 滑点压力测试点",
+                threshold=f"{slippage_pass_mult:.1f}x 滑点下超额 > 0 且 Sharpe >= {slippage_pass_min_sharpe:.2f}",
+                detail="滑点压力曲线与盈亏平衡倍数检验",
+            )
+        )
+        block_reasons.append(f"滑点压力曲线缺少 {slippage_pass_mult:.1f}x 测试点")
+    else:
+        slip_ok = (
+            float(pt_pass.excess_return) > 0.0
+            and float(pt_pass.sharpe_ratio) >= slippage_pass_min_sharpe
+        )
+        slip_excellent = (
+            slip_ok
+            and pt_2x is not None
+            and float(pt_2x.excess_return) > 0.0
+            and float(pt_2x.sharpe_ratio) >= 0.60
+        )
+        be_str = (
+            f">={breakeven_mult:.2f}x"
+            if (breakeven_mult is not None and slippage_curve and all(p.excess_return > 0.0 for p in slippage_curve))
+            else (f"{breakeven_mult:.2f}x" if breakeven_mult is not None else "-")
+        )
+        checks.append(
+            L3GateCheck(
+                name="slippage_stress_curve",
+                passed=slip_ok,
+                actual=(
+                    f"{slippage_pass_mult:.1f}x 滑点: 超额={pt_pass.excess_return:+.2%}, "
+                    f"Sharpe={pt_pass.sharpe_ratio:.2f}, 盈亏平衡倍数={be_str}"
+                ),
+                threshold=f"{slippage_pass_mult:.1f}x 滑点下超额 > 0 且 Sharpe >= {slippage_pass_min_sharpe:.2f}",
+                detail="滑点压力曲线与盈亏平衡倍数检验",
+            )
+        )
+        if not slip_ok:
+            block_reasons.append(
+                f"{slippage_pass_mult:.1f}x 滑点压力未通过 (超额={pt_pass.excess_return:+.2%}, "
+                f"Sharpe={pt_pass.sharpe_ratio:.2f}, 盈亏平衡={be_str})"
+            )
+
+    # 3. Parameter plateau on 3x2 sensitivity grid
+    if not sensitivity_rows:
+        plateau_ok = False
+        plateau_excellent = False
+        checks.append(
+            L3GateCheck(
+                name="parameter_plateau",
+                passed=False,
+                actual="缺少参数敏感性网格数据",
+                threshold=(
+                    f"正收益/正Sharpe网格 >= {min_plateau_positive_rate:.0%}, "
+                    f"min_Sharpe >= {min_plateau_sharpe:.2f}, max-median <= {max_plateau_spike:.2f}"
+                ),
+                detail="3x2 参数高原稳定性检验（严禁按最优格挑参）",
+            )
+        )
+        block_reasons.append("缺少参数敏感性网格，无法验证参数高原")
+    else:
+        sharpes = [float(r.get("sharpe_ratio", 0.0)) for r in sensitivity_rows]
+        pos_cells = sum(
+            1
+            for r in sensitivity_rows
+            if float(r.get("sharpe_ratio", 0.0)) > 0.0 and float(r.get("annual_return", 0.0)) > 0.0
+        )
+        n_cells = len(sensitivity_rows)
+        pos_rate = pos_cells / float(n_cells)
+        min_sr = float(min(sharpes))
+        med_sr = float(np.median(sharpes))
+        max_sr = float(max(sharpes))
+        spike = max_sr - med_sr
+        std_sr = float(np.std(sharpes, ddof=1)) if n_cells >= 2 else 0.0
+
+        plateau_ok = (
+            pos_rate >= min_plateau_positive_rate
+            and min_sr >= min_plateau_sharpe
+            and spike <= max_plateau_spike
+        )
+        plateau_excellent = (
+            plateau_ok
+            and pos_rate >= 1.0 - 1e-9
+            and min_sr >= 0.50
+            and std_sr <= 0.12
+        )
+        checks.append(
+            L3GateCheck(
+                name="parameter_plateau",
+                passed=plateau_ok,
+                actual=(
+                    f"正效格={pos_cells}/{n_cells} ({pos_rate:.0%}), "
+                    f"Sharpe min/med/max={min_sr:.2f}/{med_sr:.2f}/{max_sr:.2f}, "
+                    f"尖刺差={spike:.2f}, std={std_sr:.2f}"
+                ),
+                threshold=(
+                    f"正效格 >= {min_plateau_positive_rate:.0%}, "
+                    f"min_Sharpe >= {min_plateau_sharpe:.2f}, max-med <= {max_plateau_spike:.2f}"
+                ),
+                detail="3x2 参数高原稳定性检验（严禁按最优格挑参）",
+            )
+        )
+        if not plateau_ok:
+            block_reasons.append(
+                f"参数高原未通过 (正效格={pos_cells}/{n_cells}, min_Sharpe={min_sr:.2f}, 尖刺差={spike:.2f})"
+            )
+
+    # 4. Extreme stress slices survival
+    if not stress_scenarios:
+        stress_ok = True
+        stress_excellent = False
+        checks.append(
+            L3GateCheck(
+                name="extreme_stress_survival",
+                passed=True,
+                actual="回测区间未覆盖典型极端压力切片（跳过阻断）",
+                threshold=f"各极端切片 MaxDD <= {max_stress_mdd:.0%} 且超额 >= {min_stress_excess:+.0%}",
+                detail="A股典型极端压力情景生存检验",
+            )
+        )
+    else:
+        worst_mdd_sc = max(stress_scenarios, key=lambda s: float(s.max_drawdown))
+        worst_ex_sc = min(stress_scenarios, key=lambda s: float(s.excess_return))
+        worst_mdd = float(worst_mdd_sc.max_drawdown)
+        worst_ex = float(worst_ex_sc.excess_return)
+        stress_ok = (worst_mdd <= max_stress_mdd) and (worst_ex >= min_stress_excess)
+        stress_excellent = stress_ok and (worst_mdd <= 0.15) and (worst_ex >= -0.03)
+        checks.append(
+            L3GateCheck(
+                name="extreme_stress_survival",
+                passed=stress_ok,
+                actual=(
+                    f"覆盖 {len(stress_scenarios)} 个切片: 最差MaxDD={worst_mdd:.2%}({worst_mdd_sc.scenario_id}), "
+                    f"最差超额={worst_ex:+.2%}({worst_ex_sc.scenario_id})"
+                ),
+                threshold=f"各切片 MaxDD <= {max_stress_mdd:.0%} 且超额 >= {min_stress_excess:+.0%}",
+                detail="A股典型极端压力情景生存检验（不击穿 22% 熔断线）",
+            )
+        )
+        if not stress_ok:
+            block_reasons.append(
+                f"极端压力切片未通过 (最差MaxDD={worst_mdd:.2%}[{worst_mdd_sc.scenario_id}], "
+                f"最差超额={worst_ex:+.2%}[{worst_ex_sc.scenario_id}])"
+            )
+
+    # 5. Turnover bounded
+    eff_turnover = annual_turnover
+    if eff_turnover is None:
+        pt_1x = next((p for p in slippage_curve if abs(float(p.multiplier) - 1.0) < 1e-6), None)
+        if pt_1x is not None:
+            eff_turnover = float(pt_1x.annual_turnover)
+    if eff_turnover is None:
+        turnover_ok = False
+        turnover_excellent = False
+        checks.append(
+            L3GateCheck(
+                name="turnover_bounded",
+                passed=False,
+                actual="缺少单边年化换手率数据",
+                threshold=f"单边年化换手 <= {max_annual_turnover:.1f}x",
+                detail="单边年化换手边界检验",
+            )
+        )
+        block_reasons.append("缺少单边年化换手率数据")
+    else:
+        turnover_ok = float(eff_turnover) <= max_annual_turnover
+        turnover_excellent = turnover_ok and (float(eff_turnover) <= 3.5)
+        checks.append(
+            L3GateCheck(
+                name="turnover_bounded",
+                passed=turnover_ok,
+                actual=f"单边年化换手={eff_turnover:.2f}x ({fill_mode})",
+                threshold=f"单边年化换手 <= {max_annual_turnover:.1f}x (优秀 <= 3.5x)",
+                detail="压降 5 元最低佣金、滑点与人工下单负担",
+            )
+        )
+        if not turnover_ok:
+            block_reasons.append(
+                f"单边年化换手超标 ({eff_turnover:.2f}x > {max_annual_turnover:.1f}x)"
+            )
+
+    passed = all(c.passed for c in checks)
+    if passed and fill_excellent and slip_excellent and plateau_excellent and stress_excellent and turnover_excellent:
+        tier = "EXCELLENT"
+    elif passed:
+        tier = "PASS"
+    else:
+        tier = "FAIL"
+
+    if passed:
+        summary = (
+            f"L3 门禁通过 ({tier})：双口径年化差={fill_ann_diff:.2%}、"
+            f"next_open Sharpe={open_row.sharpe_ratio:.2f}、"
+            f"单边换手={eff_turnover:.2f}x"
+        )
+    else:
+        summary = "L3 门禁阻断 (FAIL)：" + "；".join(block_reasons)
+
+    return L3GateResult(
+        passed=passed,
+        tier=tier,
+        fill_mode=fill_mode,
+        breakeven_slippage_mult=breakeven_mult,
+        checks=checks,
+        block_reasons=block_reasons,
+        summary=summary,
     )

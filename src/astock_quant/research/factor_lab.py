@@ -16,6 +16,9 @@ from astock_quant.models import (
     FactorMetricRow,
     FactorZooRow,
     InstrumentMeta,
+    L0GateCheck,
+    L0GateResult,
+    LongOnlyHeadBucket,
     OrderSide,
     UniverseSnapshotRow,
     WatchlistItem,
@@ -248,6 +251,333 @@ def _compute_tradable_layer_summary(
         "top_k_net": round(float(np.mean(topk_net_list)) if topk_net_list else 0.0, 6),
         "tradable_ratio": round(tradable_ratio, 4),
     }
+
+
+def _compute_long_only_head_buckets(
+    obs_df: pd.DataFrame,
+    *,
+    score_col: str,
+    gross_col: str,
+    net_col: str,
+    tradable_col: str,
+    horizon: int,
+    top_k: int,
+    adjust_for_turnover: bool = False,
+    hysteresis_exit_pct: float | None = None,
+) -> list[LongOnlyHeadBucket]:
+    """Compute Top 1% / Top 2% / Top-K net excess vs equal-weight tradable pool with HAC t-stat (L0)."""
+    valid_mask = obs_df[tradable_col].fillna(False).astype(bool)
+    cols = [c for c in ("trade_date", "code", score_col, gross_col, net_col) if c in obs_df.columns]
+    valid = obs_df.loc[valid_mask, cols].dropna(subset=["trade_date", score_col, gross_col, net_col])
+
+    bucket_specs: tuple[tuple[str, float | None], ...] = (
+        ("top_1pct", 0.01),
+        ("top_2pct", 0.02),
+        ("top_k", None),
+    )
+    if valid.empty:
+        return [
+            LongOnlyHeadBucket(bucket=bname, horizon=int(horizon))
+            for bname, _ in bucket_specs
+        ]
+
+    pool_ew_series: dict[str, list[float]] = {b: [] for b, _ in bucket_specs}
+    head_gross_series: dict[str, list[float]] = {b: [] for b, _ in bucket_specs}
+    head_raw_net_series: dict[str, list[float]] = {b: [] for b, _ in bucket_specs}
+    head_codes_hist: dict[str, list[set[str]]] = {b: [] for b, _ in bucket_specs}
+    held_sets: dict[str, set[str]] = {b: set() for b, _ in bucket_specs}
+    counts_series: dict[str, list[int]] = {b: [] for b, _ in bucket_specs}
+
+    has_code = "code" in valid.columns
+    use_hyst = has_code and hysteresis_exit_pct is not None and float(hysteresis_exit_pct) > 0.0
+    sort_cols = [score_col, "code"] if has_code else [score_col]
+    sort_asc = [False, True] if has_code else [False]
+
+    for _, grp in valid.groupby("trade_date", sort=True):
+        n = len(grp)
+        if n < 2:
+            continue
+        pool_ew = float(grp[gross_col].mean())
+        ordered = grp.sort_values(sort_cols, ascending=sort_asc, kind="mergesort")
+        ordered_codes = ordered["code"].astype(str).tolist() if has_code else []
+        for bname, pct in bucket_specs:
+            k = max(1, int(math.ceil(n * pct))) if pct is not None else max(1, min(int(top_k), n))
+            if use_hyst:
+                k_out = max(k + 1, int(math.ceil(n * float(hysteresis_exit_pct))))  # type: ignore[arg-type]
+                keep_zone = set(ordered_codes[:k_out])
+                curr_held = {c for c in held_sets[bname] if c in keep_zone}
+                for c in ordered_codes:
+                    if len(curr_held) >= k:
+                        break
+                    curr_held.add(c)
+                held_sets[bname] = curr_held
+                head_slice = ordered.loc[ordered["code"].astype(str).isin(curr_held)]
+            else:
+                head_slice = ordered.iloc[:k]
+            hg = float(head_slice[gross_col].mean())
+            hn = float(head_slice[net_col].mean())
+            pool_ew_series[bname].append(pool_ew)
+            head_gross_series[bname].append(hg)
+            head_raw_net_series[bname].append(hn)
+            counts_series[bname].append(len(head_slice))
+            if adjust_for_turnover and has_code:
+                head_codes_hist[bname].append(set(head_slice["code"].astype(str).tolist()))
+
+    head_net_series: dict[str, list[float]] = {b: [] for b, _ in bucket_specs}
+    excess_gross_series: dict[str, list[float]] = {b: [] for b, _ in bucket_specs}
+    excess_net_series: dict[str, list[float]] = {b: [] for b, _ in bucket_specs}
+    h_lag = max(1, int(horizon))
+    for bname, _ in bucket_specs:
+        n_days = len(head_gross_series[bname])
+        if adjust_for_turnover and has_code and n_days > h_lag:
+            codes_seq = head_codes_hist[bname]
+            turnovers: list[float] = []
+            for idx in range(h_lag, n_days):
+                curr_c = codes_seq[idx]
+                prev_c = codes_seq[idx - h_lag]
+                if curr_c:
+                    turnovers.append(1.0 - float(len(curr_c & prev_c)) / float(len(curr_c)))
+            mean_to = float(np.mean(turnovers)) if turnovers else 1.0
+            for idx in range(n_days):
+                hg = head_gross_series[bname][idx]
+                raw_hn = head_raw_net_series[bname][idx]
+                pool_ew = pool_ew_series[bname][idx]
+                if idx >= h_lag and codes_seq[idx]:
+                    to_rate = 1.0 - float(len(codes_seq[idx] & codes_seq[idx - h_lag])) / float(len(codes_seq[idx]))
+                else:
+                    to_rate = mean_to
+                # Apply realistic holding-period turnover cost instead of 100% full churn every slice
+                hn_adj = hg - max(0.0, hg - raw_hn) * to_rate
+                head_net_series[bname].append(hn_adj)
+                excess_gross_series[bname].append(hg - pool_ew)
+                excess_net_series[bname].append(hn_adj - pool_ew)
+        else:
+            for idx in range(n_days):
+                hg = head_gross_series[bname][idx]
+                hn = head_raw_net_series[bname][idx]
+                pool_ew = pool_ew_series[bname][idx]
+                head_net_series[bname].append(hn)
+                excess_gross_series[bname].append(hg - pool_ew)
+                excess_net_series[bname].append(hn - pool_ew)
+
+    ann_scale = 252.0 / float(max(1, int(horizon)))
+    out: list[LongOnlyHeadBucket] = []
+    for bname, _ in bucket_specs:
+        ex_net = excess_net_series[bname]
+        if not ex_net:
+            out.append(LongOnlyHeadBucket(bucket=bname, horizon=int(horizon)))
+            continue
+        mean_ex_net, _, _, t_nw, _ = _newey_west_stats(ex_net, max_lags=max(0, int(horizon) - 1))
+        win_rate = float(np.mean([1.0 if v > 0.0 else 0.0 for v in ex_net]))
+        out.append(
+            LongOnlyHeadBucket(
+                bucket=bname,
+                horizon=int(horizon),
+                avg_count=round(float(np.mean(counts_series[bname])), 1),
+                sample_days=len(ex_net),
+                pool_ew_gross=round(float(np.mean(pool_ew_series[bname])), 6),
+                head_gross=round(float(np.mean(head_gross_series[bname])), 6),
+                head_net=round(float(np.mean(head_net_series[bname])), 6),
+                excess_gross=round(float(np.mean(excess_gross_series[bname])), 6),
+                excess_net=round(mean_ex_net, 6),
+                excess_ann=round(mean_ex_net * ann_scale, 4),
+                t_stat_nw=round(t_nw, 3),
+                excess_win_rate=round(win_rate, 4),
+            )
+        )
+    return out
+
+
+def evaluate_l0_gate(
+    factor_metrics: list[FactorMetricRow],
+    long_only_head: list[LongOnlyHeadBucket],
+    *,
+    primary_horizon: int = 10,
+    data_audit_error_count: int | None = None,
+    avg_cross_section: float = 0.0,
+) -> L0GateResult:
+    """Evaluate Fail-Closed L0 gate (Data Audit + RankIC/NW + Neutralized IC + Long-Only Head Excess)."""
+    total_row = next(
+        (m for m in factor_metrics if m.factor == "total_score" and m.horizon == primary_horizon),
+        None,
+    )
+    if total_row is None:
+        total_row = next((m for m in factor_metrics if m.factor == "total_score"), None)
+    eff_horizon = int(total_row.horizon) if total_row is not None else int(primary_horizon)
+    head_bucket_used = "top_2pct" if avg_cross_section >= 50.0 else "top_k"
+
+    checks: list[L0GateCheck] = []
+    block_reasons: list[str] = []
+
+    data_audit_checked = data_audit_error_count is not None
+    err_cnt = int(data_audit_error_count) if data_audit_error_count is not None else 0
+    if data_audit_checked:
+        audit_ok = err_cnt == 0
+        checks.append(
+            L0GateCheck(
+                name="data_audit",
+                passed=audit_ok,
+                actual=f"{err_cnt} ERROR",
+                threshold="0 ERROR",
+                detail="数据质量巡检零 ERROR 门禁",
+            )
+        )
+        if not audit_ok:
+            block_reasons.append(f"数据质量巡检存在 {err_cnt} 项 ERROR 级异常")
+
+    if total_row is None or total_row.insufficient_cross_section or total_row.sample_days <= 0:
+        checks.append(
+            L0GateCheck(
+                name="cross_section_sample",
+                passed=False,
+                actual="样本不足",
+                threshold="每日有效截面 >= 4 且存在有效前瞻样本",
+                detail="无法计算统计显著性",
+            )
+        )
+        block_reasons.append("有效截面样本不足，无法判定 L0 统计显著性")
+        return L0GateResult(
+            passed=False,
+            tier="INSUFFICIENT_DATA",
+            primary_horizon=eff_horizon,
+            head_bucket_used=head_bucket_used,
+            data_audit_checked=data_audit_checked,
+            data_audit_error_count=err_cnt,
+            checks=checks,
+            block_reasons=block_reasons,
+            summary="L0 阻断 (INSUFFICIENT_DATA)：" + "；".join(block_reasons),
+        )
+
+    ic_ok = (
+        total_row.mean_rank_ic >= 0.03
+        and total_row.icir >= 0.35
+        and total_row.t_stat_nw >= 2.0
+    )
+    ic_excellent = (
+        total_row.mean_rank_ic >= 0.045
+        and total_row.icir >= 0.50
+        and total_row.t_stat_nw >= 2.0
+    )
+    checks.append(
+        L0GateCheck(
+            name="rank_ic_and_nw",
+            passed=ic_ok,
+            actual=(
+                f"IC={total_row.mean_rank_ic:+.4f}, "
+                f"ICIR={total_row.icir:+.3f} (NW={total_row.icir_nw:+.3f}), "
+                f"t_NW={total_row.t_stat_nw:+.2f}"
+            ),
+            threshold="IC>=+0.0300, ICIR>=+0.350, t_NW>=+2.00",
+            detail=f"{eff_horizon}D 总分截面 RankIC 与 Newey-West 显著性",
+        )
+    )
+    if not ic_ok:
+        block_reasons.append(
+            f"{eff_horizon}D RankIC/NW 未达标 (IC={total_row.mean_rank_ic:+.4f}, "
+            f"ICIR={total_row.icir:+.3f}, t_NW={total_row.t_stat_nw:+.2f})"
+        )
+
+    if total_row.neutralized_mean_rank_ic is not None:
+        neut_ok = total_row.neutralized_mean_rank_ic > 0.0
+        neut_t_str = (
+            f"{total_row.neutralized_t_stat_nw:+.2f}"
+            if total_row.neutralized_t_stat_nw is not None
+            else "-"
+        )
+        checks.append(
+            L0GateCheck(
+                name="neutralized_ic",
+                passed=neut_ok,
+                actual=f"纯净IC={total_row.neutralized_mean_rank_ic:+.4f} (t_NW={neut_t_str})",
+                threshold="纯净IC > 0.0000",
+                detail=f"{eff_horizon}D 行业与流动性中性化后纯净 Alpha 方向",
+            )
+        )
+        if not neut_ok:
+            block_reasons.append(
+                f"{eff_horizon}D 行业/市值中性化后纯净 RankIC={total_row.neutralized_mean_rank_ic:+.4f} <= 0"
+            )
+
+    head_row = next(
+        (b for b in long_only_head if b.bucket == head_bucket_used and b.horizon == eff_horizon),
+        None,
+    )
+    head_excellent = False
+    if head_row is None or head_row.sample_days <= 0:
+        checks.append(
+            L0GateCheck(
+                name="long_only_head_excess",
+                passed=False,
+                actual=f"{head_bucket_used}: 无有效可交易样本",
+                threshold="扣费净超额 > 0% 且 t_NW >= +2.00",
+                detail="纯多头头部组相对等权池扣费净超额",
+            )
+        )
+        block_reasons.append(f"纯多头头部组 ({head_bucket_used}) 无有效可交易样本")
+    else:
+        if head_row.sample_days >= 1250:
+            head_ok = head_row.excess_net > 0.0 and head_row.t_stat_nw >= 2.0
+            head_threshold_str = "净超额 > 0.00% 且 t_NW >= +2.00"
+        else:
+            head_ok = (
+                head_row.excess_net > 0.0
+                and head_row.excess_win_rate >= 0.50
+                and head_row.t_stat_nw > 0.0
+            )
+            head_threshold_str = "短窗口(<5年): 净超额 > 0.00%、胜率 >= 50.0% 且 t_NW > 0 (全周期>=5年需 t_NW >= +2.00)"
+        head_excellent = head_row.excess_ann >= 0.08 and head_row.t_stat_nw >= 2.0
+        checks.append(
+            L0GateCheck(
+                name="long_only_head_excess",
+                passed=head_ok,
+                actual=(
+                    f"{head_row.bucket}: 净超额={head_row.excess_net:+.2%} "
+                    f"(年化{head_row.excess_ann:+.1%}), t_NW={head_row.t_stat_nw:+.2f}, "
+                    f"胜率={head_row.excess_win_rate:.1%}"
+                ),
+                threshold=head_threshold_str,
+                detail=f"{eff_horizon}D 纯多头头部组相对等权可交易池扣费净超额（防空头端假 Alpha）",
+            )
+        )
+        if not head_ok:
+            block_reasons.append(
+                f"{eff_horizon}D 纯多头头部组 ({head_row.bucket}) 扣费净超额未达标 "
+                f"(净超额={head_row.excess_net:+.2%}, t_NW={head_row.t_stat_nw:+.2f})"
+            )
+
+    passed = all(c.passed for c in checks)
+    if passed and ic_excellent and head_excellent:
+        tier = "EXCELLENT"
+    elif passed:
+        tier = "PASS"
+    else:
+        tier = "FAIL"
+
+    if passed:
+        head_desc = (
+            f"{head_row.bucket} 扣费净超额={head_row.excess_net:+.2%} "
+            f"(年化{head_row.excess_ann:+.1%}, t_NW={head_row.t_stat_nw:+.2f})"
+            if head_row is not None
+            else "-"
+        )
+        summary = (
+            f"L0 门禁通过 ({tier})：{eff_horizon}D RankIC={total_row.mean_rank_ic:+.4f} "
+            f"(ICIR_NW={total_row.icir_nw:+.3f}, t_NW={total_row.t_stat_nw:+.2f})，{head_desc}"
+        )
+    else:
+        summary = "L0 门禁阻断 (FAIL)：" + "；".join(block_reasons)
+
+    return L0GateResult(
+        passed=passed,
+        tier=tier,
+        primary_horizon=eff_horizon,
+        head_bucket_used=head_bucket_used,
+        data_audit_checked=data_audit_checked,
+        data_audit_error_count=err_cnt,
+        checks=checks,
+        block_reasons=block_reasons,
+        summary=summary,
+    )
 
 
 def _residualize_cross_section(
@@ -549,6 +879,7 @@ def run_factor_research(
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
     pit_financials: list[dict[str, object]] | None = None,
     corporate_actions_by_code: dict[str, dict[str, Any]] | None = None,
+    data_audit_error_count: int | None = None,
 ) -> FactorLabResult:
     """Evaluate AlphaEngine factor families + optional classic Zoo scan with Newey-West HAC & FDR."""
     req_mode = scoring_mode or config.strategy.scoring_mode
@@ -702,12 +1033,22 @@ def run_factor_research(
             records.append(entry)
 
     if not records:
+        primary_h = 10 if 10 in horizons else (int(horizons[0]) if horizons else 10)
+        empty_l0 = evaluate_l0_gate(
+            [],
+            [],
+            primary_horizon=primary_h,
+            data_audit_error_count=data_audit_error_count,
+            avg_cross_section=0.0,
+        )
         return FactorLabResult(
             start_date=start_date or "",
             end_date=end_date or "",
             scoring_mode=eff_scoring_mode,
             symbol_count=len(active_items),
             sample_days=0,
+            l0_gate=empty_l0,
+            verdict=empty_l0.summary,
             notes=["样本期内无满足最小历史长度的有效评分观测"],
         )
 
@@ -816,6 +1157,7 @@ def run_factor_research(
 
     quantile_returns: dict[int, dict[str, float]] = {}
     tradable_quantile_returns: dict[int, dict[str, float]] = {}
+    long_only_head: list[LongOnlyHeadBucket] = []
     used_sparse_tertile = False
     for h in horizons:
         q_dict, sparse_flag = _compute_tertile_returns(obs_df, f"fwd_{h}")
@@ -829,6 +1171,24 @@ def run_factor_research(
             net_col=f"trad_net_{h}",
             tradable_col=f"trad_ok_{h}",
             top_k=eff_top_k,
+        )
+        hyst_exit_pct = (
+            float(getattr(eff_config.strategy, "exit_rank_pct", None) or 0.20)
+            if bool(getattr(eff_config.strategy, "enable_rank_hysteresis", True))
+            else None
+        )
+        long_only_head.extend(
+            _compute_long_only_head_buckets(
+                obs_df,
+                score_col="total_score",
+                gross_col=f"trad_gross_{h}",
+                net_col=f"trad_net_{h}",
+                tradable_col=f"trad_ok_{h}",
+                horizon=int(h),
+                top_k=eff_top_k,
+                adjust_for_turnover=True,
+                hysteresis_exit_pct=hyst_exit_pct,
+            )
         )
 
     if used_sparse_tertile:
@@ -921,6 +1281,16 @@ def run_factor_research(
                 f"扣费多空差={spread_net:+.2%}，请结合周频 Walk-Forward 验证评估"
             )
 
+    avg_cross_section = float(obs_df.groupby("trade_date")["code"].nunique().mean())
+    primary_h = 10 if 10 in horizons else (int(horizons[0]) if horizons else 10)
+    l0_gate = evaluate_l0_gate(
+        factor_metrics,
+        long_only_head,
+        primary_horizon=primary_h,
+        data_audit_error_count=data_audit_error_count,
+        avg_cross_section=avg_cross_section,
+    )
+
     res_start = start_date or str(obs_df["trade_date"].min())
     res_end = end_date or str(obs_df["trade_date"].max())
     return FactorLabResult(
@@ -938,6 +1308,8 @@ def run_factor_research(
         factor_turnover=factor_turnover,
         zoo_metrics=zoo_metrics,
         barra_exposures=barra_exposures,
+        long_only_head=long_only_head,
+        l0_gate=l0_gate,
         verdict=verdict,
         notes=notes,
     )

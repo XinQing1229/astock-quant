@@ -29,6 +29,7 @@ from astock_quant.models import (
     OrderSide,
     Position,
     ReleaseAuditEntry,
+    ReleaseEvidencePack,
     ReleaseMeta,
     SignalResult,
     SkipOrderRequest,
@@ -117,6 +118,9 @@ class PublishReleaseRequest(BaseModel):
     note: str = Field(min_length=1, max_length=500)
     expected_revision: int = Field(ge=1)
     expected_active_release_id: int | None = None
+    enforce_l5: bool = False
+    experiment_id: int | None = None
+    min_soak_days: int = Field(default=20, ge=1, le=250)
 
 
 class RollbackReleaseRequest(BaseModel):
@@ -407,6 +411,7 @@ __all__ = [
     "RefreshDecisionRequest",
     "RefreshDecisionResponse",
     "ReleaseAuditEntry",
+    "ReleaseEvidencePack",
     "ReleaseMeta",
     "ResetAccountRequest",
     "RollbackReleaseRequest",

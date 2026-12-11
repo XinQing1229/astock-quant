@@ -132,3 +132,87 @@ def compute_deflated_sharpe_ratio(
     denom_inner = max(1e-6, denom_inner)
     z_stat = ((sr_daily - sr0_daily) * math.sqrt(float(max(1, n_obs - 1)))) / math.sqrt(denom_inner)
     return round(float(max(0.0, min(1.0, norm_cdf(z_stat)))), 4)
+
+
+def compute_moving_block_bootstrap_sharpe(
+    equity_curve: list[dict[str, Any]],
+    *,
+    block_size: int = 10,
+    n_bootstrap: int = 1000,
+    risk_free_annual: float = 0.02,
+    seed: int = 42,
+) -> dict[str, float | int]:
+    """Estimate OOS Sharpe confidence interval & P(Sharpe > 0) via Moving Block Bootstrap.
+
+    Uses contiguous blocks of length `block_size` to preserve short-term serial correlation
+    and volatility clustering in daily strategy returns.
+    """
+    eff_block = max(2, int(block_size))
+    eff_draws = max(50, int(n_bootstrap))
+    if len(equity_curve) < 21:
+        return {
+            "n_obs": max(0, len(equity_curve) - 1),
+            "block_size": eff_block,
+            "n_bootstrap": eff_draws,
+            "prob_positive": 0.0,
+            "ci_low_95": 0.0,
+            "ci_high_95": 0.0,
+            "mean_sharpe": 0.0,
+        }
+
+    equities = np.array([float(pt.get("equity", 0.0)) for pt in equity_curve], dtype=float)
+    valid = equities > 0.0
+    if int(np.sum(valid)) < 21:
+        return {
+            "n_obs": max(0, int(np.sum(valid)) - 1),
+            "block_size": eff_block,
+            "n_bootstrap": eff_draws,
+            "prob_positive": 0.0,
+            "ci_low_95": 0.0,
+            "ci_high_95": 0.0,
+            "mean_sharpe": 0.0,
+        }
+
+    eq = equities[valid]
+    rets = np.diff(eq) / eq[:-1]
+    rets = rets[np.isfinite(rets)]
+    n = len(rets)
+    if n < 20:
+        return {
+            "n_obs": n,
+            "block_size": eff_block,
+            "n_bootstrap": eff_draws,
+            "prob_positive": 0.0,
+            "ci_low_95": 0.0,
+            "ci_high_95": 0.0,
+            "mean_sharpe": 0.0,
+        }
+
+    eff_block = min(eff_block, max(2, n // 2))
+    n_blocks = int(math.ceil(n / float(eff_block)))
+    max_start = n - eff_block + 1
+    rng = np.random.default_rng(int(seed))
+    starts = rng.integers(0, max_start, size=(eff_draws, n_blocks))
+    offsets = np.arange(eff_block, dtype=np.int64)
+    idx = (starts[:, :, None] + offsets[None, None, :]).reshape(eff_draws, -1)[:, :n]
+    sampled = rets[idx]
+
+    rf_daily = float(risk_free_annual) / 252.0
+    excess = sampled - rf_daily
+    means = np.mean(excess, axis=1)
+    stds = np.std(excess, axis=1, ddof=1)
+    sharpes = np.where(stds > 1e-12, (means / np.where(stds > 1e-12, stds, 1.0)) * math.sqrt(252.0), 0.0)
+
+    prob_pos = float(np.mean(sharpes > 0.0))
+    ci_low = float(np.percentile(sharpes, 2.5))
+    ci_high = float(np.percentile(sharpes, 97.5))
+    mean_sr = float(np.mean(sharpes))
+    return {
+        "n_obs": int(n),
+        "block_size": int(eff_block),
+        "n_bootstrap": int(eff_draws),
+        "prob_positive": round(prob_pos, 4),
+        "ci_low_95": round(ci_low, 4),
+        "ci_high_95": round(ci_high, 4),
+        "mean_sharpe": round(mean_sr, 4),
+    }

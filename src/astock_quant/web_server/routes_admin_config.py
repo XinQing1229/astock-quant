@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -19,6 +19,7 @@ from astock_quant.models import (
     ConfigRelease,
     JobStatus,
     ReleaseAuditEntry,
+    ReleaseEvidencePack,
     ReleaseMeta,
     WatchlistItem,
 )
@@ -29,7 +30,7 @@ from astock_quant.storage.releases import (
     ReleaseValidationError,
     RevisionConflictError,
 )
-from astock_quant.web_server.common import open_db, open_queue
+from astock_quant.web_server.common import open_admin_service, open_db, open_queue
 from astock_quant.web_server.schemas import (
     AdminHealthResponse,
     DraftDiffResponse,
@@ -211,6 +212,36 @@ def list_admin_release_audit(
     return ReleaseRepository(db).list_audit_log(limit=limit)
 
 
+@router.get("/releases/l5-gate", response_model=ReleaseEvidencePack)
+def get_admin_release_l5_gate(
+    request: Request,
+    source: Literal["draft", "release"] = Query("draft"),
+    draft_id: str = Query("default"),
+    release_id: int | None = Query(None),
+    experiment_id: int | None = Query(None),
+    account: str = Query("paper"),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    min_soak_days: int = Query(20, ge=1, le=250),
+) -> ReleaseEvidencePack:
+    """Build read-only L5 Research Evidence Pack & Paper Soak gate evaluation."""
+    db = open_db(request)
+    svc = open_admin_service(request, db=db, source=source, draft_id=draft_id)
+    try:
+        return svc.build_release_evidence_pack(
+            source=source,
+            draft_id=draft_id,
+            release_id=release_id,
+            experiment_id=experiment_id,
+            account=account,
+            start_date=start_date,
+            end_date=end_date,
+            min_soak_days=min_soak_days,
+        )
+    except (MissingActiveReleaseError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.post("/releases/publish", response_model=ConfigRelease)
 def publish_admin_release(
     request: Request,
@@ -219,6 +250,19 @@ def publish_admin_release(
 ) -> ConfigRelease:
     db = open_db(request)
     repo = ReleaseRepository(db)
+    if body.enforce_l5:
+        svc = open_admin_service(request, db=db, source="draft", draft_id=draft_id)
+        try:
+            pack = svc.build_release_evidence_pack(
+                source="draft",
+                draft_id=draft_id,
+                experiment_id=body.experiment_id,
+                min_soak_days=body.min_soak_days,
+            )
+        except (MissingActiveReleaseError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if not pack.l5_gate.passed:
+            raise HTTPException(status_code=400, detail=pack.l5_gate.summary)
     try:
         return repo.publish_draft(
             note=body.note.strip(),

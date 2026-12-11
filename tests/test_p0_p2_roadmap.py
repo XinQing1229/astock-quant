@@ -486,6 +486,162 @@ def test_p2_1_layered_attribution_backtest() -> None:
     ]
     assert layered.layers[0].total_fees == pytest.approx(0.0)
     assert layered.layers[1].total_fees == pytest.approx(0.0)
+    assert layered.risk_attribution is not None
+    assert layered.l1_l2_gate is not None
+    assert layered.l1_l2_gate.fill_mode == "close"
+
+
+def test_l1_l2_gate_rules_and_fail_closed_blocks() -> None:
+    from astock_quant.backtest.metrics import evaluate_l1_l2_gate
+    from astock_quant.models import (
+        LayeredBacktestLayer,
+        RiskAttributionSummary,
+        RiskRuleAttribution,
+    )
+
+    l1 = LayeredBacktestLayer(
+        layer_id="L1_SIGNAL",
+        label="L1",
+        annual_return=0.10,
+        max_drawdown=0.28,
+        sharpe_ratio=0.55,
+        calmar_ratio=0.36,
+        annual_turnover=6.0,
+        trade_count=120,
+    )
+    l2_good = LayeredBacktestLayer(
+        layer_id="L2_RISK_OVERLAY",
+        label="L2",
+        annual_return=0.13,
+        max_drawdown=0.18,
+        sharpe_ratio=0.92,
+        calmar_ratio=0.72,
+        annual_turnover=5.0,
+        trade_count=100,
+    )
+    l3_good = LayeredBacktestLayer(
+        layer_id="L3_EXECUTION_NET",
+        label="L3",
+        annual_return=0.11,
+        max_drawdown=0.19,
+        sharpe_ratio=0.78,
+        calmar_ratio=0.58,
+        annual_turnover=4.8,
+        trade_count=100,
+        total_fees=3500.0,
+    )
+    attr_good = RiskAttributionSummary(
+        horizon_days=10,
+        total_events=20,
+        total_avoided_loss=18000.0,
+        total_missed_gain=6000.0,
+        net_value_added=12000.0,
+        rules=[
+            RiskRuleAttribution(
+                rule_name="HARD_STOP",
+                trigger_count=12,
+                evaluated_count=12,
+                avoided_loss_amount=18000.0,
+                missed_gain_amount=6000.0,
+                net_value_added=12000.0,
+                win_rate=0.75,
+            )
+        ],
+    )
+
+    # 1) EXCELLENT pass
+    g_exc = evaluate_l1_l2_gate([l1, l2_good, l3_good], attr_good, fill_mode="next_open", initial_capital=200000.0)
+    assert g_exc.passed is True
+    assert g_exc.tier == "EXCELLENT"
+    assert not g_exc.block_reasons
+
+    # 2) Dominated risk overlay (lower return AND higher drawdown) must FAIL
+    l2_dom = l2_good.model_copy(
+        update={"annual_return": 0.07, "max_drawdown": 0.32, "sharpe_ratio": 0.40, "calmar_ratio": 0.22}
+    )
+    g_dom = evaluate_l1_l2_gate([l1, l2_dom, l3_good], attr_good, initial_capital=200000.0)
+    assert g_dom.passed is False
+    assert g_dom.tier == "FAIL"
+    assert any(c.name == "risk_overlay_not_dominated" and not c.passed for c in g_dom.checks)
+
+    # 3) Material negative risk rule (e.g. intraday stop drag) must FAIL
+    attr_bad = RiskAttributionSummary(
+        horizon_days=10,
+        total_events=15,
+        total_avoided_loss=4000.0,
+        total_missed_gain=14000.0,
+        net_value_added=-10000.0,
+        rules=[
+            RiskRuleAttribution(
+                rule_name="INTRADAY_HARD_STOP",
+                trigger_count=15,
+                evaluated_count=15,
+                avoided_loss_amount=4000.0,
+                missed_gain_amount=14000.0,
+                net_value_added=-10000.0,
+                win_rate=0.27,
+            )
+        ],
+    )
+    g_bad_rule = evaluate_l1_l2_gate([l1, l2_good, l3_good], attr_bad, initial_capital=200000.0)
+    assert g_bad_rule.passed is False
+    assert g_bad_rule.tier == "FAIL"
+    assert len(g_bad_rule.negative_rules) == 1
+    assert "INTRADAY_HARD_STOP" in g_bad_rule.negative_rules[0]
+
+    # 4) Excessive execution drag (L2->L3 > 4%/yr) must FAIL
+    l3_drag = l3_good.model_copy(update={"annual_return": 0.06, "sharpe_ratio": 0.30})
+    g_drag = evaluate_l1_l2_gate([l1, l2_good, l3_drag], attr_good, initial_capital=200000.0)
+    assert g_drag.passed is False
+    assert any(c.name == "execution_friction_bounded" and not c.passed for c in g_drag.checks)
+
+    # 5) Universe screening / signal exit rules must NOT pollute portfolio risk-overlay audit
+    attr_with_screening = RiskAttributionSummary(
+        horizon_days=10,
+        total_events=50000,
+        total_avoided_loss=1000000.0,
+        total_missed_gain=5000000.0,
+        net_value_added=-4000000.0,
+        rules=[
+            RiskRuleAttribution(
+                rule_name="RANK_ENTER_FILTER",
+                trigger_count=30000,
+                evaluated_count=30000,
+                avoided_loss_amount=500000.0,
+                missed_gain_amount=3500000.0,
+                net_value_added=-3000000.0,
+                win_rate=0.50,
+            ),
+            RiskRuleAttribution(
+                rule_name="PRETRADE_GATE",
+                trigger_count=15000,
+                evaluated_count=15000,
+                avoided_loss_amount=482000.0,
+                missed_gain_amount=1494000.0,
+                net_value_added=-1012000.0,
+                win_rate=0.46,
+            ),
+            RiskRuleAttribution(
+                rule_name="HARD_STOP",
+                trigger_count=12,
+                evaluated_count=12,
+                avoided_loss_amount=18000.0,
+                missed_gain_amount=6000.0,
+                net_value_added=12000.0,
+                win_rate=0.75,
+            ),
+        ],
+    )
+    g_clean = evaluate_l1_l2_gate(
+        [l1, l2_good, l3_good], attr_with_screening, fill_mode="next_open", initial_capital=200000.0
+    )
+    assert g_clean.passed is True
+    assert g_clean.tier == "EXCELLENT"
+
+    # 6) Empty layers -> INSUFFICIENT_DATA
+    g_insuf = evaluate_l1_l2_gate([], None)
+    assert g_insuf.passed is False
+    assert g_insuf.tier == "INSUFFICIENT_DATA"
 
 
 # ============================================================
@@ -545,3 +701,697 @@ def test_p2_2_filter_funnel_fail_closed_ops_and_broker_csv(tmp_path: Path) -> No
     dup = svc.import_broker_trades_csv("live", csv_path, dry_run=False)
     assert dup.imported_count == 0
     assert dup.skipped_duplicate_count == 2
+
+
+# ============================================================
+# L3 Gate: Execution consistency, slippage stress curve, parameter plateau, stress slices & turnover
+# ============================================================
+
+
+def test_l3_gate_rules_and_fail_closed_blocks() -> None:
+    from astock_quant.backtest.metrics import (
+        compute_breakeven_slippage_mult,
+        evaluate_l3_gate,
+    )
+    from astock_quant.models import (
+        ExecutionGapComparison,
+        ExecutionGapRow,
+        SlippageStressPoint,
+        StressScenarioPerformance,
+    )
+
+    # 1) Breakeven slippage multiplier helper
+    curve_cross = [
+        SlippageStressPoint(multiplier=0.5, excess_return=0.20, sharpe_ratio=1.05, annual_turnover=3.2),
+        SlippageStressPoint(multiplier=1.0, excess_return=0.14, sharpe_ratio=0.92, annual_turnover=3.2),
+        SlippageStressPoint(multiplier=1.5, excess_return=0.08, sharpe_ratio=0.78, annual_turnover=3.2),
+        SlippageStressPoint(multiplier=2.0, excess_return=0.02, sharpe_ratio=0.65, annual_turnover=3.2),
+        SlippageStressPoint(multiplier=3.0, excess_return=-0.06, sharpe_ratio=0.40, annual_turnover=3.2),
+    ]
+    assert compute_breakeven_slippage_mult(curve_cross) == pytest.approx(2.25)
+
+    curve_all_pos = [
+        SlippageStressPoint(multiplier=1.0, excess_return=0.15, sharpe_ratio=0.90, annual_turnover=3.0),
+        SlippageStressPoint(multiplier=3.0, excess_return=0.05, sharpe_ratio=0.60, annual_turnover=3.0),
+    ]
+    assert compute_breakeven_slippage_mult(curve_all_pos) == pytest.approx(3.0)
+
+    curve_zero = [
+        SlippageStressPoint(multiplier=0.5, excess_return=-0.02, sharpe_ratio=0.10, annual_turnover=3.0),
+        SlippageStressPoint(multiplier=1.0, excess_return=-0.05, sharpe_ratio=0.05, annual_turnover=3.0),
+    ]
+    assert compute_breakeven_slippage_mult(curve_zero) == pytest.approx(0.0)
+    assert compute_breakeven_slippage_mult([]) is None
+
+    gap_good = ExecutionGapComparison(
+        start_date="2022-01-01",
+        end_date="2025-12-31",
+        profile_name="aggressive",
+        scoring_mode="alpha_static_pit",
+        rows=[
+            ExecutionGapRow(
+                variant="close",
+                fill_mode="close",
+                intraday_stop=False,
+                total_return=0.60,
+                annual_return=0.125,
+                sharpe_ratio=0.88,
+                max_drawdown=0.14,
+                excess_return=0.45,
+                trade_count=120,
+                total_fees=3000.0,
+            ),
+            ExecutionGapRow(
+                variant="next_open",
+                fill_mode="next_open",
+                intraday_stop=False,
+                total_return=0.64,
+                annual_return=0.132,
+                sharpe_ratio=0.92,
+                max_drawdown=0.15,
+                excess_return=0.49,
+                trade_count=120,
+                total_fees=3100.0,
+            ),
+        ],
+    )
+    plateau_good = [
+        {"buy_offset": -4, "stop_offset": -0.02, "annual_return": 0.11, "sharpe_ratio": 0.78},
+        {"buy_offset": -4, "stop_offset": 0.02, "annual_return": 0.12, "sharpe_ratio": 0.82},
+        {"buy_offset": 0, "stop_offset": -0.02, "annual_return": 0.125, "sharpe_ratio": 0.86},
+        {"buy_offset": 0, "stop_offset": 0.02, "annual_return": 0.13, "sharpe_ratio": 0.90},
+        {"buy_offset": 4, "stop_offset": -0.02, "annual_return": 0.115, "sharpe_ratio": 0.80},
+        {"buy_offset": 4, "stop_offset": 0.02, "annual_return": 0.12, "sharpe_ratio": 0.84},
+    ]
+    stress_good = [
+        StressScenarioPerformance(
+            scenario_id="bear_2022",
+            name="2022 全年熊市",
+            start_date="2022-01-04",
+            end_date="2022-12-30",
+            trading_days=242,
+            total_return=-0.04,
+            benchmark_return=-0.21,
+            excess_return=0.17,
+            max_drawdown=0.12,
+            sharpe_ratio=-0.20,
+            avg_position_ratio=0.45,
+        ),
+        StressScenarioPerformance(
+            scenario_id="microcap_crisis_2024q1",
+            name="2024.01-02 小微盘流动性危机",
+            start_date="2024-01-02",
+            end_date="2024-02-29",
+            trading_days=38,
+            total_return=-0.02,
+            benchmark_return=-0.01,
+            excess_return=-0.01,
+            max_drawdown=0.09,
+            sharpe_ratio=-0.10,
+            avg_position_ratio=0.50,
+        ),
+    ]
+
+    # 2) EXCELLENT pass
+    g_exc = evaluate_l3_gate(
+        gap_good, curve_cross, plateau_good, stress_good, fill_mode="next_open", annual_turnover=3.2
+    )
+    assert g_exc.passed is True
+    assert g_exc.tier == "EXCELLENT"
+    assert g_exc.breakeven_slippage_mult == pytest.approx(2.25)
+    assert not g_exc.block_reasons
+
+    # 3) PASS (not EXCELLENT) when turnover is 4.5x (> 3.5x) or stress slices empty
+    g_pass = evaluate_l3_gate(
+        gap_good, curve_cross, plateau_good, [], fill_mode="next_open", annual_turnover=4.5
+    )
+    assert g_pass.passed is True
+    assert g_pass.tier == "PASS"
+
+    # 4) INSUFFICIENT_DATA when execution_gap is missing or has zero trades
+    g_insuf = evaluate_l3_gate(None, curve_cross, plateau_good, stress_good)
+    assert g_insuf.passed is False
+    assert g_insuf.tier == "INSUFFICIENT_DATA"
+
+    # 5) FAIL on fill_consistency (next_open excess <= 0)
+    gap_bad_fill = gap_good.model_copy(
+        update={
+            "rows": [
+                gap_good.rows[0],
+                gap_good.rows[1].model_copy(update={"excess_return": -0.02, "sharpe_ratio": 0.20}),
+            ]
+        }
+    )
+    g_fill = evaluate_l3_gate(
+        gap_bad_fill, curve_cross, plateau_good, stress_good, annual_turnover=3.2
+    )
+    assert g_fill.passed is False
+    assert any(c.name == "fill_consistency" and not c.passed for c in g_fill.checks)
+
+    # 6) FAIL on slippage_stress_curve (1.5x Sharpe < 0.55)
+    curve_bad = [
+        p.model_copy(update={"sharpe_ratio": 0.42, "excess_return": -0.01})
+        if abs(p.multiplier - 1.5) < 1e-6
+        else p
+        for p in curve_cross
+    ]
+    g_slip = evaluate_l3_gate(
+        gap_good, curve_bad, plateau_good, stress_good, annual_turnover=3.2
+    )
+    assert g_slip.passed is False
+    assert any(c.name == "slippage_stress_curve" and not c.passed for c in g_slip.checks)
+
+    # 7) FAIL on parameter_plateau (isolated spike)
+    plateau_spike = [
+        {"buy_offset": -4, "stop_offset": -0.02, "annual_return": 0.05, "sharpe_ratio": 0.35},
+        {"buy_offset": -4, "stop_offset": 0.02, "annual_return": 0.05, "sharpe_ratio": 0.38},
+        {"buy_offset": 0, "stop_offset": -0.02, "annual_return": 0.18, "sharpe_ratio": 1.15},
+        {"buy_offset": 0, "stop_offset": 0.02, "annual_return": 0.06, "sharpe_ratio": 0.40},
+        {"buy_offset": 4, "stop_offset": -0.02, "annual_return": 0.05, "sharpe_ratio": 0.36},
+        {"buy_offset": 4, "stop_offset": 0.02, "annual_return": 0.05, "sharpe_ratio": 0.37},
+    ]
+    g_plat = evaluate_l3_gate(
+        gap_good, curve_cross, plateau_spike, stress_good, annual_turnover=3.2
+    )
+    assert g_plat.passed is False
+    assert any(c.name == "parameter_plateau" and not c.passed for c in g_plat.checks)
+
+    # 8) FAIL on extreme_stress_survival (MDD > 22%)
+    stress_bad = [stress_good[0].model_copy(update={"max_drawdown": 0.28})]
+    g_stress = evaluate_l3_gate(
+        gap_good, curve_cross, plateau_good, stress_bad, annual_turnover=3.2
+    )
+    assert g_stress.passed is False
+    assert any(c.name == "extreme_stress_survival" and not c.passed for c in g_stress.checks)
+
+    # 9) FAIL on turnover_bounded (> 5.0x)
+    g_turn = evaluate_l3_gate(
+        gap_good, curve_cross, plateau_good, stress_good, annual_turnover=7.28
+    )
+    assert g_turn.passed is False
+    assert any(c.name == "turnover_bounded" and not c.passed for c in g_turn.checks)
+
+
+def test_l3_robustness_audit_end_to_end() -> None:
+    cfg = load_config()
+    cfg.strategy.min_history_bars = 20
+    cfg.strategy.enable_pretrade_gate = False
+    cfg.strategy.scoring_mode = "legacy"
+
+    dates = _biz_dates(date(2025, 1, 2), 65)
+    bench_df = _make_bars_df("SH000300", dates, [3500.0 * (1.001 ** i) for i in range(65)])
+    s1 = _make_bars_df("SH600519", dates, [100.0 * (1.003 ** i) for i in range(65)])
+    s2 = _make_bars_df("SZ000858", dates, [50.0 * (1.002 ** i) for i in range(65)])
+    items = [
+        WatchlistItem(code="SH600519", name="贵州茅台", asset_type=AssetType.STOCK),
+        WatchlistItem(code="SZ000858", name="五粮液", asset_type=AssetType.STOCK),
+    ]
+
+    engine = BacktestEngine(cfg)
+    l3 = engine.run_l3_robustness_audit(
+        items=items,
+        bars_by_code={"SH600519": s1, "SZ000858": s2},
+        benchmark_df=bench_df,
+        start_date=dates[25],
+        end_date=dates[-1],
+        initial_capital=200000.0,
+        fill_mode="next_open",
+    )
+    assert len(l3.execution_gap.rows) == 4
+    assert [p.multiplier for p in l3.slippage_curve] == [0.5, 1.0, 1.5, 2.0, 3.0]
+    assert len(l3.sensitivity_rows) == 6
+    assert l3.l3_gate is not None
+    assert l3.l3_gate.fill_mode == "next_open"
+    assert len(l3.l3_gate.checks) in (1, 5)
+
+
+# ============================================================
+# L4 Gate: Walk-Forward OOS stability, DSR & Moving Block Bootstrap
+# ============================================================
+
+
+def test_moving_block_bootstrap_sharpe_and_l4_gate_rules() -> None:
+    import numpy as np
+
+    from astock_quant.core.stats import compute_moving_block_bootstrap_sharpe
+    from astock_quant.models import (
+        BacktestMetrics,
+        BootstrapSharpeStats,
+        WalkForwardResult,
+        WalkForwardWindowResult,
+    )
+    from astock_quant.research.validation import evaluate_l4_gate
+
+    # 1) Moving Block Bootstrap: strong uptrend with noise -> P(Sharpe > 0) near 1.0, deterministic
+    rng = np.random.default_rng(123)
+    eq_pos = 100000.0
+    curve_pos = []
+    for i in range(260):
+        eq_pos *= 1.0 + 0.0012 + float(rng.normal(0.0, 0.006))
+        curve_pos.append({"trade_date": f"2024-01-{(i % 28) + 1:02d}", "equity": round(eq_pos, 2)})
+
+    bs1 = compute_moving_block_bootstrap_sharpe(curve_pos, block_size=10, n_bootstrap=500, seed=42)
+    bs2 = compute_moving_block_bootstrap_sharpe(curve_pos, block_size=10, n_bootstrap=500, seed=42)
+    assert bs1 == bs2
+    assert bs1["n_obs"] == 259
+    assert bs1["prob_positive"] >= 0.90
+    assert bs1["ci_high_95"] > bs1["ci_low_95"]
+
+    # Short series -> safe zeroed output
+    bs_short = compute_moving_block_bootstrap_sharpe(curve_pos[:10])
+    assert bs_short["prob_positive"] == 0.0
+
+    # 2) Build synthetic WalkForwardResult for L4 gate testing
+    def _make_metrics(**overrides) -> BacktestMetrics:
+        base = dict(
+            total_return=0.45,
+            annual_return=0.14,
+            max_drawdown=0.12,
+            sharpe_ratio=1.05,
+            calmar_ratio=1.15,
+            win_rate=0.58,
+            profit_loss_ratio=1.5,
+            avg_holding_days=12.0,
+            trade_count=200,
+            total_fees=3000.0,
+            fee_drag_pct=0.015,
+            benchmark_return=0.10,
+            excess_return=0.35,
+            buy_and_hold_return=0.12,
+            ma20_baseline_return=0.08,
+            final_equity=290000.0,
+        )
+        base.update(overrides)
+        return BacktestMetrics(**base)
+
+    windows_good = [
+        WalkForwardWindowResult(
+            window_index=i,
+            train_start="2021-01-04",
+            train_end="2022-12-30",
+            test_start=f"2023-0{i}-01",
+            test_end=f"2023-0{i}-28",
+            trading_days=80,
+            total_return=0.08,
+            annual_return=0.14,
+            sharpe_ratio=1.02,
+            calmar_ratio=1.10,
+            max_drawdown=0.08,
+            win_rate=0.58,
+            benchmark_return=0.02,
+            excess_return=0.06,
+            trade_count=50,
+            dominant_regime="BULL",
+        )
+        for i in range(1, 5)
+    ]
+    wf_good = WalkForwardResult(
+        start_date="2023-01-03",
+        end_date="2025-12-31",
+        window_mode="expanding",
+        train_days=252,
+        test_days=126,
+        step_days=126,
+        fill_mode="next_open",
+        profile_name="aggressive",
+        scoring_mode="alpha_static_pit",
+        initial_capital=200000.0,
+        windows=windows_good,
+        stitched_metrics=_make_metrics(),
+        stitched_equity_curve=curve_pos,
+        oos_positive_window_rate=0.75,
+        oos_median_sharpe=1.02,
+        oos_median_calmar=1.10,
+        dsr=0.92,
+        trial_count=3,
+        bootstrap_sharpe=BootstrapSharpeStats(
+            n_obs=259, block_size=10, n_bootstrap=500, prob_positive=0.98, ci_low_95=0.25, ci_high_95=1.80, mean_sharpe=1.04
+        ),
+        is_sharpe_ratio=1.20,
+    )
+
+    # EXCELLENT pass
+    g_exc = evaluate_l4_gate(wf_good)
+    assert g_exc.passed is True
+    assert g_exc.tier == "EXCELLENT"
+    assert g_exc.oos_to_is_sharpe_ratio == pytest.approx(1.05 / 1.20, abs=1e-3)
+
+    # INSUFFICIENT_DATA when windows < 3
+    wf_short = wf_good.model_copy(update={"windows": windows_good[:2]})
+    g_insuf = evaluate_l4_gate(wf_short)
+    assert g_insuf.passed is False
+    assert g_insuf.tier == "INSUFFICIENT_DATA"
+
+    # FAIL on oos_window_consistency
+    wf_bad_win = wf_good.model_copy(update={"oos_positive_window_rate": 0.40, "oos_median_sharpe": 0.45})
+    g_win = evaluate_l4_gate(wf_bad_win)
+    assert g_win.passed is False
+    assert any(c.name == "oos_window_consistency" and not c.passed for c in g_win.checks)
+
+    # FAIL on stitched_oos_quality (excess <= 0)
+    wf_bad_stitch = wf_good.model_copy(update={"stitched_metrics": _make_metrics(excess_return=-0.05, sharpe_ratio=0.40)})
+    g_st = evaluate_l4_gate(wf_bad_stitch)
+    assert g_st.passed is False
+    assert any(c.name == "stitched_oos_quality" and not c.passed for c in g_st.checks)
+
+    # FAIL on dsr_multiple_testing
+    wf_bad_dsr = wf_good.model_copy(update={"dsr": 0.42})
+    g_dsr = evaluate_l4_gate(wf_bad_dsr)
+    assert g_dsr.passed is False
+    assert any(c.name == "dsr_multiple_testing" and not c.passed for c in g_dsr.checks)
+
+    # FAIL on bootstrap_sharpe_significance
+    wf_bad_bs = wf_good.model_copy(
+        update={
+            "bootstrap_sharpe": BootstrapSharpeStats(
+                n_obs=259, block_size=10, n_bootstrap=500, prob_positive=0.72, ci_low_95=-0.40, ci_high_95=1.10, mean_sharpe=0.35
+            )
+        }
+    )
+    g_bs = evaluate_l4_gate(wf_bad_bs)
+    assert g_bs.passed is False
+    assert any(c.name == "bootstrap_sharpe_significance" and not c.passed for c in g_bs.checks)
+
+    # FAIL on oos_is_decay_guard (OOS/IS < 50%)
+    wf_bad_decay = wf_good.model_copy(update={"is_sharpe_ratio": 2.50})
+    g_dec = evaluate_l4_gate(wf_bad_decay)
+    assert g_dec.passed is False
+    assert any(c.name == "oos_is_decay_guard" and not c.passed for c in g_dec.checks)
+
+
+def test_l4_walk_forward_end_to_end() -> None:
+    from astock_quant.research.validation import run_walk_forward_validation
+
+    cfg = load_config()
+    cfg.strategy.min_history_bars = 20
+    cfg.strategy.enable_pretrade_gate = False
+    cfg.strategy.scoring_mode = "legacy"
+
+    dates = _biz_dates(date(2024, 1, 2), 140)
+    bench_df = _make_bars_df("SH000300", dates, [3500.0 * (1.0005 ** i) for i in range(140)])
+    s1 = _make_bars_df("SH600519", dates, [100.0 * (1.0025 ** i) for i in range(140)])
+    s2 = _make_bars_df("SZ000858", dates, [50.0 * (1.002 ** i) for i in range(140)])
+    items = [
+        WatchlistItem(code="SH600519", name="贵州茅台", asset_type=AssetType.STOCK),
+        WatchlistItem(code="SZ000858", name="五粮液", asset_type=AssetType.STOCK),
+    ]
+
+    wf = run_walk_forward_validation(
+        items=items,
+        bars_by_code={"SH600519": s1, "SZ000858": s2},
+        benchmark_df=bench_df,
+        config=cfg,
+        start_date=dates[20],
+        end_date=dates[-1],
+        train_days=30,
+        test_days=25,
+        step_days=25,
+        window_mode="expanding",
+        initial_capital=200000.0,
+        fill_mode="next_open",
+        trial_count=2,
+    )
+    assert len(wf.windows) >= 3
+    assert wf.dsr is not None
+    assert wf.trial_count == 2
+    assert wf.bootstrap_sharpe is not None
+    assert wf.bootstrap_sharpe.n_obs > 0
+    assert wf.l4_gate is not None
+    assert wf.l4_gate.fill_mode == "next_open"
+
+
+# ============================================================
+# L5 Gate: Paper Soak & Read-Only Research Evidence Pack
+# ============================================================
+
+
+def test_l5_gate_rules_and_fail_closed_blocks() -> None:
+    from astock_quant.models import PaperSoakSummary
+    from astock_quant.research.evidence_pack import evaluate_l5_gate
+
+    h_cfg = "a" * 64
+    h_ds = "b" * 64
+    soak_exc = PaperSoakSummary(
+        account="paper",
+        start_date="2026-01-05",
+        end_date="2026-03-10",
+        soak_trading_days=42,
+        signal_order_count=20,
+        matched_count=19,
+        partial_count=0,
+        missed_count=1,
+        unplanned_count=0,
+        fill_rate=0.95,
+        manual_skip_rate=0.05,
+        weighted_slippage_bps=12.0,
+        assumed_slippage_bps=10.0,
+        slippage_deviation_bps=2.0,
+    )
+
+    # 1) EXCELLENT pass
+    g_exc = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_exc,
+        experiment_id=7,
+        experiment_dataset_hash=h_ds,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.91,
+    )
+    assert g_exc.passed is True
+    assert g_exc.tier == "EXCELLENT"
+    assert not g_exc.block_reasons
+
+    # 2) PASS (22 days < 40, DSR 0.72 < 0.85, skip 8%, slip dev 7 bps)
+    soak_pass = soak_exc.model_copy(
+        update={
+            "soak_trading_days": 22,
+            "manual_skip_rate": 0.08,
+            "slippage_deviation_bps": 7.0,
+        }
+    )
+    g_pass = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_pass,
+        experiment_id=7,
+        experiment_dataset_hash=h_ds,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.72,
+    )
+    assert g_pass.passed is True
+    assert g_pass.tier == "PASS"
+
+    # 3) INSUFFICIENT_DATA when soak < 20 days (no other hard failures)
+    soak_short = soak_exc.model_copy(update={"soak_trading_days": 12})
+    g_short = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_short,
+        experiment_id=7,
+        experiment_dataset_hash=h_ds,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.90,
+    )
+    assert g_short.passed is False
+    assert g_short.tier == "INSUFFICIENT_DATA"
+
+    # 4) INSUFFICIENT_DATA when experiment is missing (no other hard failures)
+    g_no_exp = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_exc,
+        experiment_id=None,
+    )
+    assert g_no_exp.passed is False
+    assert g_no_exp.tier == "INSUFFICIENT_DATA"
+
+    # 5) FAIL on config_hash_integrity (tampered candidate hash vs experiment hash)
+    g_tamper = evaluate_l5_gate(
+        content_hash="c" * 64,
+        dataset_hash=h_ds,
+        paper_soak=soak_exc,
+        experiment_id=7,
+        experiment_dataset_hash=h_ds,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.90,
+    )
+    assert g_tamper.passed is False
+    assert g_tamper.tier == "FAIL"
+    assert any(c.name == "config_hash_integrity" and not c.passed for c in g_tamper.checks)
+
+    # 6) FAIL on dataset_hash mismatch
+    g_ds = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_exc,
+        experiment_id=7,
+        experiment_dataset_hash="d" * 64,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.90,
+    )
+    assert g_ds.passed is False
+    assert any(c.name == "evidence_experiment_binding" and not c.passed for c in g_ds.checks)
+
+    # 7) FAIL on low DSR
+    g_dsr = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_exc,
+        experiment_id=7,
+        experiment_dataset_hash=h_ds,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.45,
+    )
+    assert g_dsr.passed is False
+    assert any(c.name == "evidence_experiment_binding" and not c.passed for c in g_dsr.checks)
+
+    # 8) FAIL on slippage deviation > 10 bps
+    soak_slip = soak_exc.model_copy(update={"slippage_deviation_bps": 14.5})
+    g_slip = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_slip,
+        experiment_id=7,
+        experiment_dataset_hash=h_ds,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.90,
+    )
+    assert g_slip.passed is False
+    assert any(c.name == "paper_execution_shortfall" and not c.passed for c in g_slip.checks)
+
+    # 9) FAIL on manual skip rate > 10%
+    soak_skip = soak_exc.model_copy(update={"manual_skip_rate": 0.18, "missed_count": 4})
+    g_skip = evaluate_l5_gate(
+        content_hash=h_cfg,
+        dataset_hash=h_ds,
+        paper_soak=soak_skip,
+        experiment_id=7,
+        experiment_dataset_hash=h_ds,
+        experiment_content_hash=h_cfg,
+        experiment_dsr=0.90,
+    )
+    assert g_skip.passed is False
+    assert any(c.name == "paper_manual_discipline" and not c.passed for c in g_skip.checks)
+
+
+def test_l5_evidence_pack_end_to_end(tmp_path: Path) -> None:
+    from astock_quant.models import ExperimentRecord
+    from astock_quant.storage.releases import ReleaseRepository, compute_release_content_hash
+
+    cfg = load_config()
+    cfg.database.path = str(tmp_path / "l5_e2e.db")
+    cfg.database.auto_backup_enabled = False
+    svc = QuantService(cfg)
+    svc.init_workspace(seed_watchlist=True)
+
+    # Seed 22 trading days of paper preclose signal reports + matching fills within ±5 bps slippage
+    soak_dates = _biz_dates(date(2026, 2, 2), 22)
+    svc.db.upsert_watchlist(WatchlistItem(code="SH600519", name="贵州茅台", asset_type=AssetType.STOCK))
+    for idx, dt in enumerate(soak_dates):
+        if idx % 2 == 0:
+            side = "BUY"
+            ref_px = 100.0
+            fill_px = 100.12  # +12 bps vs 10 bps assumed -> +2 bps deviation
+            delta = 100
+        else:
+            side = "SELL"
+            ref_px = 101.0
+            fill_px = 100.88  # +11.9 bps vs 10 bps assumed -> +1.9 bps deviation
+            delta = -100
+        svc.db.save_signal_report(
+            "paper",
+            dt,
+            "preclose",
+            {
+                "account": "paper",
+                "mode": "preclose",
+                "as_of_date": dt,
+                "orders": [
+                    {
+                        "code": "SH600519",
+                        "name": "贵州茅台",
+                        "side": side,
+                        "executable": True,
+                        "delta_shares": delta,
+                        "ref_price": ref_px,
+                    }
+                ],
+            },
+        )
+        svc.record_trade(
+            "paper",
+            dt,
+            "SH600519",
+            OrderSide(side),
+            100,
+            fill_px,
+            override_t1=True,
+        )
+
+    repo = ReleaseRepository(svc.db)
+    draft = repo.get_draft()
+    draft_hash = compute_release_content_hash(
+        draft.strategy_json,
+        draft.profiles_json,
+        draft.universe_spec_json,
+        draft.resolved_universe_json,
+    )
+    ds_ver = svc.db.compute_current_data_version()
+    scoring_mode = str(draft.strategy_json.get("scoring_mode") or svc.config.strategy.scoring_mode)
+
+    # Save a walk_forward experiment bound to current dataset_hash & draft content_hash
+    exp = svc.db.save_experiment(
+        ExperimentRecord(
+            tag="wf_l5_e2e",
+            scoring_mode=scoring_mode,
+            profile_name=str(draft.strategy_json.get("active_profile") or "aggressive"),
+            fill_mode="next_open",
+            start_date="2020-01-02",
+            end_date="2026-01-30",
+            split_type="walk_forward",
+            params={
+                "data_version": ds_ver,
+                "config_content_hash": draft_hash,
+            },
+            metrics={"annual_return": 0.14, "sharpe_ratio": 0.95, "max_drawdown": 0.14},
+            dsr=0.88,
+            trial_count=2,
+        )
+    )
+
+    draft_svc = QuantService.for_draft(svc.db, cfg)
+    pack_ok = draft_svc.build_release_evidence_pack(
+        source="draft",
+        account="paper",
+        start_date=soak_dates[0],
+        end_date=soak_dates[-1],
+        min_soak_days=20,
+    )
+    assert pack_ok.experiment_id == exp.id
+    assert pack_ok.paper_soak.soak_trading_days == 22
+    assert pack_ok.paper_soak.manual_skip_rate == pytest.approx(0.0)
+    assert abs(pack_ok.paper_soak.slippage_deviation_bps) <= 5.0
+    assert pack_ok.l5_gate.passed is True
+    assert pack_ok.l5_gate.tier == "PASS"
+
+    # Tamper with draft strategy config -> content_hash changes -> L5 must Fail-Closed
+    mutated_strategy = dict(draft.strategy_json)
+    mutated_strategy["max_positions"] = int(mutated_strategy.get("max_positions", 8)) + 1
+    repo.save_draft(
+        draft.model_copy(update={"strategy_json": mutated_strategy}),
+        expected_revision=draft.revision,
+    )
+    pack_tampered = draft_svc.build_release_evidence_pack(
+        source="draft",
+        account="paper",
+        start_date=soak_dates[0],
+        end_date=soak_dates[-1],
+        min_soak_days=20,
+    )
+    assert pack_tampered.l5_gate.passed is False
+    assert pack_tampered.l5_gate.tier == "FAIL"
+    assert any(
+        c.name == "config_hash_integrity" and not c.passed
+        for c in pack_tampered.l5_gate.checks
+    )

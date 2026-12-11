@@ -33,6 +33,7 @@ def build_experiment_record(
     trial_count: int = 1,
     notes: str = "",
     data_version: dict[str, Any] | None = None,
+    config_content_hash: str = "",
 ) -> ExperimentRecord:
     """Convert a BacktestResult + active strategy config into a trackable ExperimentRecord with DSR."""
     n_obs, skew, kurt = compute_return_moments(res.equity_curve)
@@ -68,6 +69,8 @@ def build_experiment_record(
     }
     if data_version:
         params["data_version"] = dict(data_version)
+    if str(config_content_hash or "").strip():
+        params["config_content_hash"] = str(config_content_hash).strip()
     metrics = res.metrics.model_dump()
     return ExperimentRecord(
         tag=tag,
@@ -93,6 +96,7 @@ def build_walk_forward_experiment_record(
     trial_count: int = 1,
     notes: str = "",
     data_version: dict[str, Any] | None = None,
+    config_content_hash: str = "",
 ) -> ExperimentRecord:
     """Convert a stitched out-of-sample WalkForwardResult into a DSR-tracked experiment."""
     n_obs, skew, kurt = compute_return_moments(wf.stitched_equity_curve)
@@ -135,6 +139,8 @@ def build_walk_forward_experiment_record(
     }
     if data_version:
         params["data_version"] = dict(data_version)
+    if str(config_content_hash or "").strip():
+        params["config_content_hash"] = str(config_content_hash).strip()
     return ExperimentRecord(
         tag=tag,
         scoring_mode=wf.scoring_mode,

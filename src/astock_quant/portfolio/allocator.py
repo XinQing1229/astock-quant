@@ -1069,7 +1069,8 @@ def allocate_orders(
         )
         target_def_cap = min(def_max_total, max(0.0, 1.0 - regime_cap))
         def_excess = held_defensive_weight - target_def_cap
-        if def_excess > config.strategy.deleverage_deadband and def_excess > 1e-6:
+        eff_def_trim_deadband = max(float(config.strategy.deleverage_deadband), 0.18)
+        if def_excess > eff_def_trim_deadband and def_excess > 1e-6:
             def_held = [
                 pos
                 for pos in summary.positions
@@ -1084,6 +1085,11 @@ def allocate_orders(
                 if def_excess <= 1e-6:
                     break
                 sig = sig_map.get(pos.code)
+                # Preserve trending defensive ETFs (gold/bond/US equity) unless their own trend weakens
+                # or defensive sleeve massively exceeds target in a confirmed BULL market.
+                if sig is not None and float(sig.score) >= 55.0:
+                    if regime.regime != MarketRegime.BULL or def_excess <= 0.30:
+                        continue
                 price = (
                     _ref_price(sig, pos)
                     if sig is not None
@@ -1399,20 +1405,45 @@ def allocate_orders(
                                 next_sell_trigger_price=sig.next_sell_trigger_price,
                             )
                         )
-                    _record_risk_event(
-                        risk_events,
-                        trade_date=sig.trade_date or event_trade_date,
-                        code=sig.code,
-                        rule_name="NO_AVERAGE_DOWN",
-                        action_taken="BLOCK_BUY",
-                        ref_price=price,
-                        notional_amount=round(
-                            max(0.0, active_profile.max_single_weight - current_weight) * total_equity,
-                            2,
-                        ),
-                        detail="" if fast_mode else _NO_AVG_DOWN_REASON,
-                        fast_construct=fast_mode,
+                    # Only record a risk event when portfolio actually has spare cash, exposure budget,
+                    # and headroom exceeding deadband + 1 minimum lot (avoids phantom attribution drag).
+                    eff_single_cap_nad = (
+                        active_profile.max_single_weight if sig.use_market_regime else def_max_single
                     )
+                    single_headroom = max(0.0, eff_single_cap_nad - current_weight)
+                    if sig.use_market_regime:
+                        cur_sleeve_w = sum(
+                            w for c, w in post_sell_weights.items() if post_sell_use_regime.get(c, True)
+                        )
+                        budget_headroom = max(0.0, regime_cap - cur_sleeve_w)
+                    else:
+                        cur_sleeve_w = sum(
+                            w for c, w in post_sell_weights.items() if not post_sell_use_regime.get(c, True)
+                        )
+                        def_cap_nad = min(def_max_total, max(0.0, 1.0 - regime_cap))
+                        budget_headroom = max(0.0, def_cap_nad - cur_sleeve_w)
+                    cash_headroom = (projected_cash / total_equity) if total_equity > 0.0 else 0.0
+                    actual_add_w = min(single_headroom, budget_headroom, cash_headroom)
+                    eff_db_nad = _effective_rebalance_deadband(sig, config)
+                    lot_rule_nad = resolve_lot_rule(sig.code, sig.asset_type)
+                    min_lot_notional_nad = float(lot_rule_nad.min_buy_shares) * price
+                    actual_notional_nad = round(actual_add_w * total_equity, 2)
+                    if (
+                        actual_add_w >= eff_db_nad
+                        and actual_notional_nad >= min_lot_notional_nad
+                        and min_lot_notional_nad > 0.0
+                    ):
+                        _record_risk_event(
+                            risk_events,
+                            trade_date=sig.trade_date or event_trade_date,
+                            code=sig.code,
+                            rule_name="NO_AVERAGE_DOWN",
+                            action_taken="BLOCK_BUY",
+                            ref_price=price,
+                            notional_amount=actual_notional_nad,
+                            detail="" if fast_mode else _NO_AVG_DOWN_REASON,
+                            fast_construct=fast_mode,
+                        )
                     handled_codes.add(sig.code)
                     continue
 
