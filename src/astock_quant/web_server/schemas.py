@@ -33,6 +33,7 @@ from astock_quant.models import (
     ReleaseMeta,
     SignalResult,
     SkipOrderRequest,
+    StrategyLineSummary,
     TradeRecord,
 )
 
@@ -84,13 +85,19 @@ class AdminHealthResponse(BaseModel):
     ops_db_path: str
     quick_check_ok: bool
     schema_version: int
+    active_strategy_key: str = ""
     active_release: ReleaseMeta | None = None
+    strategy_lines: list[StrategyLineSummary] = Field(default_factory=list)
     maintenance: MaintenanceStateDTO
     queued_jobs: int = 0
     running_jobs: int = 0
 
 
 # ---------- P2: Release Center & Draft Governance ----------
+
+
+class ActivateStrategyRequest(BaseModel):
+    note: str = ""
 
 
 class DraftUpdateRequest(BaseModel):
@@ -103,6 +110,7 @@ class DraftUpdateRequest(BaseModel):
 
 class DraftDiffResponse(BaseModel):
     draft_id: str = "default"
+    strategy_key: str = ""
     draft_revision: int
     base_release_id: int
     active_release_id: int
@@ -118,6 +126,7 @@ class PublishReleaseRequest(BaseModel):
     note: str = Field(min_length=1, max_length=500)
     expected_revision: int = Field(ge=1)
     expected_active_release_id: int | None = None
+    activate_strategy: bool = False
     enforce_l5: bool = False
     experiment_id: int | None = None
     min_soak_days: int = Field(default=20, ge=1, le=250)
@@ -411,12 +420,14 @@ __all__ = [
     "RefreshDecisionRequest",
     "RefreshDecisionResponse",
     "ReleaseAuditEntry",
+    "ActivateStrategyRequest",
     "ReleaseEvidencePack",
     "ReleaseMeta",
     "ResetAccountRequest",
     "RollbackReleaseRequest",
     "SignalResult",
     "SkipOrderRequest",
+    "StrategyLineSummary",
     "TradeRecord",
     "export_openapi_schema",
 ]

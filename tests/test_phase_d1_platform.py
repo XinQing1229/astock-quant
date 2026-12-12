@@ -101,7 +101,8 @@ def test_d1_2_pit_limit_rules_and_db_seed(tmp_path: Path) -> None:
     assert resolve_pit_limit_pct("SZ300750", AssetType.STOCK, "2020-08-24", is_st=True, rules=rules) == pytest.approx(0.20)
     assert resolve_pit_limit_pct("SH688981", AssetType.STOCK, "2020-01-02", rules=rules) == pytest.approx(0.20)
     assert resolve_pit_limit_pct("SH600519", AssetType.STOCK, "2026-12-08", rules=rules) == pytest.approx(0.10)
-    assert resolve_pit_limit_pct("SH600519", AssetType.STOCK, "2026-12-08", is_st=True, rules=rules) == pytest.approx(0.05)
+    assert resolve_pit_limit_pct("SH600519", AssetType.STOCK, "2026-07-05", is_st=True, rules=rules) == pytest.approx(0.05)
+    assert resolve_pit_limit_pct("SH600519", AssetType.STOCK, "2026-12-08", is_st=True, rules=rules) == pytest.approx(0.10)
 
 
 def test_d1_3_quarantine_and_fail_closed_daily_workflow(tmp_path: Path) -> None:

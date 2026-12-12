@@ -21,6 +21,7 @@ from astock_quant.models import (
     ReleaseAuditEntry,
     ReleaseEvidencePack,
     ReleaseMeta,
+    StrategyLineSummary,
     WatchlistItem,
 )
 from astock_quant.storage.maintenance import verify_sqlite_file
@@ -32,6 +33,7 @@ from astock_quant.storage.releases import (
 )
 from astock_quant.web_server.common import open_admin_service, open_db, open_queue
 from astock_quant.web_server.schemas import (
+    ActivateStrategyRequest,
     AdminHealthResponse,
     DraftDiffResponse,
     DraftUniverseAddRequest,
@@ -54,18 +56,25 @@ _DEFENSIVE_ETF_CODES = {
 
 @router.get("/health", response_model=AdminHealthResponse)
 def get_admin_health(request: Request) -> AdminHealthResponse:
-    """Return SQLite health, active release metadata, maintenance state, and job counts."""
+    """Return SQLite health, active release metadata, per-strategy lines, maintenance state, and job counts."""
     db_path = request.app.state.db_path
     ops_db_path = request.app.state.ops_db_path
     ok, _ = verify_sqlite_file(db_path, full_check=False)
     db = open_db(request)
     repo = ReleaseRepository(db)
     active_meta: ReleaseMeta | None = None
-    releases = repo.list_releases(limit=50)
-    for r in releases:
-        if r.is_active:
-            active_meta = r
-            break
+    active_sk = ""
+    strategy_lines: list[StrategyLineSummary] = []
+    try:
+        active_sk = repo.get_active_strategy_key()
+        releases = repo.list_releases(limit=50, strategy_key=active_sk)
+        for r in releases:
+            if r.is_global_active or r.is_active:
+                active_meta = r
+                break
+        strategy_lines = repo.list_strategy_lines()
+    except MissingActiveReleaseError:
+        pass
 
     queue = open_queue(request)
     maint = queue.get_maintenance_state()
@@ -78,11 +87,38 @@ def get_admin_health(request: Request) -> AdminHealthResponse:
         ops_db_path=str(ops_db_path),
         quick_check_ok=ok,
         schema_version=db.get_schema_version(),
+        active_strategy_key=active_sk,
         active_release=active_meta,
+        strategy_lines=strategy_lines,
         maintenance=MaintenanceStateDTO(**maint),
         queued_jobs=queued,
         running_jobs=running,
     )
+
+
+@router.get("/strategies", response_model=list[StrategyLineSummary])
+def list_admin_strategies(request: Request) -> list[StrategyLineSummary]:
+    """List all isolated strategy lines with their independent active release & draft status."""
+    db = open_db(request)
+    return ReleaseRepository(db).list_strategy_lines(ensure_registered=True)
+
+
+@router.post("/strategies/{strategy_key}/activate", response_model=ConfigRelease)
+def activate_admin_strategy(
+    request: Request,
+    strategy_key: str,
+    body: ActivateStrategyRequest | None = None,
+) -> ConfigRelease:
+    """Atomically switch the global active production strategy to `strategy_key`."""
+    db = open_db(request)
+    repo = ReleaseRepository(db)
+    note = body.note.strip() if body is not None else ""
+    try:
+        return repo.set_active_strategy(strategy_key, note=note)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/config/schema")
@@ -95,10 +131,11 @@ def get_admin_config_schema() -> dict[str, Any]:
 def get_admin_draft(
     request: Request,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> ConfigDraft:
     db = open_db(request)
     try:
-        return ReleaseRepository(db).get_draft(draft_id=draft_id)
+        return ReleaseRepository(db).get_draft(draft_id=draft_id, strategy_key=strategy_key)
     except MissingActiveReleaseError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -108,11 +145,12 @@ def update_admin_draft(
     request: Request,
     body: DraftUpdateRequest,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> ConfigDraft:
     db = open_db(request)
     repo = ReleaseRepository(db)
     try:
-        current = repo.get_draft(draft_id=draft_id)
+        current = repo.get_draft(draft_id=draft_id, strategy_key=strategy_key)
     except MissingActiveReleaseError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -137,10 +175,11 @@ def update_admin_draft(
 def reset_admin_draft(
     request: Request,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> ConfigDraft:
     db = open_db(request)
     try:
-        return ReleaseRepository(db).reset_draft(draft_id=draft_id)
+        return ReleaseRepository(db).reset_draft(draft_id=draft_id, strategy_key=strategy_key)
     except MissingActiveReleaseError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -149,12 +188,14 @@ def reset_admin_draft(
 def get_admin_draft_diff(
     request: Request,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> DraftDiffResponse:
     db = open_db(request)
     repo = ReleaseRepository(db)
     try:
-        active = repo.get_active_release()
-        draft = repo.get_draft(draft_id=draft_id)
+        _, eff_sk = repo.resolve_draft_key(draft_id=draft_id, strategy_key=strategy_key)
+        active = repo.get_active_release(strategy_key=eff_sk)
+        draft = repo.get_draft(draft_id=draft_id, strategy_key=eff_sk)
     except MissingActiveReleaseError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -181,6 +222,7 @@ def get_admin_draft_diff(
 
     return DraftDiffResponse(
         draft_id=draft.draft_id,
+        strategy_key=draft.strategy_key,
         draft_revision=draft.revision,
         base_release_id=draft.base_release_id,
         active_release_id=active.release_id,
@@ -197,19 +239,26 @@ def get_admin_draft_diff(
 def list_admin_releases(
     request: Request,
     limit: int = Query(50, ge=1, le=200),
+    strategy_key: str | None = Query(None),
+    all_strategies: bool = Query(False),
 ) -> list[ReleaseMeta]:
-    """List immutable configuration releases ordered newest-first."""
+    """List immutable configuration releases ordered newest-first (per-strategy by default)."""
     db = open_db(request)
-    return ReleaseRepository(db).list_releases(limit=limit)
+    return ReleaseRepository(db).list_releases(
+        limit=limit,
+        strategy_key=strategy_key,
+        all_strategies=all_strategies,
+    )
 
 
 @router.get("/releases/audit", response_model=list[ReleaseAuditEntry])
 def list_admin_release_audit(
     request: Request,
     limit: int = Query(100, ge=1, le=500),
+    strategy_key: str | None = Query(None),
 ) -> list[ReleaseAuditEntry]:
     db = open_db(request)
-    return ReleaseRepository(db).list_audit_log(limit=limit)
+    return ReleaseRepository(db).list_audit_log(limit=limit, strategy_key=strategy_key)
 
 
 @router.get("/releases/l5-gate", response_model=ReleaseEvidencePack)
@@ -217,6 +266,7 @@ def get_admin_release_l5_gate(
     request: Request,
     source: Literal["draft", "release"] = Query("draft"),
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
     release_id: int | None = Query(None),
     experiment_id: int | None = Query(None),
     account: str = Query("paper"),
@@ -226,11 +276,14 @@ def get_admin_release_l5_gate(
 ) -> ReleaseEvidencePack:
     """Build read-only L5 Research Evidence Pack & Paper Soak gate evaluation."""
     db = open_db(request)
-    svc = open_admin_service(request, db=db, source=source, draft_id=draft_id)
+    svc = open_admin_service(
+        request, db=db, source=source, draft_id=draft_id, strategy_key=strategy_key
+    )
     try:
         return svc.build_release_evidence_pack(
             source=source,
             draft_id=draft_id,
+            strategy_key=strategy_key,
             release_id=release_id,
             experiment_id=experiment_id,
             account=account,
@@ -247,15 +300,19 @@ def publish_admin_release(
     request: Request,
     body: PublishReleaseRequest,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> ConfigRelease:
     db = open_db(request)
     repo = ReleaseRepository(db)
     if body.enforce_l5:
-        svc = open_admin_service(request, db=db, source="draft", draft_id=draft_id)
+        svc = open_admin_service(
+            request, db=db, source="draft", draft_id=draft_id, strategy_key=strategy_key
+        )
         try:
             pack = svc.build_release_evidence_pack(
                 source="draft",
                 draft_id=draft_id,
+                strategy_key=strategy_key,
                 experiment_id=body.experiment_id,
                 min_soak_days=body.min_soak_days,
             )
@@ -269,6 +326,8 @@ def publish_admin_release(
             expected_revision=body.expected_revision,
             expected_active_release_id=body.expected_active_release_id,
             draft_id=draft_id,
+            strategy_key=strategy_key,
+            activate_strategy=body.activate_strategy,
         )
     except RevisionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -312,6 +371,7 @@ def add_draft_universe_symbol(
     request: Request,
     body: DraftUniverseAddRequest,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> ConfigDraft:
     db = open_db(request)
     repo = ReleaseRepository(db)
@@ -349,7 +409,10 @@ def add_draft_universe_symbol(
         benchmark_code=norm_bm,
     )
 
-    draft = repo.get_draft(draft_id=draft_id)
+    try:
+        draft = repo.get_draft(draft_id=draft_id, strategy_key=strategy_key)
+    except MissingActiveReleaseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     new_items = [
         dict(it) for it in draft.resolved_universe_json if str(it.get("code", "")) != norm
     ]
@@ -381,6 +444,7 @@ def remove_draft_universe_symbol(
     request: Request,
     body: DraftUniverseRemoveRequest,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> ConfigDraft:
     db = open_db(request)
     repo = ReleaseRepository(db)
@@ -389,7 +453,10 @@ def remove_draft_universe_symbol(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"无效标的编码: {exc}") from exc
 
-    draft = repo.get_draft(draft_id=draft_id)
+    try:
+        draft = repo.get_draft(draft_id=draft_id, strategy_key=strategy_key)
+    except MissingActiveReleaseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     new_items = [
         dict(it) for it in draft.resolved_universe_json if str(it.get("code", "")) != norm
     ]
@@ -410,6 +477,7 @@ def toggle_draft_universe_regime(
     request: Request,
     body: DraftUniverseToggleRegimeRequest,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> ConfigDraft:
     db = open_db(request)
     repo = ReleaseRepository(db)
@@ -418,7 +486,10 @@ def toggle_draft_universe_regime(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"无效标的编码: {exc}") from exc
 
-    draft = repo.get_draft(draft_id=draft_id)
+    try:
+        draft = repo.get_draft(draft_id=draft_id, strategy_key=strategy_key)
+    except MissingActiveReleaseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     found = False
     new_items: list[dict[str, Any]] = []
     for raw in draft.resolved_universe_json:
@@ -450,10 +521,14 @@ def decouple_draft_universe_etfs(
     request: Request,
     body: DraftUniverseDecoupleEtfsRequest,
     draft_id: str = Query("default"),
+    strategy_key: str | None = Query(None),
 ) -> DraftUniverseDecoupleResponse:
     db = open_db(request)
     repo = ReleaseRepository(db)
-    draft = repo.get_draft(draft_id=draft_id)
+    try:
+        draft = repo.get_draft(draft_id=draft_id, strategy_key=strategy_key)
+    except MissingActiveReleaseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     new_items: list[dict[str, Any]] = []
     removed_count = 0

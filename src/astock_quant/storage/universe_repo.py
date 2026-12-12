@@ -262,6 +262,11 @@ class UniverseMetaRepoMixin:
     def upsert_universe_snapshots(self, rows: list[UniverseSnapshotRow]) -> int:
         if not rows:
             return 0
+        from astock_quant.data.quality import validate_universe_snapshots_contract
+
+        valid_rows, _ = validate_universe_snapshots_contract(rows)
+        if not valid_rows:
+            return 0
         now = _now_iso()
         payload = [
             (
@@ -275,7 +280,7 @@ class UniverseMetaRepoMixin:
                 r.industry,
                 r.updated_at or now,
             )
-            for r in rows
+            for r in valid_rows
         ]
         with self.transaction() as conn:
             conn.executemany(
@@ -970,3 +975,41 @@ class UniverseMetaRepoMixin:
                 params,
             ).fetchall()
         return [_to_ev(r) for r in rows]
+
+    def list_pit_earnings_forecasts(
+        self,
+        *,
+        codes: list[str] | None = None,
+        end_announce_date: str | None = None,
+    ) -> list[dict[str, object]]:
+        """Load historical PIT earnings forecasts ordered by (code, announce_date, report_date)."""
+        sql = (
+            "SELECT code, report_date, announce_date, forecast_type, "
+            "change_min_pct, change_max_pct FROM earnings_forecasts WHERE 1=1"
+        )
+        params: list[object] = []
+        if end_announce_date:
+            sql += " AND announce_date <= ?"
+            params.append(str(end_announce_date)[:10])
+        if codes:
+            unique_codes = list(dict.fromkeys(c for c in codes if c))
+            if not unique_codes:
+                return []
+            out: list[dict[str, object]] = []
+            chunk_size = 400
+            with self._read_conn() as conn:
+                for i in range(0, len(unique_codes), chunk_size):
+                    chunk = unique_codes[i : i + chunk_size]
+                    ph = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"{sql} AND code IN ({ph}) ORDER BY code ASC, announce_date ASC, report_date ASC",
+                        [*params, *chunk],
+                    ).fetchall()
+                    out.extend(dict(r) for r in rows)
+            return out
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                f"{sql} ORDER BY code ASC, announce_date ASC, report_date ASC",
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]

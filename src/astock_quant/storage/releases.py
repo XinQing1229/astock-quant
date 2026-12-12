@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,17 +18,19 @@ from astock_quant.config import (
     UniverseConfig,
     _deep_merge,
 )
+from astock_quant.core.time_utils import now_cn_iso
 from astock_quant.models import (
-    AssetType,
     ConfigDraft,
     ConfigRelease,
     DraftDiffItem,
     InstrumentMeta,
     ReleaseAuditEntry,
     ReleaseMeta,
+    StrategyLineSummary,
     WatchlistItem,
 )
-from astock_quant.core.time_utils import now_cn_iso
+
+_VERSION_NUM_RE = re.compile(r"^v(\d+)$")
 
 
 class MissingActiveReleaseError(RuntimeError):
@@ -83,22 +86,72 @@ def _flatten_dict(data: Any, prefix: str = "") -> dict[str, Any]:
     return out
 
 
+def _get_registered_strategy_specs() -> list[tuple[str, str, dict[str, Any]]]:
+    try:
+        from astock_quant.strategy.bootstrap import bootstrap_strategies
+        from astock_quant.strategy.models.base import ALPHA_MODEL_REGISTRY
+
+        bootstrap_strategies()
+        return [
+            (spec.name, spec.label, dict(spec.default_overrides))
+            for spec in ALPHA_MODEL_REGISTRY.list_specs()
+        ]
+    except Exception:
+        return [
+            ("alpha_static_pit", "PIT基本面静态 (alpha_static_pit)", {}),
+            ("alpha_static", "静态纯量价 (alpha_static)", {}),
+            ("alpha_ml", "机器学习 (alpha_ml)", {}),
+        ]
+
+
+def _apply_model_overrides_to_payload(
+    strategy_json: dict[str, Any],
+    universe_spec_json: dict[str, Any],
+    strategy_key: str,
+    spec_overrides: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    strat_copy = json.loads(json.dumps(strategy_json))
+    univ_copy = json.loads(json.dumps(universe_spec_json))
+    merged_ov: dict[str, Any] = dict(spec_overrides or {})
+    raw_model_ov = (strategy_json.get("model_overrides") or {}).get(strategy_key)
+    if isinstance(raw_model_ov, dict):
+        merged_ov.update(raw_model_ov)
+    strat_fields = set(StrategyConfig.model_fields.keys())
+    univ_fields = set(UniverseConfig.model_fields.keys())
+    for k, v in merged_ov.items():
+        if k in strat_copy or k in strat_fields:
+            strat_copy[k] = v
+        elif k in univ_copy or k in univ_fields:
+            univ_copy[k] = v
+    strat_copy["scoring_mode"] = strategy_key
+    strat_copy["model_overrides"] = {}
+    return strat_copy, univ_copy
+
+
 class ReleaseRepository:
-    """SQLite persistence & governance repository for config_releases, config_drafts, and audit log."""
+    """SQLite persistence & governance repository for per-strategy config_releases, config_drafts, and audit log."""
 
     def __init__(self, db) -> None:
         self.db = db
 
     @staticmethod
     def _row_to_release(row) -> ConfigRelease:
+        strat_json = json.loads(row["strategy_json"])
+        keys = row.keys() if hasattr(row, "keys") else ()
+        sk = (
+            str(row["strategy_key"])
+            if "strategy_key" in keys and row["strategy_key"]
+            else str(strat_json.get("scoring_mode") or "alpha_static_pit")
+        )
         return ConfigRelease(
             release_id=int(row["release_id"]),
+            strategy_key=sk,
             version_tag=str(row["version_tag"]),
             parent_release_id=(
                 int(row["parent_release_id"]) if row["parent_release_id"] is not None else None
             ),
             content_hash=str(row["content_hash"]),
-            strategy_json=json.loads(row["strategy_json"]),
+            strategy_json=strat_json,
             profiles_json=json.loads(row["profiles_json"]),
             universe_spec_json=json.loads(row["universe_spec_json"]),
             resolved_universe_json=json.loads(row["resolved_universe_json"]),
@@ -108,18 +161,159 @@ class ReleaseRepository:
 
     @staticmethod
     def _row_to_draft(row) -> ConfigDraft:
+        strat_json = json.loads(row["strategy_json"])
+        keys = row.keys() if hasattr(row, "keys") else ()
+        sk = (
+            str(row["strategy_key"])
+            if "strategy_key" in keys and row["strategy_key"]
+            else str(strat_json.get("scoring_mode") or "alpha_static_pit")
+        )
         return ConfigDraft(
             draft_id=str(row["draft_id"]),
+            strategy_key=sk,
             base_release_id=int(row["base_release_id"]),
             revision=int(row["revision"]),
-            strategy_json=json.loads(row["strategy_json"]),
+            strategy_json=strat_json,
             profiles_json=json.loads(row["profiles_json"]),
             universe_spec_json=json.loads(row["universe_spec_json"]),
             resolved_universe_json=json.loads(row["resolved_universe_json"]),
             updated_at=str(row["updated_at"]),
         )
 
-    def get_active_release_id(self) -> int | None:
+    def get_active_strategy_key(self) -> str:
+        raw = self.db.get_meta("active_strategy_key")
+        if raw and str(raw).strip():
+            return str(raw).strip()
+        active_id = self.get_active_release_id()
+        if active_id is not None:
+            rel = self.get_release(active_id)
+            if rel is not None and rel.strategy_key:
+                return rel.strategy_key
+        return "alpha_static_pit"
+
+    def has_strategy(self, strategy_key: str) -> bool:
+        clean = str(strategy_key or "").strip()
+        if not clean:
+            return False
+        with self.db._read_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM config_releases WHERE strategy_key = ? LIMIT 1",
+                (clean,),
+            ).fetchone()
+        if row is not None:
+            return True
+        return any(name == clean for name, _, _ in _get_registered_strategy_specs())
+
+    def ensure_strategy_line(self, strategy_key: str) -> ConfigRelease | None:
+        """Lazily seed a v1 release + draft for a registered strategy if DB is already bootstrapped."""
+        sk = str(strategy_key or "").strip()
+        if not sk:
+            return None
+        existing_id = self.get_active_release_id(strategy_key=sk)
+        if existing_id is not None:
+            return self.get_release(existing_id)
+
+        specs = _get_registered_strategy_specs()
+        spec_ov_map = {name: ov for name, _, ov in specs}
+        if sk not in spec_ov_map:
+            return None
+
+        global_active_id = self.get_active_release_id()
+        if global_active_id is None:
+            return None
+        base_rel = self.get_release(global_active_id)
+        if base_rel is None:
+            return None
+
+        strat_json, univ_json = _apply_model_overrides_to_payload(
+            base_rel.strategy_json,
+            base_rel.universe_spec_json,
+            sk,
+            spec_ov_map.get(sk, {}),
+        )
+        c_hash = compute_release_content_hash(
+            strat_json,
+            base_rel.profiles_json,
+            univ_json,
+            base_rel.resolved_universe_json,
+        )
+        now = now_cn_iso()
+        strat_s = json.dumps(strat_json, ensure_ascii=False)
+        prof_s = json.dumps(base_rel.profiles_json, ensure_ascii=False)
+        univ_s = json.dumps(univ_json, ensure_ascii=False)
+        res_u_s = json.dumps(base_rel.resolved_universe_json, ensure_ascii=False)
+
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT release_id FROM config_releases WHERE strategy_key = ? ORDER BY release_id DESC LIMIT 1",
+                (sk,),
+            ).fetchone()
+            if row is not None:
+                rid = int(row["release_id"])
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO config_releases (
+                        strategy_key, version_tag, parent_release_id, content_hash,
+                        strategy_json, profiles_json, universe_spec_json,
+                        resolved_universe_json, note, created_at
+                    ) VALUES (?, 'v1', NULL, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sk,
+                        c_hash,
+                        strat_s,
+                        prof_s,
+                        univ_s,
+                        res_u_s,
+                        f"多策略独立初始化 ({sk})",
+                        now,
+                    ),
+                )
+                rid = int(cur.lastrowid)
+                conn.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (f"active_release_id:{sk}", str(rid)),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO release_audit_log (action, strategy_key, from_release_id, to_release_id, note, created_at)
+                    VALUES ('publish', ?, NULL, ?, ?, ?)
+                    """,
+                    (sk, rid, f"Auto-seed v1 ({sk})", now),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO config_drafts (
+                        draft_id, strategy_key, base_release_id, revision, strategy_json,
+                        profiles_json, universe_spec_json, resolved_universe_json, updated_at
+                    ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+                    """,
+                    (sk, sk, rid, strat_s, prof_s, univ_s, res_u_s, now),
+                )
+        return self.get_release(rid)
+
+    def get_active_release_id(self, strategy_key: str | None = None) -> int | None:
+        if strategy_key is not None and str(strategy_key).strip():
+            sk = str(strategy_key).strip()
+            raw = self.db.get_meta(f"active_release_id:{sk}")
+            if raw is not None and str(raw).strip():
+                try:
+                    return int(str(raw).strip())
+                except ValueError:
+                    pass
+            with self.db._read_conn() as conn:
+                row = conn.execute(
+                    "SELECT MAX(release_id) AS rid FROM config_releases WHERE strategy_key = ?",
+                    (sk,),
+                ).fetchone()
+            if row and row["rid"] is not None:
+                return int(row["rid"])
+            return None
+
         raw = self.db.get_meta("active_release_id")
         if raw is None or not str(raw).strip():
             return None
@@ -136,11 +330,19 @@ class ReleaseRepository:
             ).fetchone()
         return self._row_to_release(row) if row else None
 
-    def get_active_release(self) -> ConfigRelease:
-        active_id = self.get_active_release_id()
+    def get_active_release(self, strategy_key: str | None = None) -> ConfigRelease:
+        active_id = self.get_active_release_id(strategy_key=strategy_key)
+        if active_id is None and strategy_key and str(strategy_key).strip():
+            seeded = self.ensure_strategy_line(str(strategy_key).strip())
+            if seeded is not None:
+                return seeded
         if active_id is None:
+            if strategy_key:
+                raise MissingActiveReleaseError(
+                    f"策略 {strategy_key} 尚未配置活跃发布版本。"
+                )
             raise MissingActiveReleaseError(
-                "未配置 active_release_id；请先运行 Schema v8 初始化引导（bootstrap_initial_release）。"
+                "未配置 active_release_id；请先运行初始化引导（bootstrap_initial_release）。"
             )
         release = self.get_release(active_id)
         if release is None:
@@ -149,26 +351,143 @@ class ReleaseRepository:
             )
         return release
 
-    def list_releases(self, limit: int = 50) -> list[ReleaseMeta]:
-        active_id = self.get_active_release_id()
-        with self.db._read_conn() as conn:
-            rows = conn.execute(
+    def set_active_strategy(self, strategy_key: str, note: str = "") -> ConfigRelease:
+        """Atomically switch the global active production strategy to `strategy_key`'s active release."""
+        sk = str(strategy_key or "").strip()
+        if not sk:
+            raise ValueError("strategy_key 不能为空")
+        self.ensure_strategy_line(sk)
+        now = now_cn_iso()
+        with self.db.transaction() as conn:
+            meta_sk = conn.execute(
+                "SELECT value FROM app_meta WHERE key = ?",
+                (f"active_release_id:{sk}",),
+            ).fetchone()
+            target_rid: int | None = None
+            if meta_sk and str(meta_sk["value"]).strip().isdigit():
+                target_rid = int(str(meta_sk["value"]).strip())
+            if target_rid is None:
+                latest_row = conn.execute(
+                    "SELECT release_id FROM config_releases WHERE strategy_key = ? ORDER BY release_id DESC LIMIT 1",
+                    (sk,),
+                ).fetchone()
+                if latest_row is not None:
+                    target_rid = int(latest_row["release_id"])
+            if target_rid is None:
+                raise KeyError(f"策略 {sk} 不存在已发布版本，无法切换为生产策略。")
+
+            target_row = conn.execute(
+                "SELECT * FROM config_releases WHERE release_id = ?",
+                (target_rid,),
+            ).fetchone()
+            if target_row is None:
+                raise KeyError(f"策略 {sk} 的活跃版本 #{target_rid} 不存在。")
+
+            prev_row = conn.execute(
+                "SELECT value FROM app_meta WHERE key = 'active_release_id'"
+            ).fetchone()
+            prev_rid = (
+                int(prev_row["value"])
+                if (prev_row and str(prev_row["value"]).strip().isdigit())
+                else None
+            )
+
+            conn.execute(
                 """
-                SELECT release_id, version_tag, parent_release_id, content_hash,
-                       resolved_universe_json, note, created_at
-                FROM config_releases
-                ORDER BY release_id DESC
-                LIMIT ?
+                INSERT INTO app_meta (key, value) VALUES ('active_strategy_key', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
-                (max(1, int(limit)),),
+                (sk,),
+            )
+            conn.execute(
+                """
+                INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(target_rid),),
+            )
+            conn.execute(
+                """
+                INSERT INTO app_meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (f"active_release_id:{sk}", str(target_rid)),
+            )
+            conn.execute(
+                """
+                INSERT INTO release_audit_log (action, strategy_key, from_release_id, to_release_id, note, created_at)
+                VALUES ('switch_strategy', ?, ?, ?, ?, ?)
+                """,
+                (sk, prev_rid, target_rid, str(note or f"切换生产策略至 {sk}"), now),
+            )
+        return self._row_to_release(target_row)
+
+    def list_releases(
+        self,
+        limit: int = 50,
+        *,
+        strategy_key: str | None = None,
+        all_strategies: bool = False,
+    ) -> list[ReleaseMeta]:
+        global_active_id = self.get_active_release_id()
+        eff_sk = None if all_strategies else (
+            str(strategy_key).strip()
+            if strategy_key is not None and str(strategy_key).strip()
+            else self.get_active_strategy_key()
+        )
+
+        with self.db._read_conn() as conn:
+            if eff_sk is None:
+                rows = conn.execute(
+                    """
+                    SELECT release_id, strategy_key, version_tag, parent_release_id, content_hash,
+                           resolved_universe_json, note, created_at
+                    FROM config_releases
+                    ORDER BY release_id DESC
+                    LIMIT ?
+                    """,
+                    (max(1, int(limit)),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT release_id, strategy_key, version_tag, parent_release_id, content_hash,
+                           resolved_universe_json, note, created_at
+                    FROM config_releases
+                    WHERE strategy_key = ?
+                    ORDER BY release_id DESC
+                    LIMIT ?
+                    """,
+                    (eff_sk, max(1, int(limit))),
+                ).fetchall()
+            meta_rows = conn.execute(
+                "SELECT key, value FROM app_meta WHERE key LIKE 'active_release_id:%'"
             ).fetchall()
+            latest_rows = conn.execute(
+                "SELECT strategy_key, MAX(release_id) AS rid FROM config_releases GROUP BY strategy_key"
+            ).fetchall()
+
+        active_by_sk: dict[str, int | None] = {
+            str(r["strategy_key"]): int(r["rid"])
+            for r in latest_rows
+            if r["strategy_key"] and r["rid"] is not None
+        }
+        prefix = "active_release_id:"
+        for mr in meta_rows:
+            k_str = str(mr["key"] or "")
+            v_str = str(mr["value"] or "").strip()
+            if k_str.startswith(prefix) and v_str.isdigit():
+                active_by_sk[k_str[len(prefix):]] = int(v_str)
+
         out: list[ReleaseMeta] = []
         for r in rows:
             rid = int(r["release_id"])
+            sk = str(r["strategy_key"] or "alpha_static_pit")
             universe = json.loads(r["resolved_universe_json"])
             out.append(
                 ReleaseMeta(
                     release_id=rid,
+                    strategy_key=sk,
                     version_tag=str(r["version_tag"]),
                     parent_release_id=(
                         int(r["parent_release_id"])
@@ -178,26 +497,45 @@ class ReleaseRepository:
                     content_hash=str(r["content_hash"]),
                     note=str(r["note"]),
                     created_at=str(r["created_at"]),
-                    is_active=(rid == active_id),
+                    is_active=(rid == active_by_sk[sk]),
+                    is_global_active=(rid == global_active_id),
                     universe_count=len(universe),
                 )
             )
         return out
 
-    def list_audit_log(self, limit: int = 100) -> list[ReleaseAuditEntry]:
+    def list_audit_log(
+        self,
+        limit: int = 100,
+        *,
+        strategy_key: str | None = None,
+    ) -> list[ReleaseAuditEntry]:
         with self.db._read_conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT audit_id, action, from_release_id, to_release_id, note, created_at
-                FROM release_audit_log
-                ORDER BY audit_id DESC
-                LIMIT ?
-                """,
-                (max(1, int(limit)),),
-            ).fetchall()
+            if strategy_key is not None and str(strategy_key).strip():
+                rows = conn.execute(
+                    """
+                    SELECT audit_id, strategy_key, action, from_release_id, to_release_id, note, created_at
+                    FROM release_audit_log
+                    WHERE strategy_key = ?
+                    ORDER BY audit_id DESC
+                    LIMIT ?
+                    """,
+                    (str(strategy_key).strip(), max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT audit_id, strategy_key, action, from_release_id, to_release_id, note, created_at
+                    FROM release_audit_log
+                    ORDER BY audit_id DESC
+                    LIMIT ?
+                    """,
+                    (max(1, int(limit)),),
+                ).fetchall()
         return [
             ReleaseAuditEntry(
                 audit_id=int(r["audit_id"]),
+                strategy_key=str(r["strategy_key"] or ""),
                 action=str(r["action"]),
                 from_release_id=(
                     int(r["from_release_id"]) if r["from_release_id"] is not None else None
@@ -209,19 +547,101 @@ class ReleaseRepository:
             for r in rows
         ]
 
-    def get_draft(self, draft_id: str = "default") -> ConfigDraft:
+    def list_strategy_lines(self, *, ensure_registered: bool = False) -> list[StrategyLineSummary]:
+        """Return per-strategy summary across all registered & persisted strategy lines."""
+        active_sk = self.get_active_strategy_key()
+        specs = _get_registered_strategy_specs()
+        label_map = {name: label for name, label, _ in specs}
+        ordered_keys: list[str] = [name for name, _, _ in specs]
+
+        if ensure_registered and self.get_active_release_id() is not None:
+            for name in ordered_keys:
+                self.ensure_strategy_line(name)
+
+        with self.db._read_conn() as conn:
+            db_keys = [
+                str(r["strategy_key"])
+                for r in conn.execute(
+                    "SELECT DISTINCT strategy_key FROM config_releases ORDER BY strategy_key ASC"
+                ).fetchall()
+                if r["strategy_key"]
+            ]
+            rel_counts = {
+                str(r["strategy_key"]): int(r["cnt"])
+                for r in conn.execute(
+                    "SELECT strategy_key, COUNT(*) AS cnt FROM config_releases GROUP BY strategy_key"
+                ).fetchall()
+            }
+
+        for k in db_keys:
+            if k not in ordered_keys:
+                ordered_keys.append(k)
+
+        summaries: list[StrategyLineSummary] = []
+        for sk in ordered_keys:
+            if sk not in rel_counts:
+                continue
+            active_rel = self.get_active_release(strategy_key=sk)
+            draft = self.get_draft(strategy_key=sk)
+            diffs = self.compute_draft_diff(draft, active_rel)
+            summaries.append(
+                StrategyLineSummary(
+                    strategy_key=sk,
+                    label=label_map.get(sk, sk),
+                    is_active_strategy=(sk == active_sk),
+                    active_release_id=active_rel.release_id,
+                    active_version_tag=active_rel.version_tag,
+                    active_content_hash=active_rel.content_hash,
+                    draft_id=draft.draft_id,
+                    draft_revision=draft.revision,
+                    draft_changes_count=len(diffs),
+                    release_count=rel_counts.get(sk, 0),
+                    universe_count=len(active_rel.resolved_universe_json),
+                    updated_at=draft.updated_at or active_rel.created_at,
+                )
+            )
+        # Keep active production strategy first for UX clarity
+        summaries.sort(key=lambda s: (0 if s.is_active_strategy else 1))
+        return summaries
+
+    def resolve_draft_key(
+        self,
+        draft_id: str = "default",
+        strategy_key: str | None = None,
+    ) -> tuple[str, str]:
+        """Resolve (canonical_draft_id, strategy_key) preserving legacy 'default' alias."""
+        clean_sk = str(strategy_key or "").strip()
+        clean_did = str(draft_id or "default").strip() or "default"
+        if clean_sk:
+            return (clean_sk if clean_did == "default" else clean_did), clean_sk
+        if clean_did == "default":
+            sk = self.get_active_strategy_key()
+            return sk, sk
+        if self.has_strategy(clean_did):
+            return clean_did, clean_did
+        return clean_did, self.get_active_strategy_key()
+
+    def get_draft(
+        self,
+        draft_id: str = "default",
+        *,
+        strategy_key: str | None = None,
+    ) -> ConfigDraft:
+        canonical_id, eff_sk = self.resolve_draft_key(draft_id=draft_id, strategy_key=strategy_key)
         with self.db._read_conn() as conn:
             row = conn.execute(
                 "SELECT * FROM config_drafts WHERE draft_id = ?",
-                (draft_id,),
+                (canonical_id,),
             ).fetchone()
         if row:
             return self._row_to_draft(row)
-        # Auto-seed draft from active release if absent
-        active = self.get_active_release()
+
+        # Auto-seed draft from that strategy's active release if absent
+        active = self.get_active_release(strategy_key=eff_sk)
         now = now_cn_iso()
         draft = ConfigDraft(
-            draft_id=draft_id,
+            draft_id=canonical_id,
+            strategy_key=eff_sk,
             base_release_id=active.release_id,
             revision=1,
             strategy_json=dict(active.strategy_json),
@@ -234,12 +654,13 @@ class ReleaseRepository:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO config_drafts (
-                    draft_id, base_release_id, revision, strategy_json,
+                    draft_id, strategy_key, base_release_id, revision, strategy_json,
                     profiles_json, universe_spec_json, resolved_universe_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     draft.draft_id,
+                    draft.strategy_key,
                     draft.base_release_id,
                     draft.revision,
                     json.dumps(draft.strategy_json, ensure_ascii=False),
@@ -249,13 +670,16 @@ class ReleaseRepository:
                     draft.updated_at,
                 ),
             )
-        return self.get_draft(draft_id=draft_id)
+        return self.get_draft(draft_id=canonical_id, strategy_key=eff_sk)
 
     def save_draft(self, draft: ConfigDraft, expected_revision: int) -> ConfigDraft:
         now = now_cn_iso()
+        strat_payload = dict(draft.strategy_json)
+        if draft.strategy_key and self.has_strategy(draft.strategy_key):
+            strat_payload["scoring_mode"] = draft.strategy_key
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT revision FROM config_drafts WHERE draft_id = ?",
+                "SELECT revision, strategy_key FROM config_drafts WHERE draft_id = ?",
                 (draft.draft_id,),
             ).fetchone()
             if row is None:
@@ -265,11 +689,13 @@ class ReleaseRepository:
                 raise RevisionConflictError(
                     f"草稿版本冲突: expected_revision={expected_revision}, actual={current_rev}"
                 )
+            eff_sk = str(draft.strategy_key or row["strategy_key"] or strat_payload.get("scoring_mode") or "alpha_static_pit")
             new_rev = current_rev + 1
             conn.execute(
                 """
                 UPDATE config_drafts
-                SET base_release_id = ?,
+                SET strategy_key = ?,
+                    base_release_id = ?,
                     revision = ?,
                     strategy_json = ?,
                     profiles_json = ?,
@@ -279,9 +705,10 @@ class ReleaseRepository:
                 WHERE draft_id = ? AND revision = ?
                 """,
                 (
+                    eff_sk,
                     int(draft.base_release_id),
                     new_rev,
-                    json.dumps(draft.strategy_json, ensure_ascii=False),
+                    json.dumps(strat_payload, ensure_ascii=False),
                     json.dumps(draft.profiles_json, ensure_ascii=False),
                     json.dumps(draft.universe_spec_json, ensure_ascii=False),
                     json.dumps(draft.resolved_universe_json, ensure_ascii=False),
@@ -290,24 +717,38 @@ class ReleaseRepository:
                     current_rev,
                 ),
             )
-        return draft.model_copy(update={"revision": new_rev, "updated_at": now})
+        return draft.model_copy(
+            update={
+                "strategy_key": eff_sk,
+                "strategy_json": strat_payload,
+                "revision": new_rev,
+                "updated_at": now,
+            }
+        )
 
-    def reset_draft(self, draft_id: str = "default") -> ConfigDraft:
-        active = self.get_active_release()
+    def reset_draft(
+        self,
+        draft_id: str = "default",
+        *,
+        strategy_key: str | None = None,
+    ) -> ConfigDraft:
+        canonical_id, eff_sk = self.resolve_draft_key(draft_id=draft_id, strategy_key=strategy_key)
+        active = self.get_active_release(strategy_key=eff_sk)
         now = now_cn_iso()
         with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT revision FROM config_drafts WHERE draft_id = ?",
-                (draft_id,),
+                (canonical_id,),
             ).fetchone()
             new_rev = int(row["revision"]) + 1 if row else 1
             conn.execute(
                 """
                 INSERT INTO config_drafts (
-                    draft_id, base_release_id, revision, strategy_json,
+                    draft_id, strategy_key, base_release_id, revision, strategy_json,
                     profiles_json, universe_spec_json, resolved_universe_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(draft_id) DO UPDATE SET
+                    strategy_key = excluded.strategy_key,
                     base_release_id = excluded.base_release_id,
                     revision = excluded.revision,
                     strategy_json = excluded.strategy_json,
@@ -317,7 +758,8 @@ class ReleaseRepository:
                     updated_at = excluded.updated_at
                 """,
                 (
-                    draft_id,
+                    canonical_id,
+                    eff_sk,
                     active.release_id,
                     new_rev,
                     json.dumps(active.strategy_json, ensure_ascii=False),
@@ -327,7 +769,7 @@ class ReleaseRepository:
                     now,
                 ),
             )
-        return self.get_draft(draft_id=draft_id)
+        return self.get_draft(draft_id=canonical_id, strategy_key=eff_sk)
 
     @staticmethod
     def validate_release_payload(
@@ -467,41 +909,75 @@ class ReleaseRepository:
 
         return diffs
 
+    @staticmethod
+    def _next_version_tag_for_strategy(conn, strategy_key: str) -> str:
+        rows = conn.execute(
+            "SELECT version_tag FROM config_releases WHERE strategy_key = ?",
+            (strategy_key,),
+        ).fetchall()
+        max_num = 0
+        for r in rows:
+            m = _VERSION_NUM_RE.match(str(r["version_tag"] or "").strip())
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+        return f"v{max_num + 1}"
+
     def publish_draft(
         self,
         note: str,
         expected_revision: int,
         expected_active_release_id: int | None = None,
         draft_id: str = "default",
+        *,
+        strategy_key: str | None = None,
+        activate_strategy: bool = False,
     ) -> ConfigRelease:
         now = now_cn_iso()
+        canonical_id, eff_sk = self.resolve_draft_key(draft_id=draft_id, strategy_key=strategy_key)
         with self.db.transaction() as conn:
             d_row = conn.execute(
                 "SELECT * FROM config_drafts WHERE draft_id = ?",
-                (draft_id,),
+                (canonical_id,),
             ).fetchone()
             if d_row is None:
-                raise RevisionConflictError(f"草稿不存在: {draft_id}")
+                raise RevisionConflictError(f"草稿不存在: {canonical_id}")
             draft = self._row_to_draft(d_row)
+            eff_sk = draft.strategy_key or eff_sk
             if draft.revision != int(expected_revision):
                 raise RevisionConflictError(
                     f"发布失败：草稿版本冲突 expected_revision={expected_revision}, actual={draft.revision}"
                 )
 
-            meta_row = conn.execute(
-                "SELECT value FROM app_meta WHERE key = 'active_release_id'"
+            sk_meta_row = conn.execute(
+                "SELECT value FROM app_meta WHERE key = ?",
+                (f"active_release_id:{eff_sk}",),
             ).fetchone()
-            current_active_id = int(meta_row["value"]) if meta_row and meta_row["value"] else None
+            current_sk_active_id = (
+                int(sk_meta_row["value"])
+                if (sk_meta_row and str(sk_meta_row["value"]).strip().isdigit())
+                else None
+            )
+            if current_sk_active_id is None:
+                latest_sk = conn.execute(
+                    "SELECT MAX(release_id) AS rid FROM config_releases WHERE strategy_key = ?",
+                    (eff_sk,),
+                ).fetchone()
+                if latest_sk and latest_sk["rid"] is not None:
+                    current_sk_active_id = int(latest_sk["rid"])
+
             if (
                 expected_active_release_id is not None
-                and current_active_id != int(expected_active_release_id)
+                and current_sk_active_id != int(expected_active_release_id)
             ):
                 raise RevisionConflictError(
-                    f"发布失败：当前生效版本已变更 expected_active_release_id={expected_active_release_id}, actual={current_active_id}"
+                    f"发布失败：当前生效版本已变更 expected_active_release_id={expected_active_release_id}, actual={current_sk_active_id}"
                 )
 
+            strat_payload = dict(draft.strategy_json)
+            strat_payload["scoring_mode"] = eff_sk
+
             errors = self.validate_release_payload(
-                draft.strategy_json,
+                strat_payload,
                 draft.profiles_json,
                 draft.universe_spec_json,
                 draft.resolved_universe_json,
@@ -509,13 +985,9 @@ class ReleaseRepository:
             if errors:
                 raise ReleaseValidationError(errors)
 
-            max_row = conn.execute(
-                "SELECT COALESCE(MAX(release_id), 0) AS max_id FROM config_releases"
-            ).fetchone()
-            next_num = int(max_row["max_id"]) + 1 if max_row else 1
-            version_tag = f"v{next_num}"
+            version_tag = self._next_version_tag_for_strategy(conn, eff_sk)
             content_hash = compute_release_content_hash(
-                draft.strategy_json,
+                strat_payload,
                 draft.profiles_json,
                 draft.universe_spec_json,
                 draft.resolved_universe_json,
@@ -524,16 +996,17 @@ class ReleaseRepository:
             cur = conn.execute(
                 """
                 INSERT INTO config_releases (
-                    version_tag, parent_release_id, content_hash,
+                    strategy_key, version_tag, parent_release_id, content_hash,
                     strategy_json, profiles_json, universe_spec_json,
                     resolved_universe_json, note, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    eff_sk,
                     version_tag,
-                    current_active_id,
+                    current_sk_active_id,
                     content_hash,
-                    json.dumps(draft.strategy_json, ensure_ascii=False),
+                    json.dumps(strat_payload, ensure_ascii=False),
                     json.dumps(draft.profiles_json, ensure_ascii=False),
                     json.dumps(draft.universe_spec_json, ensure_ascii=False),
                     json.dumps(draft.resolved_universe_json, ensure_ascii=False),
@@ -545,25 +1018,50 @@ class ReleaseRepository:
 
             conn.execute(
                 """
-                INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
+                INSERT INTO app_meta (key, value) VALUES (?, ?)
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
-                (str(new_release_id),),
+                (f"active_release_id:{eff_sk}", str(new_release_id)),
             )
+
+            global_sk_row = conn.execute(
+                "SELECT value FROM app_meta WHERE key = 'active_strategy_key'"
+            ).fetchone()
+            global_active_sk = (
+                str(global_sk_row["value"]).strip()
+                if (global_sk_row and str(global_sk_row["value"]).strip())
+                else eff_sk
+            )
+            if activate_strategy or eff_sk == global_active_sk:
+                conn.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES ('active_strategy_key', ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (eff_sk,),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (str(new_release_id),),
+                )
+
             conn.execute(
                 """
-                INSERT INTO release_audit_log (action, from_release_id, to_release_id, note, created_at)
-                VALUES ('publish', ?, ?, ?, ?)
+                INSERT INTO release_audit_log (action, strategy_key, from_release_id, to_release_id, note, created_at)
+                VALUES ('publish', ?, ?, ?, ?, ?)
                 """,
-                (current_active_id, new_release_id, str(note or ""), now),
+                (eff_sk, current_sk_active_id, new_release_id, str(note or ""), now),
             )
             conn.execute(
                 """
                 UPDATE config_drafts
-                SET base_release_id = ?, revision = revision + 1, updated_at = ?
+                SET base_release_id = ?, revision = revision + 1, strategy_json = ?, updated_at = ?
                 WHERE draft_id = ?
                 """,
-                (new_release_id, now, draft_id),
+                (new_release_id, json.dumps(strat_payload, ensure_ascii=False), now, canonical_id),
             )
 
         release = self.get_release(new_release_id)
@@ -576,7 +1074,7 @@ class ReleaseRepository:
         note: str = "",
         expected_active_release_id: int | None = None,
     ) -> ConfigRelease:
-        """Pure O(1) atomic pointer switch back to an existing immutable release row."""
+        """Pure O(1) atomic pointer switch back to an existing immutable release row within its strategy line."""
         now = now_cn_iso()
         with self.db.transaction() as conn:
             target_row = conn.execute(
@@ -586,31 +1084,62 @@ class ReleaseRepository:
             if target_row is None:
                 raise KeyError(f"目标回滚版本不存在: release_id={target_release_id}")
 
-            meta_row = conn.execute(
-                "SELECT value FROM app_meta WHERE key = 'active_release_id'"
+            target_sk = str(target_row["strategy_key"] or "alpha_static_pit")
+            sk_meta_row = conn.execute(
+                "SELECT value FROM app_meta WHERE key = ?",
+                (f"active_release_id:{target_sk}",),
             ).fetchone()
-            current_active_id = int(meta_row["value"]) if meta_row and meta_row["value"] else None
+            current_sk_active_id = (
+                int(sk_meta_row["value"])
+                if (sk_meta_row and str(sk_meta_row["value"]).strip().isdigit())
+                else None
+            )
+            if current_sk_active_id is None:
+                global_meta = conn.execute(
+                    "SELECT value FROM app_meta WHERE key = 'active_release_id'"
+                ).fetchone()
+                if global_meta and str(global_meta["value"]).strip().isdigit():
+                    current_sk_active_id = int(str(global_meta["value"]).strip())
+
             if (
                 expected_active_release_id is not None
-                and current_active_id != int(expected_active_release_id)
+                and current_sk_active_id != int(expected_active_release_id)
             ):
                 raise RevisionConflictError(
-                    f"回滚失败：当前生效版本已变更 expected_active_release_id={expected_active_release_id}, actual={current_active_id}"
+                    f"回滚失败：当前生效版本已变更 expected_active_release_id={expected_active_release_id}, actual={current_sk_active_id}"
                 )
 
             conn.execute(
                 """
-                INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
+                INSERT INTO app_meta (key, value) VALUES (?, ?)
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
-                (str(int(target_release_id)),),
+                (f"active_release_id:{target_sk}", str(int(target_release_id))),
             )
+
+            global_sk_row = conn.execute(
+                "SELECT value FROM app_meta WHERE key = 'active_strategy_key'"
+            ).fetchone()
+            global_active_sk = (
+                str(global_sk_row["value"]).strip()
+                if (global_sk_row and str(global_sk_row["value"]).strip())
+                else target_sk
+            )
+            if target_sk == global_active_sk:
+                conn.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (str(int(target_release_id)),),
+                )
+
             conn.execute(
                 """
-                INSERT INTO release_audit_log (action, from_release_id, to_release_id, note, created_at)
-                VALUES ('rollback', ?, ?, ?, ?)
+                INSERT INTO release_audit_log (action, strategy_key, from_release_id, to_release_id, note, created_at)
+                VALUES ('rollback', ?, ?, ?, ?, ?)
                 """,
-                (current_active_id, int(target_release_id), str(note or ""), now),
+                (target_sk, current_sk_active_id, int(target_release_id), str(note or ""), now),
             )
 
         return self._row_to_release(target_row)
@@ -655,8 +1184,10 @@ class ReleaseRepository:
     def bootstrap_initial_release(
         self,
         config_dir: Path | str | None = None,
+        *,
+        seed_all_strategies: bool = False,
     ) -> ConfigRelease:
-        """Idempotently import default.yaml + user.yaml (read-only) + watchlist into release v1."""
+        """Idempotently import default.yaml + user.yaml (read-only) + watchlist into independent per-strategy v1 releases."""
         active_id = self.get_active_release_id()
         if active_id is not None:
             existing = self.get_release(active_id)
@@ -696,7 +1227,6 @@ class ReleaseRepository:
                     )
                 )
 
-        # Sync instrument metadata into data-plane `instruments` table (watchlist becomes deprecated/read-only)
         if wl_items:
             metas = [
                 InstrumentMeta(
@@ -710,9 +1240,9 @@ class ReleaseRepository:
             ]
             self.db.upsert_instruments_batch(metas, overwrite_manual_fields=False)
 
-        strategy_json = cfg.strategy.model_dump(mode="json")
+        base_strategy_json = cfg.strategy.model_dump(mode="json")
         profiles_json = {k: v.model_dump(mode="json") for k, v in cfg.profiles.items()}
-        universe_spec_json = cfg.universe.model_dump(mode="json")
+        base_universe_spec_json = cfg.universe.model_dump(mode="json")
         resolved_universe_json = [
             {
                 "code": w.code,
@@ -726,21 +1256,24 @@ class ReleaseRepository:
             }
             for w in wl_items
         ]
-        content_hash = compute_release_content_hash(
-            strategy_json,
-            profiles_json,
-            universe_spec_json,
-            resolved_universe_json,
-        )
         now = now_cn_iso()
 
+        primary_sk = str(cfg.strategy.scoring_mode or "alpha_static_pit")
+        specs = _get_registered_strategy_specs()
+        spec_ov_map = {name: ov for name, _, ov in specs}
+        strategy_order: list[str] = [primary_sk]
+        if seed_all_strategies:
+            for name, _, _ in specs:
+                if name not in strategy_order:
+                    strategy_order.append(name)
+
         with self.db.transaction() as conn:
-            # Double-check inside transaction for concurrency safety
             existing_row = conn.execute(
                 "SELECT * FROM config_releases ORDER BY release_id ASC LIMIT 1"
             ).fetchone()
             if existing_row is not None:
                 rid = int(existing_row["release_id"])
+                sk = str(existing_row["strategy_key"] or primary_sk)
                 conn.execute(
                     """
                     INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
@@ -748,58 +1281,91 @@ class ReleaseRepository:
                     """,
                     (str(rid),),
                 )
+                conn.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES ('active_strategy_key', ?)
+                    ON CONFLICT(key) DO NOTHING
+                    """,
+                    (sk,),
+                )
                 return self._row_to_release(existing_row)
 
-            cur = conn.execute(
+            primary_rid: int | None = None
+            for sk in strategy_order:
+                strat_json, univ_json = _apply_model_overrides_to_payload(
+                    base_strategy_json,
+                    base_universe_spec_json,
+                    sk,
+                    spec_ov_map.get(sk, {}),
+                )
+                c_hash = compute_release_content_hash(
+                    strat_json,
+                    profiles_json,
+                    univ_json,
+                    resolved_universe_json,
+                )
+                strat_s = json.dumps(strat_json, ensure_ascii=False)
+                prof_s = json.dumps(profiles_json, ensure_ascii=False)
+                univ_s = json.dumps(univ_json, ensure_ascii=False)
+                res_u_s = json.dumps(resolved_universe_json, ensure_ascii=False)
+                note = (
+                    "初始化引导导入（default.yaml + user.yaml + watchlist）"
+                    if sk == primary_sk
+                    else f"多策略独立初始化 ({sk})"
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO config_releases (
+                        strategy_key, version_tag, parent_release_id, content_hash,
+                        strategy_json, profiles_json, universe_spec_json,
+                        resolved_universe_json, note, created_at
+                    ) VALUES (?, 'v1', NULL, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (sk, c_hash, strat_s, prof_s, univ_s, res_u_s, note, now),
+                )
+                rid = int(cur.lastrowid)
+                if sk == primary_sk:
+                    primary_rid = rid
+                conn.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (f"active_release_id:{sk}", str(rid)),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO release_audit_log (action, strategy_key, from_release_id, to_release_id, note, created_at)
+                    VALUES ('publish', ?, NULL, ?, ?, ?)
+                    """,
+                    (sk, rid, f"Initial bootstrap v1 ({sk})", now),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO config_drafts (
+                        draft_id, strategy_key, base_release_id, revision, strategy_json,
+                        profiles_json, universe_spec_json, resolved_universe_json, updated_at
+                    ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+                    """,
+                    (sk, sk, rid, strat_s, prof_s, univ_s, res_u_s, now),
+                )
+
+            assert primary_rid is not None
+            conn.execute(
                 """
-                INSERT INTO config_releases (
-                    version_tag, parent_release_id, content_hash,
-                    strategy_json, profiles_json, universe_spec_json,
-                    resolved_universe_json, note, created_at
-                ) VALUES ('v1', NULL, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO app_meta (key, value) VALUES ('active_strategy_key', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
-                (
-                    content_hash,
-                    json.dumps(strategy_json, ensure_ascii=False),
-                    json.dumps(profiles_json, ensure_ascii=False),
-                    json.dumps(universe_spec_json, ensure_ascii=False),
-                    json.dumps(resolved_universe_json, ensure_ascii=False),
-                    "Schema v8 无损引导导入（default.yaml + user.yaml + watchlist）",
-                    now,
-                ),
+                (primary_sk,),
             )
-            rid = int(cur.lastrowid)
             conn.execute(
                 """
                 INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
-                (str(rid),),
-            )
-            conn.execute(
-                """
-                INSERT INTO release_audit_log (action, from_release_id, to_release_id, note, created_at)
-                VALUES ('publish', NULL, ?, 'Initial bootstrap v1', ?)
-                """,
-                (rid, now),
-            )
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO config_drafts (
-                    draft_id, base_release_id, revision, strategy_json,
-                    profiles_json, universe_spec_json, resolved_universe_json, updated_at
-                ) VALUES ('default', ?, 1, ?, ?, ?, ?, ?)
-                """,
-                (
-                    rid,
-                    json.dumps(strategy_json, ensure_ascii=False),
-                    json.dumps(profiles_json, ensure_ascii=False),
-                    json.dumps(universe_spec_json, ensure_ascii=False),
-                    json.dumps(resolved_universe_json, ensure_ascii=False),
-                    now,
-                ),
+                (str(primary_rid),),
             )
 
-        res = self.get_release(rid)
+        res = self.get_release(primary_rid)
         assert res is not None
         return res

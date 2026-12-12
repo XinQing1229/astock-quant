@@ -127,6 +127,10 @@ def detect_asset_type(code: str, is_index: bool = False) -> AssetType:
 
 
 CHINEXT_20PCT_EFFECTIVE_DATE = "2020-08-24"
+# 沪深交易所 2026-04-24 修订《交易规则》，自 2026-07-06 起主板风险警示股票(ST/*ST)涨跌幅由 5% 调至 10%
+MAIN_ST_10PCT_EFFECTIVE_DATE = "2026-07-06"
+# 上交所《交易规则（2026年修订）》第6.7条核实：科创板自 2019-07-22 开板以来维持单笔不小于200股+1股递增
+STAR_LOT_200_EFFECTIVE_DATE = "2019-07-22"
 
 
 def resolve_pit_limit_pct_fast(
@@ -147,7 +151,9 @@ def resolve_pit_limit_pct_fast(
         if trade_date < CHINEXT_20PCT_EFFECTIVE_DATE:
             return 0.05 if is_st else 0.10
         return 0.20
-    return 0.05 if is_st else 0.10
+    if is_st:
+        return 0.10 if trade_date >= MAIN_ST_10PCT_EFFECTIVE_DATE else 0.05
+    return 0.10
 
 
 def resolve_pit_limit_pct(
@@ -159,13 +165,13 @@ def resolve_pit_limit_pct(
     is_st: bool = False,
     rules: list[dict] | None = None,
 ) -> float:
-    """Resolve point-in-time daily price limit ratio by board, ST flag, and trade_date (D1-2).
+    """Resolve point-in-time daily price limit ratio by board, ST flag, and trade_date (D1-2 / P2-1).
 
     Shared by live decisioning and historical backtesting:
     - ChiNext (SZ300/SZ301): 10% (ST 5%) before 2020-08-24, 20% (incl. ST) from 2020-08-24.
-    - STAR (SH688/SH689): 20% (incl. ST).
-    - BSE (BJ*): 30%.
-    - Main board: 10% (ST 5%).
+    - STAR (SH688/SH689): 20% (incl. ST) from 2019-07-22.
+    - BSE (BJ*): 30% from 2021-11-15.
+    - Main board: 10% (ST 5% before 2026-07-06, 10% from 2026-07-06 per SSE/SZSE 2026-04-24 revision).
     """
     norm = normalize_code(code, is_index=(asset_type == AssetType.INDEX))
     if asset_type in (AssetType.INDEX, AssetType.ETF):
@@ -412,8 +418,19 @@ class LotRule:
 
 
 @lru_cache(maxsize=16384)
-def resolve_lot_rule(code: str, asset_type: AssetType | None = None) -> LotRule:
-    """Resolve board-specific order lot sizing rule for a symbol."""
+def resolve_lot_rule(
+    code: str,
+    asset_type: AssetType | None = None,
+    trade_date: str | None = None,
+) -> LotRule:
+    """Resolve PIT board-specific order lot sizing rule for a symbol.
+
+    Official verification (SSE Trading Rules 2026 revision, Art. 6.7):
+    - STAR (SH688/SH689): min 200 shares + 1 share increment since 2019-07-22 (unchanged through 2026).
+    - BSE (BJ*): min 100 shares + 1 share increment since 2021-11-15.
+    - Main / ChiNext / ETF: min 100 shares + 100 share increment; odd-lot (<100) must sell all.
+    """
+    _ = trade_date  # Reserved for future date-partitioned lot rule transitions
     resolved_type = asset_type or detect_asset_type(code)
     board = infer_board(code, resolved_type)
     if board == "STAR":

@@ -41,6 +41,30 @@ def factor_delta_roe_yoy(inputs: FactorInputs) -> pd.DataFrame:
 
 
 @register_factor(
+    name="delta_gross_margin_yoy",
+    source="PITFundamental",
+    family="fundamental_quality",
+    status="reserve",
+    min_bars=20,
+    description="PIT 销售毛利率同比改善 ΔGrossMargin_YoY（定价权与行业景气度）",
+)
+def factor_delta_gross_margin_yoy(inputs: FactorInputs) -> pd.DataFrame:
+    return _get_fundamental_panel(inputs, "delta_gross_margin_yoy")
+
+
+@register_factor(
+    name="np_yoy_growth_ttm",
+    source="PITFundamental",
+    family="fundamental_quality",
+    status="reserve",
+    min_bars=20,
+    description="PIT 滚动四季净利润同比增速 NP_YoY_Growth_TTM（净资产下限稳健化）",
+)
+def factor_np_yoy_growth_ttm(inputs: FactorInputs) -> pd.DataFrame:
+    return _get_fundamental_panel(inputs, "np_yoy_growth_ttm")
+
+
+@register_factor(
     name="cfo_to_ni_ttm",
     source="PITFundamental",
     family="fundamental_quality",
@@ -74,3 +98,15 @@ def factor_ep_ttm(inputs: FactorInputs) -> pd.DataFrame:
 )
 def factor_div_yield_ttm(inputs: FactorInputs) -> pd.DataFrame:
     return _get_fundamental_panel(inputs, "div_yield_ttm")
+
+
+@register_factor(
+    name="earnings_surprise_pos",
+    source="PITFundamental",
+    family="fundamental_quality",
+    status="reserve",
+    min_bars=20,
+    description="PIT 正向业绩预告漂移因子（严格按 announce_date <= trade_date 激活，40日线性衰减）",
+)
+def factor_earnings_surprise_pos(inputs: FactorInputs) -> pd.DataFrame:
+    return _get_fundamental_panel(inputs, "earnings_surprise_pos")

@@ -3,9 +3,27 @@ from __future__ import annotations
 import math
 from datetime import datetime
 
-from astock_quant.models import AssetType, DailyBar, DataQualityIssue, DataQualityReport
+from astock_quant.models import (
+    AssetType,
+    CorporateAction,
+    DailyBar,
+    DataQualityIssue,
+    DataQualityReport,
+    UniverseSnapshotRow,
+)
 from astock_quant.storage.db import QuantDB
 from astock_quant.core.time_utils import now_cn
+
+# [D2-4] Explicit Data Contract Version & Null/Zero Semantics:
+# - DailyBar: raw_close/adj_close/adj_factor MUST be finite > 0; volume==0 denotes suspended/no-trade
+#   (non-INDEX); turnover_rate=None denotes unavailable from provider (distinct from 0.0).
+# - CorporateAction: ex_date valid YYYY-MM-DD; cash_dividend_per_share >= 0 and bonus_shares_ratio >= 0
+#   (negative values strictly blocked); source in {'inferred', 'provider', 'manual'}.
+# - UniverseSnapshotRow: as_of_date valid YYYY-MM-DD; float_mv <= 0 or non-finite normalizes to
+#   float_mv=0.0 with float_mv_status='data_missing' (explicitly distinguished from valid positive float_mv).
+DATA_CONTRACT_VERSION = "v1"
+_VALID_CA_SOURCES = frozenset({"inferred", "provider", "manual"})
+_CA_SOURCE_PRIORITY = {"inferred": 1, "provider": 2, "manual": 3}
 
 
 def _is_valid_date_str(value: str) -> bool:
@@ -212,6 +230,142 @@ def validate_bars_on_ingest(
             )
         )
 
+    return ordered, issues
+
+
+def validate_corporate_actions_contract(
+    actions: list[CorporateAction],
+    *,
+    strict: bool = False,
+) -> tuple[list[CorporateAction], list[DataQualityIssue]]:
+    """[D2-4] Pre-write data contract validator for CorporateAction records."""
+    if not actions:
+        return [], []
+
+    issues: list[DataQualityIssue] = []
+    dedup: dict[tuple[str, str], CorporateAction] = {}
+    invalid_count = 0
+    negative_count = 0
+
+    for act in actions:
+        code = str(act.code or "").strip().upper()
+        ex_date = str(act.ex_date or "").strip()
+        if not code or not _is_valid_date_str(ex_date):
+            invalid_count += 1
+            continue
+        cash_div = float(act.cash_dividend_per_share)
+        bonus = float(act.bonus_shares_ratio)
+        if (not math.isfinite(cash_div)) or (not math.isfinite(bonus)):
+            invalid_count += 1
+            continue
+        if cash_div < 0.0 or bonus < 0.0:
+            negative_count += 1
+            continue
+        src = str(act.source or "inferred").strip().lower()
+        if src not in _VALID_CA_SOURCES:
+            src = "inferred"
+        cleaned = act.model_copy(
+            update={
+                "code": code,
+                "ex_date": ex_date,
+                "cash_dividend_per_share": cash_div,
+                "bonus_shares_ratio": bonus,
+                "source": src,
+            }
+        )
+        key = (code, ex_date)
+        prev = dedup.get(key)
+        if prev is None or _CA_SOURCE_PRIORITY.get(src, 0) >= _CA_SOURCE_PRIORITY.get(prev.source, 0):
+            dedup[key] = cleaned
+
+    if negative_count > 0:
+        issues.append(
+            DataQualityIssue(
+                severity="ERROR",
+                category="contract_negative_corporate_action",
+                message=f"[D2-4] 拦截 {negative_count} 条负分红或负送转 CorporateAction 记录",
+                count=negative_count,
+            )
+        )
+    if invalid_count > 0:
+        issues.append(
+            DataQualityIssue(
+                severity="WARN",
+                category="contract_invalid_corporate_action",
+                message=f"[D2-4] 丢弃 {invalid_count} 条代码/日期/数值无效的 CorporateAction 记录",
+                count=invalid_count,
+            )
+        )
+    if strict and (negative_count > 0 or invalid_count > 0):
+        raise ValueError(f"CorporateAction data contract violation ({DATA_CONTRACT_VERSION}): {issues[0].message}")
+    ordered = [dedup[k] for k in sorted(dedup.keys())]
+    return ordered, issues
+
+
+def validate_universe_snapshots_contract(
+    rows: list[UniverseSnapshotRow],
+    *,
+    strict: bool = False,
+) -> tuple[list[UniverseSnapshotRow], list[DataQualityIssue]]:
+    """[D2-4] Pre-write data contract validator for UniverseSnapshotRow records."""
+    if not rows:
+        return [], []
+
+    issues: list[DataQualityIssue] = []
+    dedup: dict[tuple[str, str, str], UniverseSnapshotRow] = {}
+    invalid_count = 0
+    missing_mv_count = 0
+
+    for r in rows:
+        as_of = str(r.as_of_date or "").strip()
+        uname = str(r.universe_name or "").strip()
+        code = str(r.code or "").strip().upper()
+        if not _is_valid_date_str(as_of) or not uname or not code:
+            invalid_count += 1
+            continue
+        raw_mv = float(r.float_mv) if r.float_mv is not None else 0.0
+        if (not math.isfinite(raw_mv)) or raw_mv <= 0.0:
+            norm_mv = 0.0
+            norm_status = "data_missing"
+            missing_mv_count += 1
+        else:
+            norm_mv = raw_mv
+            norm_status = "ok"
+        cleaned = r.model_copy(
+            update={
+                "as_of_date": as_of,
+                "universe_name": uname,
+                "code": code,
+                "float_mv": norm_mv,
+                "float_mv_status": norm_status,
+                "is_st": bool(r.is_st),
+                "fundamental_risk": bool(r.fundamental_risk),
+                "industry": str(r.industry or "").strip(),
+            }
+        )
+        dedup[(as_of, uname, code)] = cleaned
+
+    if invalid_count > 0:
+        issues.append(
+            DataQualityIssue(
+                severity="WARN",
+                category="contract_invalid_universe_snapshot",
+                message=f"[D2-4] 丢弃 {invalid_count} 条日期/名称/代码无效的 UniverseSnapshotRow 记录",
+                count=invalid_count,
+            )
+        )
+    if missing_mv_count > 0:
+        issues.append(
+            DataQualityIssue(
+                severity="INFO",
+                category="contract_snapshot_float_mv_missing",
+                message=f"[D2-4] {missing_mv_count} 条快照 float_mv 缺失或<=0，已规范标记为 data_missing",
+                count=missing_mv_count,
+            )
+        )
+    if strict and invalid_count > 0:
+        raise ValueError(f"UniverseSnapshotRow data contract violation ({DATA_CONTRACT_VERSION}): {issues[0].message}")
+    ordered = [dedup[k] for k in sorted(dedup.keys())]
     return ordered, issues
 
 

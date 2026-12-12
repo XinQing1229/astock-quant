@@ -323,6 +323,7 @@ def build_release_evidence_pack(
     *,
     source: str = "draft",
     draft_id: str = "default",
+    strategy_key: str | None = None,
     release_id: int | None = None,
     experiment_id: int | None = None,
     account: str = "paper",
@@ -338,7 +339,11 @@ def build_release_evidence_pack(
     version_tag = ""
 
     if source == "release":
-        rel = repo.get_release(release_id) if release_id is not None else repo.get_active_release()
+        rel = (
+            repo.get_release(release_id)
+            if release_id is not None
+            else repo.get_active_release(strategy_key=strategy_key)
+        )
         if rel is None:
             raise ValueError(f"发布版本不存在: release_id={release_id}")
         strategy_json = dict(rel.strategy_json)
@@ -349,7 +354,7 @@ def build_release_evidence_pack(
         resolved_release_id = rel.release_id
         version_tag = rel.version_tag
     else:
-        draft = repo.get_draft(draft_id=draft_id)
+        draft = repo.get_draft(draft_id=draft_id, strategy_key=strategy_key)
         strategy_json = dict(draft.strategy_json)
         profiles_json = dict(draft.profiles_json)
         universe_spec_json = dict(draft.universe_spec_json)

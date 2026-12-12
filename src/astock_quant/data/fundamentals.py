@@ -372,6 +372,100 @@ def _compute_ttm_value(
     return None
 
 
+_POSITIVE_FORECAST_PRIORS: dict[str, float] = {
+    "预增": 0.50,
+    "扭亏": 0.60,
+    "略增": 0.20,
+    "续盈": 0.05,
+}
+
+
+def build_pit_earnings_surprise_panel(
+    forecast_rows: list[Any],
+    *,
+    dates: list[str],
+    codes: list[str],
+    decay_days: int = 40,
+) -> pd.DataFrame:
+    """Build strictly causal (T x N) positive earnings-forecast PEAD panel.
+
+    Causality guarantee:
+      - Events only activate on or after `announce_date` (`trade_date >= announce_date`).
+      - Zero lookahead: future announcements never affect prior dates.
+      - Linear decay over `decay_days` trading days: `score * max(0, 1 - age / decay_days)`.
+    """
+    T = len(dates)
+    N = len(codes)
+    if T == 0 or N == 0:
+        return pd.DataFrame(index=dates, columns=codes, dtype=float)
+
+    arr = np.zeros((T, N), dtype=float)
+    if not forecast_rows:
+        return pd.DataFrame(arr, index=dates, columns=codes, dtype=float)
+
+    decay = max(1, int(decay_days))
+    code_to_j = {c: j for j, c in enumerate(codes)}
+    dates_arr = np.array(dates, dtype="<U10")
+
+    by_code: dict[str, list[tuple[str, str, str, float | None, float | None]]] = {}
+    for r in forecast_rows:
+        if isinstance(r, dict):
+            c = str(r.get("code") or "")
+            ann = str(r.get("announce_date") or "")[:10]
+            rep = str(r.get("report_date") or "")[:10]
+            ft = str(r.get("forecast_type") or "").strip()
+            cmin = _safe_float(r.get("change_min_pct"))
+            cmax = _safe_float(r.get("change_max_pct"))
+        else:
+            c = str(getattr(r, "code", "") or "")
+            ann = str(getattr(r, "announce_date", "") or "")[:10]
+            rep = str(getattr(r, "report_date", "") or "")[:10]
+            ft = str(getattr(r, "forecast_type", "") or "").strip()
+            cmin = _safe_float(getattr(r, "change_min_pct", None))
+            cmax = _safe_float(getattr(r, "change_max_pct", None))
+        if c in code_to_j and len(ann) == 10:
+            by_code.setdefault(c, []).append((ann, rep, ft, cmin, cmax))
+
+    t_idx = np.arange(T, dtype=np.int64)
+    for c, rows in by_code.items():
+        j = code_to_j[c]
+        rows.sort(key=lambda x: (x[0], x[1]))
+        ev_t: list[int] = []
+        ev_v: list[float] = []
+        for ann, _rep, ft, cmin, cmax in rows:
+            prior = _POSITIVE_FORECAST_PRIORS.get(ft)
+            ti = int(np.searchsorted(dates_arr, ann, side="left"))
+            if ti >= T:
+                continue
+            if prior is None:
+                # Non-positive / downward revision immediately clears any active prior positive drift
+                score = 0.0
+            else:
+                vals = [v for v in (cmin, cmax) if v is not None]
+                mid = (sum(vals) / len(vals)) if vals else None
+                mag = mid if (mid is not None and mid > 0.0) else prior
+                if ft == "扭亏":
+                    mag = max(mag, 0.30)
+                score = math.log1p(min(max(mag, 0.0), 5.0))
+            if ev_t and ev_t[-1] == ti:
+                ev_v[-1] = score
+            else:
+                ev_t.append(ti)
+                ev_v.append(score)
+        if not ev_t:
+            continue
+        ev_t_arr = np.asarray(ev_t, dtype=np.int64)
+        ev_v_arr = np.asarray(ev_v, dtype=float)
+        pos = np.searchsorted(ev_t_arr, t_idx, side="right") - 1
+        ok = pos >= 0
+        if np.any(ok):
+            age = t_idx[ok] - ev_t_arr[pos[ok]]
+            w = np.maximum(0.0, 1.0 - age / float(decay))
+            arr[ok, j] = ev_v_arr[pos[ok]] * w
+
+    return pd.DataFrame(arr, index=dates, columns=codes, dtype=float)
+
+
 def build_pit_fundamental_panels(
     pit_rows: list[dict[str, object]],
     *,
@@ -379,22 +473,29 @@ def build_pit_fundamental_panels(
     codes: list[str],
     raw_close: pd.DataFrame,
     corporate_actions_by_code: dict[str, list[Any]] | None = None,
+    earnings_forecasts: list[Any] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Build strictly causal (T x N) daily PIT fundamental panels aligned to `announce_date <= trade_date`.
 
     Returns dict with keys:
       - `roe_ttm`
       - `delta_roe_yoy`
+      - `delta_gross_margin_yoy`
+      - `np_yoy_growth_ttm`
       - `cfo_to_ni_ttm`
       - `ep_ttm`
       - `div_yield_ttm`
       - `log_mkt_cap`
+      - `earnings_surprise_pos` (when `earnings_forecasts` is provided)
     """
     T = len(dates)
     N = len(codes)
     if T == 0 or N == 0:
         empty = pd.DataFrame(index=dates, columns=codes, dtype=float)
-        return {k: empty.copy() for k in ("roe_ttm", "delta_roe_yoy", "cfo_to_ni_ttm", "ep_ttm", "div_yield_ttm", "log_mkt_cap")}
+        out_empty = {k: empty.copy() for k in ("roe_ttm", "delta_roe_yoy", "delta_gross_margin_yoy", "np_yoy_growth_ttm", "cfo_to_ni_ttm", "ep_ttm", "div_yield_ttm", "log_mkt_cap")}
+        if earnings_forecasts is not None:
+            out_empty["earnings_surprise_pos"] = empty.copy()
+        return out_empty
 
     code_to_col = {c: j for j, c in enumerate(codes)}
     dates_arr = np.array(dates, dtype="<U10")
@@ -402,6 +503,8 @@ def build_pit_fundamental_panels(
 
     roe_arr = np.full((T, N), np.nan, dtype=float)
     droe_arr = np.full((T, N), np.nan, dtype=float)
+    dgm_arr = np.full((T, N), np.nan, dtype=float)
+    npg_arr = np.full((T, N), np.nan, dtype=float)
     cfo_ni_arr = np.full((T, N), np.nan, dtype=float)
     ep_arr = np.full((T, N), np.nan, dtype=float)
     div_arr = np.full((T, N), np.nan, dtype=float)
@@ -422,11 +525,14 @@ def build_pit_fundamental_panels(
         )
         known: dict[tuple[int, int], dict[str, float | None]] = {}
         known_roe_ttm: dict[tuple[int, int], float] = {}
+        known_np_ttm: dict[tuple[int, int], float] = {}
         latest_key: tuple[int, int] | None = None
 
         ev_dates: list[str] = []
         ev_roe: list[float] = []
         ev_droe: list[float] = []
+        ev_dgm: list[float] = []
+        ev_npg: list[float] = []
         ev_cfo_ni: list[float] = []
         ev_np_ttm: list[float] = []
         ev_shares: list[float] = []
@@ -445,6 +551,7 @@ def build_pit_fundamental_panels(
                 "ocfps": _safe_float(r.get("ocfps")),
                 "net_profit": _safe_float(r.get("net_profit")),
                 "cfo": _safe_float(r.get("cfo")),
+                "gross_margin": _safe_float(r.get("gross_margin")),
                 "total_equity": _safe_float(r.get("total_equity")),
                 "total_shares": _safe_float(r.get("total_shares")),
             }
@@ -475,6 +582,25 @@ def build_pit_fundamental_panels(
             if math.isfinite(roe_val) and prev_yr_key in known_roe_ttm:
                 droe_val = float(np.clip(roe_val - known_roe_ttm[prev_yr_key], -1.0, 1.0))
 
+            # 2b. Delta Gross Margin YoY (pricing power / prosperity improvement)
+            dgm_val = np.nan
+            cur_gm = cur_meta.get("gross_margin")
+            prev_gm = known.get(prev_yr_key, {}).get("gross_margin")
+            if cur_gm is not None and prev_gm is not None:
+                dgm_val = float(np.clip(float(cur_gm) - float(prev_gm), -0.5, 0.5))
+
+            # 2c. Net Profit TTM YoY Growth (stabilized by equity floor to avoid tiny-base explosion)
+            npg_val = np.nan
+            if np_ttm is not None and math.isfinite(np_ttm):
+                known_np_ttm[latest_key] = float(np_ttm)
+                prev_np = known_np_ttm.get(prev_yr_key)
+                if prev_np is not None and math.isfinite(prev_np):
+                    denom = abs(prev_np)
+                    if eq_mrq is not None and eq_mrq > 0.0:
+                        denom = max(denom, 0.05 * float(eq_mrq))
+                    if denom > 1e-6:
+                        npg_val = float(np.clip((float(np_ttm) - prev_np) / denom, -2.0, 3.0))
+
             # 3. CFO / Net Income TTM (earnings cash-conversion quality)
             cfo_ni_val = np.nan
             if cfo_ttm is not None and np_ttm is not None:
@@ -492,6 +618,8 @@ def build_pit_fundamental_panels(
             if ev_dates and ev_dates[-1] == ann_dt:
                 ev_roe[-1] = roe_val
                 ev_droe[-1] = droe_val
+                ev_dgm[-1] = dgm_val
+                ev_npg[-1] = npg_val
                 ev_cfo_ni[-1] = cfo_ni_val
                 ev_np_ttm[-1] = np_ttm if np_ttm is not None else np.nan
                 ev_shares[-1] = shares_mrq if (shares_mrq is not None and shares_mrq > 0.0) else np.nan
@@ -500,6 +628,8 @@ def build_pit_fundamental_panels(
                 ev_dates.append(ann_dt)
                 ev_roe.append(roe_val)
                 ev_droe.append(droe_val)
+                ev_dgm.append(dgm_val)
+                ev_npg.append(npg_val)
                 ev_cfo_ni.append(cfo_ni_val)
                 ev_np_ttm.append(np_ttm if np_ttm is not None else np.nan)
                 ev_shares.append(shares_mrq if (shares_mrq is not None and shares_mrq > 0.0) else np.nan)
@@ -517,6 +647,8 @@ def build_pit_fundamental_panels(
         ev_idx = idx[valid_t]
         roe_arr[valid_t, j] = np.asarray(ev_roe, dtype=float)[ev_idx]
         droe_arr[valid_t, j] = np.asarray(ev_droe, dtype=float)[ev_idx]
+        dgm_arr[valid_t, j] = np.asarray(ev_dgm, dtype=float)[ev_idx]
+        npg_arr[valid_t, j] = np.asarray(ev_npg, dtype=float)[ev_idx]
         cfo_ni_arr[valid_t, j] = np.asarray(ev_cfo_ni, dtype=float)[ev_idx]
 
         np_ttm_vec = np.asarray(ev_np_ttm, dtype=float)[ev_idx]
@@ -582,11 +714,21 @@ def build_pit_fundamental_panels(
             if np.any(ok):
                 div_arr[ok, j] = np.clip(trailing_div[ok] / rc_col[ok], 0.0, 0.20)
 
-    return {
+    out_panels = {
         "roe_ttm": pd.DataFrame(roe_arr, index=dates, columns=codes),
         "delta_roe_yoy": pd.DataFrame(droe_arr, index=dates, columns=codes),
+        "delta_gross_margin_yoy": pd.DataFrame(dgm_arr, index=dates, columns=codes),
+        "np_yoy_growth_ttm": pd.DataFrame(npg_arr, index=dates, columns=codes),
         "cfo_to_ni_ttm": pd.DataFrame(cfo_ni_arr, index=dates, columns=codes),
         "ep_ttm": pd.DataFrame(ep_arr, index=dates, columns=codes),
         "div_yield_ttm": pd.DataFrame(div_arr, index=dates, columns=codes),
         "log_mkt_cap": pd.DataFrame(log_mc_arr, index=dates, columns=codes),
     }
+    if earnings_forecasts is not None:
+        out_panels["earnings_surprise_pos"] = build_pit_earnings_surprise_panel(
+            earnings_forecasts,
+            dates=dates,
+            codes=codes,
+            decay_days=40,
+        )
+    return out_panels

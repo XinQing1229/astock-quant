@@ -114,13 +114,29 @@ class StrategyConfig(BaseModel):
     ml_retrain_interval_days: int = Field(default=60, ge=1)
     ml_train_window_days: int = Field(default=500, ge=20)
     ml_lgbm_weight: float = Field(default=0.65, ge=0.0, le=1.0)
+    ml_head_sample_weight_mult: float = Field(default=2.5, ge=1.0, le=10.0)
+    ml_head_label_clip_lower: float | None = Field(default=-1.0, ge=-3.0, le=0.0)
+    ml_head_focused_ranker: bool = True
     rebalance_frequency: Literal["weekly", "biweekly", "daily"] = "weekly"
     rebalance_interval_days: int = Field(default=5, ge=1)
     min_holding_days: int = Field(default=5, ge=0)
     enable_continuous_regime: bool = True
+    enable_asymmetric_regime: bool = False
+    regime_downside_vol_damper_only: bool = False
+    deep_bear_min_exposure: float = Field(default=0.25, ge=0.0, le=1.0)
     regime_breadth_ema_span: int = Field(default=3, ge=1)
+    enable_composite_regime_benchmark: bool = False
+    composite_regime_weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "SH000300": 0.45,
+            "SZ399006": 0.30,
+            "SH000852": 0.25,
+        }
+    )
     defensive_etf_max_total_weight: float = Field(default=0.65, ge=0.0, le=1.0)
     defensive_etf_max_single_weight: float = Field(default=0.28, ge=0.0, le=1.0)
+    enable_defensive_budget_rollover: bool = False
+    defensive_etf_rollover_max_single_weight: float = Field(default=0.45, ge=0.0, le=1.0)
     defensive_etf_buy_threshold: float = Field(default=50.0, ge=0.0, le=100.0)
     min_history_bars: int = Field(default=65, ge=1)
     sell_score_threshold: float = Field(default=35.0, ge=0.0, le=100.0)
@@ -219,12 +235,16 @@ class BacktestConfig(BaseModel):
     etf_slippage_rate: float = Field(default=0.0004, ge=0.0, lt=0.2)
     main_board_slippage_rate: float = Field(default=0.001, ge=0.0, lt=0.2)
     growth_board_slippage_rate: float = Field(default=0.0018, ge=0.0, lt=0.2)
-    default_start_date: str = "2023-01-01"
+    default_start_date: str = "2016-01-01"
     enable_intraday_stop_sim: bool = False
     intraday_stop_extra_slippage: float = Field(default=0.003, ge=0.0, lt=0.2)
     enable_dividend_tax: bool = False
     enable_pending_sell_carryover: bool = False
     pending_sell_ttl_days: int = Field(default=5, ge=1, le=30)
+    enable_volume_participation_cap: bool = False
+    max_volume_participation_rate: float = Field(default=0.10, gt=0.0, le=1.0)
+    delist_liquidation_haircut: float = Field(default=0.0, ge=0.0, le=1.0)
+    long_suspension_valuation_days: int = Field(default=20, ge=1, le=250)
 
 
 class NotifyConfig(BaseModel):

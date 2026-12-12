@@ -39,9 +39,13 @@ def _cli_callback(
     setup_logging(verbose=verbose)
 
 
-def _get_service(use_draft: bool = False) -> QuantService:
+def _get_service(
+    use_draft: bool = False,
+    strategy_key: str | None = None,
+) -> QuantService:
     from astock_quant.config import load_infra_config
     from astock_quant.storage.db import QuantDB
+    from astock_quant.storage.releases import ReleaseRepository
 
     infra = load_infra_config()
     db = QuantDB(
@@ -49,9 +53,12 @@ def _get_service(use_draft: bool = False) -> QuantService:
         busy_timeout_ms=infra.database.busy_timeout_ms,
         synchronous=infra.database.synchronous,
     )
+    eff_sk: str | None = None
+    if strategy_key and ReleaseRepository(db).has_strategy(strategy_key):
+        eff_sk = strategy_key
     if use_draft:
-        return QuantService.for_draft(db=db, infra_config=infra)
-    return QuantService.for_release(db=db, infra_config=infra)
+        return QuantService.for_draft(db=db, infra_config=infra, strategy_key=eff_sk)
+    return QuantService.for_release(db=db, infra_config=infra, strategy_key=eff_sk)
 
 
 # Register domain command modules onto the Typer apps above.

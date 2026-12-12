@@ -390,7 +390,8 @@ def test_d0_audit_database_quality_flags_d0_errors(tmp_path: Path) -> None:
             ),
         ]
     )
-    db.upsert_corporate_actions(
+    # P2-1B [D2-4]: upsert_corporate_actions blocks negative bonus_shares_ratio pre-write.
+    written = db.upsert_corporate_actions(
         [
             CorporateAction(
                 code="SH600008",
@@ -401,6 +402,16 @@ def test_d0_audit_database_quality_flags_d0_errors(tmp_path: Path) -> None:
             )
         ]
     )
+    assert written == 0
+    # Simulate a legacy dirty row already in SQLite to verify audit_database_quality catches it.
+    with db._conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO corporate_actions (code, ex_date, cash_dividend_per_share, bonus_shares_ratio, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("SH600008", "2026-12-08", 0.0, -0.898, "inferred", "2026-12-08T00:00:00"),
+        )
     rep = audit_database_quality(db)
     err_cats = {i.category for i in rep.issues if i.severity == "ERROR"}
     assert "dirty_latest_adj_factor" in err_cats

@@ -247,6 +247,7 @@ class RealtimeQuote(BaseModel):
     spread_bps: float | None = None
     is_limit_up_sealed: bool = False
     is_limit_down_sealed: bool = False
+    fetch_ts: str = ""  # Local batch completion ISO timestamp (provider quote_time preserved separately)
 
 
 class RegimeStatus(BaseModel):
@@ -637,13 +638,19 @@ class BacktestMetrics(BaseModel):
     total_dividend_tax: float = 0.0
     missed_sell_count: int = 0
     carried_sell_filled_count: int = 0
+    carried_sell_expired_count: int = 0
+    partial_fill_count: int = 0
+    volume_capped_count: int = 0
+    delisted_forced_exit_count: int = 0
+    long_suspended_position_days: int = 0
+    valuation_assumption_note: str = ""
 
 
 class BacktestResult(BaseModel):
     start_date: str
     end_date: str
     initial_capital: float
-    fill_mode: str  # "close" | "next_open"
+    fill_mode: str  # "close" | "next_open" | "next_vwap"
     profile_name: str
     scoring_mode: str = "alpha_static"
     metrics: BacktestMetrics
@@ -1097,19 +1104,37 @@ class JobLockClass(str, Enum):
     MAINTENANCE_EXCLUSIVE = "MAINTENANCE_EXCLUSIVE"
 
 
+class StrategyLineSummary(BaseModel):
+    strategy_key: str
+    label: str = ""
+    is_active_strategy: bool = False
+    active_release_id: int | None = None
+    active_version_tag: str = ""
+    active_content_hash: str = ""
+    draft_id: str = ""
+    draft_revision: int = 1
+    draft_changes_count: int = 0
+    release_count: int = 0
+    universe_count: int = 0
+    updated_at: str = ""
+
+
 class ReleaseMeta(BaseModel):
     release_id: int
+    strategy_key: str = "alpha_static_pit"
     version_tag: str
     parent_release_id: int | None = None
     content_hash: str
     note: str = ""
     created_at: str = ""
     is_active: bool = False
+    is_global_active: bool = False
     universe_count: int = 0
 
 
 class ConfigRelease(BaseModel):
     release_id: int
+    strategy_key: str = "alpha_static_pit"
     version_tag: str
     parent_release_id: int | None = None
     content_hash: str
@@ -1123,7 +1148,8 @@ class ConfigRelease(BaseModel):
 
 class ReleaseAuditEntry(BaseModel):
     audit_id: int | None = None
-    action: str  # "publish" | "rollback"
+    strategy_key: str = ""
+    action: str  # "publish" | "rollback" | "switch_strategy"
     from_release_id: int | None = None
     to_release_id: int
     note: str = ""
@@ -1132,6 +1158,7 @@ class ReleaseAuditEntry(BaseModel):
 
 class ConfigDraft(BaseModel):
     draft_id: str = "default"
+    strategy_key: str = "alpha_static_pit"
     base_release_id: int
     revision: int = 1
     strategy_json: dict[str, Any] = Field(default_factory=dict)
@@ -1293,6 +1320,7 @@ class FrontSymbolDetailDTO(BaseModel):
 class FrontDecisionDTO(BaseModel):
     account: str
     mode: str
+    strategy_key: str = ""
     profile_name: str = ""
     release_id: int | None = None
     version_tag: str = ""

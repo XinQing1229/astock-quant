@@ -8,6 +8,8 @@ INDICATOR_COLUMNS: tuple[str, ...] = (
     "ma10",
     "ma20",
     "ma60",
+    "ma120",
+    "ma250",
     "ma20_slope5",
     "bias20",
     "ema12",
@@ -77,6 +79,8 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     ma10 = close.rolling(window=10, min_periods=10).mean()
     ma20 = close.rolling(window=20, min_periods=20).mean()
     ma60 = close.rolling(window=60, min_periods=60).mean()
+    ma120 = close.rolling(window=120, min_periods=120).mean()
+    ma250 = close.rolling(window=250, min_periods=250).mean()
     ma20_slope5 = (ma20 / ma20.shift(5).replace(0.0, np.nan)) - 1.0
     bias20 = (close / ma20.replace(0.0, np.nan)) - 1.0
 
@@ -170,6 +174,8 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["ma10"] = ma10
     out["ma20"] = ma20
     out["ma60"] = ma60
+    out["ma120"] = ma120
+    out["ma250"] = ma250
     out["ma20_slope5"] = ma20_slope5
     out["bias20"] = bias20
     out["ema12"] = ema12

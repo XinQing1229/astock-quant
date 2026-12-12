@@ -287,6 +287,7 @@ class PanelSpec:
     security_status_history: list[SecurityStatusRecord] | None = None
     pit_financials: list[dict[str, object]] | None = None
     corporate_actions_by_code: dict[str, list[Any]] | None = None
+    earnings_forecasts: list[Any] | None = None
 
 
 @dataclass
@@ -329,6 +330,7 @@ def build_panel(spec: PanelSpec) -> PanelBuildResult:
         security_status_history=spec.security_status_history,
         pit_financials=spec.pit_financials,
         corporate_actions_by_code=spec.corporate_actions_by_code,
+        earnings_forecasts=spec.earnings_forecasts,
     )
     return PanelBuildResult(
         inputs=inputs,
@@ -352,6 +354,7 @@ def _build_panel_matrices(
     security_status_history: list[SecurityStatusRecord] | None = None,
     pit_financials: list[dict[str, object]] | None = None,
     corporate_actions_by_code: dict[str, list[Any]] | None = None,
+    earnings_forecasts: list[Any] | None = None,
 ) -> tuple[FactorInputs, pd.DataFrame, pd.DataFrame, pd.DataFrame | None, pd.DataFrame, pd.DataFrame]:
     """Assemble aligned (T x N) panels and strictly causal pre-scoring tradability mask."""
     codes = [it.code for it in items]
@@ -567,7 +570,7 @@ def _build_panel_matrices(
         valid_mask[equity_codes] = eq_valid
 
     fundamentals: dict[str, pd.DataFrame] | None = None
-    if pit_financials or corporate_actions_by_code:
+    if pit_financials or corporate_actions_by_code or earnings_forecasts:
         from astock_quant.data.fundamentals import build_pit_fundamental_panels
 
         fundamentals = build_pit_fundamental_panels(
@@ -576,6 +579,7 @@ def _build_panel_matrices(
             codes=codes,
             raw_close=raw_close,
             corporate_actions_by_code=corporate_actions_by_code,
+            earnings_forecasts=earnings_forecasts,
         )
         pit_log_mc = fundamentals.get("log_mkt_cap")
         if pit_log_mc is not None and pit_log_mc.notna().any().any():
@@ -708,6 +712,7 @@ class AlphaEngine:
         dataset_hash: str | None = None,
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> AlphaPanelOutput:
         requested_mode = scoring_mode or self.config.strategy.scoring_mode
         eff_mode = requested_mode if ALPHA_MODEL_REGISTRY.has(requested_mode) else "alpha_static"
@@ -726,6 +731,7 @@ class AlphaEngine:
             security_status_history=security_status_history,
             pit_financials=pit_financials,
             corporate_actions_by_code=corporate_actions_by_code,
+            earnings_forecasts=earnings_forecasts,
         )
         dates = [str(d) for d in inputs.close.index]
         codes = [it.code for it in items]
@@ -778,6 +784,7 @@ class AlphaEngine:
                     "1" if (benchmark_df is not None and not benchmark_df.empty) else "0",
                     str(len(pit_financials) if pit_financials else 0),
                     str(len(corporate_actions_by_code) if corporate_actions_by_code else 0),
+                    str(len(earnings_forecasts) if earnings_forecasts else 0),
                 ]
             )
             cache_sig = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:24]
@@ -1014,6 +1021,7 @@ class AlphaEngine:
         dataset_hash: str | None = None,
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> dict[str, FactorBreakdown]:
         """Score the latest (or `as_of_date`) cross-section for live/preclose/review decisions."""
         panel = self.compute_panel_scores(
@@ -1027,6 +1035,7 @@ class AlphaEngine:
             dataset_hash=dataset_hash,
             pit_financials=pit_financials,
             corporate_actions_by_code=corporate_actions_by_code,
+            earnings_forecasts=earnings_forecasts,
         )
         if not panel.dates:
             return {}

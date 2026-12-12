@@ -646,10 +646,15 @@ class MarketBarsRepoMixin:
     ) -> int:
         if not actions:
             return 0
+        from astock_quant.data.quality import validate_corporate_actions_contract
+
+        valid_actions, _ = validate_corporate_actions_contract(actions)
+        if not valid_actions:
+            return 0
         now = _now_iso()
         saved = 0
         with self.transaction() as conn:
-            for act in actions:
+            for act in valid_actions:
                 if not overwrite_manual:
                     existing = conn.execute(
                         "SELECT source FROM corporate_actions WHERE code = ? AND ex_date = ?",

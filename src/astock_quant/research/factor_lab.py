@@ -707,6 +707,9 @@ def _evaluate_zoo_and_barra(
     include_zoo: bool,
     config: AppConfig | None = None,
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
+    pit_financials: list[dict[str, object]] | None = None,
+    corporate_actions_by_code: dict[str, dict[str, Any]] | None = None,
+    earnings_forecasts: list[Any] | None = None,
 ) -> tuple[list[FactorZooRow], dict[str, float], list[str]]:
     """Compute Barra CNE5 Top-K portfolio exposures and optionally scan all Zoo factors."""
     eq_items = [it for it in active_items if it.use_market_regime]
@@ -721,6 +724,9 @@ def _evaluate_zoo_and_barra(
             instruments_by_code=instruments_by_code or None,
             config=config,
             pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
+            corporate_actions_by_code=corporate_actions_by_code,
+            earnings_forecasts=earnings_forecasts,
         )
     )
     inputs = built.inputs
@@ -879,6 +885,7 @@ def run_factor_research(
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
     pit_financials: list[dict[str, object]] | None = None,
     corporate_actions_by_code: dict[str, dict[str, Any]] | None = None,
+    earnings_forecasts: list[Any] | None = None,
     data_audit_error_count: int | None = None,
 ) -> FactorLabResult:
     """Evaluate AlphaEngine factor families + optional classic Zoo scan with Newey-West HAC & FDR."""
@@ -911,6 +918,7 @@ def run_factor_research(
         pit_snapshots=pit_snapshots,
         pit_financials=pit_financials,
         corporate_actions_by_code=corporate_actions_by_code,
+        earnings_forecasts=earnings_forecasts,
     )
 
     records: list[dict[str, object]] = []
@@ -1248,6 +1256,9 @@ def run_factor_research(
         include_zoo=include_zoo,
         config=eff_config,
         pit_snapshots=pit_snapshots,
+        pit_financials=pit_financials,
+        corporate_actions_by_code=corporate_actions_by_code,
+        earnings_forecasts=earnings_forecasts,
     )
     for w_msg in panel_degraded_warnings:
         if w_msg not in notes:

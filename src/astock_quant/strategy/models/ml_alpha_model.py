@@ -17,7 +17,7 @@ from astock_quant.strategy.models.static_alpha import STATIC_FAMILY_LABELS
     AlphaModelSpec(
         name="alpha_ml",
         label="ML超额收益预测",
-        description="基于全量注册因子的滚动LightGBM+Ridge集成预测未来10日中性化超额收益",
+        description="基于全量注册因子的纯多头头部加权LightGBM+Ridge滚动集成预测未来10日中性化超额收益",
         supports_factor_lab=True,
         needs_all_factors=True,
         calibration_method="logistic",
@@ -81,6 +81,15 @@ class MLAlphaModel(BaseAlphaModel):
             time_decay_halflife=ml_ov.get("ml_time_decay_halflife"),
             lgbm_objective=str(ml_ov.get("ml_lgbm_objective", "regression")),
             secondary_horizon_days=ml_ov.get("ml_secondary_horizon_days"),
+            head_sample_weight_mult=float(
+                ml_ov.get("ml_head_sample_weight_mult", getattr(strat, "ml_head_sample_weight_mult", 2.5))
+            ),
+            head_label_clip_lower=ml_ov.get(
+                "ml_head_label_clip_lower", getattr(strat, "ml_head_label_clip_lower", -1.0)
+            ),
+            head_focused_ranker=bool(
+                ml_ov.get("ml_head_focused_ranker", getattr(strat, "ml_head_focused_ranker", True))
+            ),
         )
         comp = ml_out.pred_z.where(ml_out.pred_z.notna(), static_fallback)
         return EquityAlphaResult(

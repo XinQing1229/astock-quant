@@ -57,11 +57,16 @@ from astock_quant.cli.renderers import (
 )
 
 
-def _get_service(use_draft: bool = False) -> QuantService:
+def _get_service(use_draft: bool = False, strategy_key: str | None = None) -> QuantService:
     import sys
 
     cli_root = sys.modules['astock_quant.cli.app']
 
+    if strategy_key:
+        try:
+            return cli_root._get_service(use_draft=use_draft, strategy_key=strategy_key)
+        except TypeError:
+            pass
     if use_draft:
         return cli_root._get_service(use_draft=True)
     return cli_root._get_service()
@@ -72,13 +77,13 @@ def cmd_backtest(
     start: Optional[str] = typer.Option(None, "--start", help="回测起始日期 (YYYY-MM-DD)"),
     end: Optional[str] = typer.Option(None, "--end", help="回测结束日期 (YYYY-MM-DD)"),
     capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
-    fill: str = typer.Option("close", "--fill", help="撮合模式：close 或 next_open"),
+    fill: str = typer.Option("close", "--fill", help="撮合模式：close / next_open / next_vwap"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风险档位"),
     account_fees: str = typer.Option("paper", "--account-fees", help="费率模板所属账本 (paper / live)"),
     scoring_mode: str = typer.Option(
         "alpha_static",
         "--scoring-mode",
-        help="Alpha 引擎：alpha_static_pit / alpha_static / alpha_ml / compare",
+        help="Alpha 引擎：alpha_static_pit / alpha_static / alpha_ml（加载各自独立策略配置）/ compare（以当前生产策略配置横向对比）",
     ),
     compare_fills: bool = typer.Option(False, "--compare-fills", help="并排对比 close 与 next_open（含盘中止损路径近似）执行差距"),
     intraday_stop: Optional[bool] = typer.Option(
@@ -94,11 +99,11 @@ def cmd_backtest(
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行研究回测"),
 ) -> None:
     """运行多标的组合历史回测，支持PIT静态/基础静态/ML超额收益对比、撮合对比、盘中止损路径近似、PIT 快照及实验追踪。"""
-    if fill not in ("close", "next_open"):
-        console.print("[bold red]--fill 仅支持 close 或 next_open[/bold red]")
+    if fill not in ("close", "next_open", "next_vwap"):
+        console.print("[bold red]--fill 仅支持 close、next_open 或 next_vwap[/bold red]")
         raise typer.Exit(code=1)
 
-    service = _get_service(use_draft=draft)
+    service = _get_service(use_draft=draft, strategy_key=(None if scoring_mode == 'compare' else scoring_mode))
     valid_modes = [*service.list_alpha_models()[0], "compare"]
     if scoring_mode not in valid_modes:
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_modes)}[/bold red]")
@@ -249,7 +254,7 @@ def cmd_backtest_layered(
     start: Optional[str] = typer.Option(None, "--start", help="起始日期 (YYYY-MM-DD)"),
     end: Optional[str] = typer.Option(None, "--end", help="结束日期 (YYYY-MM-DD)"),
     capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
-    fill: str = typer.Option("close", "--fill", help="成交模式：close 或 next_open"),
+    fill: str = typer.Option("close", "--fill", help="成交模式：close / next_open / next_vwap"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风控档位"),
     scoring: Optional[str] = typer.Option(None, "--scoring", "--scoring-mode", help="打分模型：alpha_static_pit / alpha_static / alpha_ml"),
     account_fees: str = typer.Option("paper", "--fee-account", help="沿用哪个账本的费率配置"),
@@ -259,7 +264,7 @@ def cmd_backtest_layered(
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行三层归因回测"),
 ) -> None:
     """运行信号 → 风控 → 执行净值三层分层归因回测与 L1-L2 门禁审计。"""
-    service = _get_service(use_draft=draft)
+    service = _get_service(use_draft=draft, strategy_key=scoring)
     try:
         with console.status("[bold cyan]正在运行三层分层归因回测 (L1→L2→L3) 与 L1-L2 门禁审计...[/bold cyan]"):
             res = service.run_layered_attribution_backtest(
@@ -378,7 +383,7 @@ def cmd_backtest_l3(
     start: Optional[str] = typer.Option(None, "--start", help="起始日期 (YYYY-MM-DD)"),
     end: Optional[str] = typer.Option(None, "--end", help="结束日期 (YYYY-MM-DD)"),
     capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
-    fill: str = typer.Option("next_open", "--fill", help="主压力测试撮合模式：next_open 或 close"),
+    fill: str = typer.Option("next_open", "--fill", help="主压力测试撮合模式：next_open / close / next_vwap"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风控档位"),
     scoring: Optional[str] = typer.Option(None, "--scoring", "--scoring-mode", help="打分模型：alpha_static_pit / alpha_static / alpha_ml"),
     account_fees: str = typer.Option("paper", "--fee-account", help="沿用哪个账本的费率配置"),
@@ -387,11 +392,11 @@ def cmd_backtest_l3(
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行 L3 鲁棒性审计"),
 ) -> None:
     """运行 L3 撮合鲁棒性、滑点压力曲线、参数高原与极端压力切片门禁审计。"""
-    if fill not in ("close", "next_open"):
-        console.print("[bold red]--fill 仅支持 close 或 next_open[/bold red]")
+    if fill not in ("close", "next_open", "next_vwap"):
+        console.print("[bold red]--fill 仅支持 close、next_open 或 next_vwap[/bold red]")
         raise typer.Exit(code=1)
 
-    service = _get_service(use_draft=draft)
+    service = _get_service(use_draft=draft, strategy_key=scoring)
     try:
         with console.status(f"[bold cyan]正在运行 L3 鲁棒性审计 (4变体撮合 + 滑点压力曲线 + 3x2参数高原 | {fill})...[/bold cyan]"):
             res = service.run_l3_robustness_audit(
@@ -523,7 +528,7 @@ def cmd_walk_forward(
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行 Walk-Forward 验证"),
 ) -> None:
     """运行 Walk-Forward 滚动/扩展样本外验证，输出拼接 OOS 绩效、DSR、Bootstrap 显著性与 L4 门禁。"""
-    service = _get_service(use_draft=draft)
+    service = _get_service(use_draft=draft, strategy_key=scoring_mode)
     try:
         with console.status(f"[bold cyan]正在运行 Walk-Forward ({mode} | {fill})...[/bold cyan]"):
             wf: WalkForwardResult = service.run_walk_forward(
@@ -650,7 +655,7 @@ def cmd_factor_lab(
     scoring_mode: str = typer.Option(
         "alpha_static",
         "--scoring-mode",
-        help="Alpha 引擎：alpha_static_pit / alpha_static / alpha_ml / compare",
+        help="Alpha 引擎：alpha_static_pit / alpha_static / alpha_ml（加载各自独立策略配置）/ compare（以当前生产策略配置横向对比）",
     ),
     zoo: bool = typer.Option(False, "--zoo", help="全量扫描经典因子储备库 (Qlib158/WQ101/GTJA191/BarraCNE5)"),
     pit: bool = typer.Option(True, "--pit/--no-pit", help="按历史 universe_snapshots 快照执行 PIT 无幸存者偏差因子检验"),
@@ -658,7 +663,7 @@ def cmd_factor_lab(
     draft: bool = typer.Option(False, "--draft", help="使用未发布的策略草稿配置运行因子检验"),
 ) -> None:
     """运行因子研究实验室：计算 5/10/20 日 RankIC、纯多头头部超额、L0 准入门禁及可选经典因子库体检。"""
-    service = _get_service(use_draft=draft)
+    service = _get_service(use_draft=draft, strategy_key=(None if scoring_mode == 'compare' else scoring_mode))
     valid_fl_modes = [*service.list_alpha_models(factor_lab_only=True)[0], "compare"]
     if scoring_mode not in valid_fl_modes:
         console.print(f"[bold red]--scoring-mode 仅支持 {' / '.join(valid_fl_modes)}[/bold red]")

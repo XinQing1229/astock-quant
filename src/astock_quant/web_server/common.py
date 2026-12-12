@@ -55,13 +55,14 @@ def open_admin_service(
     *,
     source: Literal["release", "draft"] = "release",
     draft_id: str = "default",
+    strategy_key: str | None = None,
 ) -> QuantService:
     eff_db = db or open_db(request)
     infra = request.app.state.infra_config
     try:
         if source == "draft":
-            return QuantService.for_draft(eff_db, infra, draft_id=draft_id)
-        return QuantService.for_release(eff_db, infra)
+            return QuantService.for_draft(eff_db, infra, draft_id=draft_id, strategy_key=strategy_key)
+        return QuantService.for_release(eff_db, infra, strategy_key=strategy_key)
     except MissingActiveReleaseError:
         return QuantService(config=infra, db=eff_db)
 

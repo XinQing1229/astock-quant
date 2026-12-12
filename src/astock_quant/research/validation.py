@@ -57,6 +57,7 @@ def run_walk_forward_validation(
     enable_intraday_stop: bool | None = None,
     pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
     pit_financials: list[dict[str, object]] | None = None,
+    earnings_forecasts: list[Any] | None = None,
     trial_count: int = 1,
 ) -> WalkForwardResult:
     """Run rolling or expanding Walk-Forward OOS backtests and stitch curves & yearly stats."""
@@ -129,6 +130,7 @@ def run_walk_forward_validation(
             enable_intraday_stop=eff_intra_stop,
             pit_snapshots=pit_snapshots,
             pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
         )
         pt_by_date: dict[str, dict[str, Any]] = {
             str(pt["trade_date"]): pt for pt in full_res.equity_curve
@@ -326,6 +328,7 @@ def run_walk_forward_validation(
                 enable_intraday_stop=eff_intra_stop,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
             if is_res.metrics.trade_count > 0:
                 is_sharpe_ratio = float(is_res.metrics.sharpe_ratio)
@@ -363,6 +366,7 @@ def run_walk_forward_validation(
                 enable_intraday_stop=eff_intra_stop,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
             # Stitch equity & benchmark curves multiplicatively across OOS folds

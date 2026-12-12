@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import sqlite3
 from pathlib import Path
 
-from astock_quant.core.time_utils import now_cn
+from astock_quant.core.time_utils import now_cn, now_cn_iso
 
-LATEST_SCHEMA_VERSION = 10
+LATEST_SCHEMA_VERSION = 12
 
 logger = logging.getLogger(__name__)
 
@@ -906,6 +908,379 @@ def _migrate_to_v10(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_to_v11(conn: sqlite3.Connection) -> None:
+    """P2-1: Partition Main-Board ST limit_rules at 2026-07-06 (5% -> 10% per SSE/SZSE 2026-04-24 revision)."""
+    if not _table_exists(conn, "limit_rules"):
+        return
+    conn.execute(
+        """
+        UPDATE limit_rules
+        SET effective_to = '2026-07-05',
+            note = '主板ST 5%涨跌停（2026-07-06前）'
+        WHERE board = 'MAIN'
+          AND is_st = 1
+          AND effective_from = '1990-01-01'
+          AND effective_to = '9999-12-31'
+        """
+    )
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO limit_rules (board, effective_from, effective_to, is_st, limit_pct, note)
+        VALUES ('MAIN', '2026-07-06', '9999-12-31', 1, 0.10, '主板风险警示10%涨跌停（2026-07-06起施行，沪深2026-04-24修订）')
+        """
+    )
+
+
+def _v12_content_hash(
+    strategy_json: dict,
+    profiles_json: dict,
+    universe_spec_json: dict,
+    resolved_universe_json: list,
+) -> str:
+    canonical = {
+        "strategy": strategy_json,
+        "profiles": profiles_json,
+        "universe_spec": universe_spec_json,
+        "resolved_universe": sorted(
+            resolved_universe_json,
+            key=lambda x: str(x.get("code", "")),
+        ),
+    }
+    raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _migrate_to_v12(conn: sqlite3.Connection) -> None:
+    """Multi-strategy full isolation: per-strategy config_releases, config_drafts, release_audit_log & active pointers."""
+    # 1. Rebuild config_releases with strategy_key and UNIQUE(strategy_key, version_tag)
+    if _table_exists(conn, "config_releases"):
+        rel_cols = _table_columns(conn, "config_releases")
+        if "strategy_key" not in rel_cols:
+            conn.execute(
+                """
+                CREATE TABLE config_releases_v12 (
+                    release_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    strategy_key TEXT NOT NULL DEFAULT 'alpha_static_pit',
+                    version_tag TEXT NOT NULL,
+                    parent_release_id INTEGER,
+                    content_hash TEXT NOT NULL,
+                    strategy_json TEXT NOT NULL,
+                    profiles_json TEXT NOT NULL,
+                    universe_spec_json TEXT NOT NULL,
+                    resolved_universe_json TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    UNIQUE (strategy_key, version_tag)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO config_releases_v12 (
+                    release_id, strategy_key, version_tag, parent_release_id,
+                    content_hash, strategy_json, profiles_json, universe_spec_json,
+                    resolved_universe_json, note, created_at
+                )
+                SELECT
+                    release_id,
+                    COALESCE(NULLIF(json_extract(strategy_json, '$.scoring_mode'), ''), 'alpha_static_pit'),
+                    version_tag,
+                    parent_release_id,
+                    content_hash,
+                    strategy_json,
+                    profiles_json,
+                    universe_spec_json,
+                    resolved_universe_json,
+                    note,
+                    created_at
+                FROM config_releases
+                """
+            )
+            conn.execute("DROP TABLE config_releases")
+            conn.execute("ALTER TABLE config_releases_v12 RENAME TO config_releases")
+    else:
+        conn.execute(
+            """
+            CREATE TABLE config_releases (
+                release_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                strategy_key TEXT NOT NULL DEFAULT 'alpha_static_pit',
+                version_tag TEXT NOT NULL,
+                parent_release_id INTEGER,
+                content_hash TEXT NOT NULL,
+                strategy_json TEXT NOT NULL,
+                profiles_json TEXT NOT NULL,
+                universe_spec_json TEXT NOT NULL,
+                resolved_universe_json TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE (strategy_key, version_tag)
+            )
+            """
+        )
+
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_config_releases_strategy
+        ON config_releases (strategy_key, release_id DESC)
+        """
+    )
+
+    # Clear cross-strategy parent_release_id pointers inherited from pre-v12 single-line history
+    conn.execute(
+        """
+        UPDATE config_releases
+        SET parent_release_id = NULL
+        WHERE parent_release_id IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM config_releases parent
+              WHERE parent.release_id = config_releases.parent_release_id
+                AND parent.strategy_key != config_releases.strategy_key
+          )
+        """
+    )
+
+    # 2. Add strategy_key to release_audit_log and backfill
+    if _table_exists(conn, "release_audit_log"):
+        audit_cols = _table_columns(conn, "release_audit_log")
+        if "strategy_key" not in audit_cols:
+            conn.execute(
+                "ALTER TABLE release_audit_log ADD COLUMN strategy_key TEXT NOT NULL DEFAULT ''"
+            )
+        conn.execute(
+            """
+            UPDATE release_audit_log
+            SET strategy_key = COALESCE(
+                (SELECT cr.strategy_key FROM config_releases cr WHERE cr.release_id = release_audit_log.to_release_id),
+                'alpha_static_pit'
+            )
+            WHERE strategy_key = ''
+            """
+        )
+
+    # 3. Add strategy_key to config_drafts and migrate legacy 'default' draft to its strategy_key
+    if _table_exists(conn, "config_drafts"):
+        draft_cols = _table_columns(conn, "config_drafts")
+        if "strategy_key" not in draft_cols:
+            conn.execute(
+                "ALTER TABLE config_drafts ADD COLUMN strategy_key TEXT NOT NULL DEFAULT ''"
+            )
+        conn.execute(
+            """
+            UPDATE config_drafts
+            SET strategy_key = COALESCE(
+                NULLIF(json_extract(strategy_json, '$.scoring_mode'), ''),
+                'alpha_static_pit'
+            )
+            WHERE strategy_key = ''
+            """
+        )
+        default_row = conn.execute(
+            """
+            SELECT draft_id, strategy_key, base_release_id, revision, strategy_json,
+                   profiles_json, universe_spec_json, resolved_universe_json, updated_at
+            FROM config_drafts
+            WHERE draft_id = 'default'
+            """
+        ).fetchone()
+        if default_row is not None:
+            def_sk = str(default_row[1] or "alpha_static_pit")
+            exists_sk = conn.execute(
+                "SELECT 1 FROM config_drafts WHERE draft_id = ?",
+                (def_sk,),
+            ).fetchone()
+            if exists_sk is None:
+                conn.execute(
+                    """
+                    INSERT INTO config_drafts (
+                        draft_id, strategy_key, base_release_id, revision, strategy_json,
+                        profiles_json, universe_spec_json, resolved_universe_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        def_sk,
+                        def_sk,
+                        default_row[2],
+                        default_row[3],
+                        default_row[4],
+                        default_row[5],
+                        default_row[6],
+                        default_row[7],
+                        default_row[8],
+                    ),
+                )
+            conn.execute("DELETE FROM config_drafts WHERE draft_id = 'default'")
+
+    # 4. Sync per-strategy active pointers & seed missing built-in strategies if DB is already bootstrapped
+    existing_releases = conn.execute(
+        """
+        SELECT release_id, strategy_key, strategy_json, profiles_json,
+               universe_spec_json, resolved_universe_json
+        FROM config_releases
+        ORDER BY release_id ASC
+        """
+    ).fetchall()
+    if not existing_releases:
+        return
+
+    meta_active = conn.execute(
+        "SELECT value FROM app_meta WHERE key = 'active_release_id'"
+    ).fetchone()
+    global_active_rid = int(meta_active[0]) if (meta_active and str(meta_active[0]).strip().isdigit()) else None
+
+    template_row = None
+    active_sk = ""
+    by_strategy: dict[str, list[tuple]] = {}
+    for row in existing_releases:
+        rid = int(row[0])
+        sk = str(row[1] or "alpha_static_pit")
+        by_strategy.setdefault(sk, []).append(row)
+        if global_active_rid is not None and rid == global_active_rid:
+            template_row = row
+            active_sk = sk
+
+    if template_row is None:
+        template_row = existing_releases[-1]
+        global_active_rid = int(template_row[0])
+        active_sk = str(template_row[1] or "alpha_static_pit")
+
+    conn.execute(
+        """
+        INSERT INTO app_meta (key, value) VALUES ('active_strategy_key', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (active_sk,),
+    )
+    conn.execute(
+        """
+        INSERT INTO app_meta (key, value) VALUES ('active_release_id', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (str(global_active_rid),),
+    )
+
+    now = now_cn_iso()
+    for sk, rows in by_strategy.items():
+        sk_active_rid = (
+            int(global_active_rid)
+            if (sk == active_sk and global_active_rid is not None)
+            else int(rows[-1][0])
+        )
+        conn.execute(
+            """
+            INSERT INTO app_meta (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO NOTHING
+            """,
+            (f"active_release_id:{sk}", str(sk_active_rid)),
+        )
+        has_draft = conn.execute(
+            "SELECT 1 FROM config_drafts WHERE draft_id = ?",
+            (sk,),
+        ).fetchone()
+        if has_draft is None:
+            src_row = next((r for r in rows if int(r[0]) == sk_active_rid), rows[-1])
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO config_drafts (
+                    draft_id, strategy_key, base_release_id, revision, strategy_json,
+                    profiles_json, universe_spec_json, resolved_universe_json, updated_at
+                ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+                """,
+                (sk, sk, sk_active_rid, src_row[2], src_row[3], src_row[4], src_row[5], now),
+            )
+
+    try:
+        from astock_quant.strategy.bootstrap import bootstrap_strategies
+        from astock_quant.strategy.models.base import ALPHA_MODEL_REGISTRY
+
+        registered_keys = bootstrap_strategies()
+    except Exception:
+        registered_keys = ["alpha_static_pit", "alpha_static", "alpha_ml"]
+        ALPHA_MODEL_REGISTRY = None
+
+    tmpl_strat = json.loads(template_row[2])
+    tmpl_profiles = json.loads(template_row[3])
+    tmpl_universe_spec = json.loads(template_row[4])
+    tmpl_resolved_u = json.loads(template_row[5])
+
+    try:
+        from astock_quant.config import StrategyConfig, UniverseConfig
+
+        strat_fields = set(StrategyConfig.model_fields.keys())
+        univ_fields = set(UniverseConfig.model_fields.keys())
+    except Exception:
+        strat_fields = set()
+        univ_fields = set()
+
+    for sk in registered_keys:
+        if sk in by_strategy:
+            continue
+        strat_copy = json.loads(json.dumps(tmpl_strat))
+        univ_copy = json.loads(json.dumps(tmpl_universe_spec))
+        overrides: dict = {}
+        if ALPHA_MODEL_REGISTRY is not None and ALPHA_MODEL_REGISTRY.has(sk):
+            overrides.update(dict(ALPHA_MODEL_REGISTRY.get_spec(sk).default_overrides))
+        raw_model_ov = (tmpl_strat.get("model_overrides") or {}).get(sk)
+        if isinstance(raw_model_ov, dict):
+            overrides.update(raw_model_ov)
+        for k, v in overrides.items():
+            if k in strat_copy or k in strat_fields:
+                strat_copy[k] = v
+            elif k in univ_copy or k in univ_fields:
+                univ_copy[k] = v
+        strat_copy["scoring_mode"] = sk
+        strat_copy["model_overrides"] = {}
+        c_hash = _v12_content_hash(strat_copy, tmpl_profiles, univ_copy, tmpl_resolved_u)
+        strat_s = json.dumps(strat_copy, ensure_ascii=False)
+        prof_s = json.dumps(tmpl_profiles, ensure_ascii=False)
+        univ_s = json.dumps(univ_copy, ensure_ascii=False)
+        res_u_s = json.dumps(tmpl_resolved_u, ensure_ascii=False)
+        cur = conn.execute(
+            """
+            INSERT INTO config_releases (
+                strategy_key, version_tag, parent_release_id, content_hash,
+                strategy_json, profiles_json, universe_spec_json,
+                resolved_universe_json, note, created_at
+            ) VALUES (?, 'v1', NULL, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sk,
+                c_hash,
+                strat_s,
+                prof_s,
+                univ_s,
+                res_u_s,
+                f"Schema v12 多策略分离自动初始化 ({sk})",
+                now,
+            ),
+        )
+        new_rid = int(cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO app_meta (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (f"active_release_id:{sk}", str(new_rid)),
+        )
+        conn.execute(
+            """
+            INSERT INTO release_audit_log (action, strategy_key, from_release_id, to_release_id, note, created_at)
+            VALUES ('publish', ?, NULL, ?, ?, ?)
+            """,
+            (sk, new_rid, f"Schema v12 多策略分离自动初始化 ({sk})", now),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO config_drafts (
+                draft_id, strategy_key, base_release_id, revision, strategy_json,
+                profiles_json, universe_spec_json, resolved_universe_json, updated_at
+            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+            """,
+            (sk, sk, new_rid, strat_s, prof_s, univ_s, res_u_s, now),
+        )
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     db_path: Path | str | None = None,
@@ -929,6 +1304,8 @@ def apply_migrations(
         (8, _migrate_to_v8),
         (9, _migrate_to_v9),
         (10, _migrate_to_v10),
+        (11, _migrate_to_v11),
+        (12, _migrate_to_v12),
     )
     migrated = False
     for target_ver, fn in steps:

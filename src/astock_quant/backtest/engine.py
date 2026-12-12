@@ -40,11 +40,13 @@ from astock_quant.data.symbol import (
     infer_board,
     infer_price_tick,
     normalize_code,
+    MAIN_ST_10PCT_EFFECTIVE_DATE,
     resolve_lot_rule,
     resolve_pit_limit_pct,
     resolve_pit_limit_pct_fast,
     resolve_slippage_rate,
     round_buy_shares,
+    round_sell_shares,
 )
 from astock_quant.models import (
     AccountSummary,
@@ -85,8 +87,9 @@ from astock_quant.strategy.indicators import compute_indicators
 from astock_quant.strategy.pipeline import DecisionPipeline
 from astock_quant.strategy.rebalance import resolve_rebalance_day_backtest
 from astock_quant.strategy.regime import (
-    compute_continuous_regime_score,
+    blend_composite_regime,
     compute_market_breadth_series,
+    resolve_continuous_regime_state,
 )
 from astock_quant.strategy.risk_rules import (
     compute_hard_stop_price,
@@ -337,6 +340,8 @@ class _SymbolArrays:
     price_anomaly: np.ndarray
     prev_ref_close: np.ndarray
     prev_raw_close_ex: np.ndarray
+    volume_shares: np.ndarray
+    raw_vwap: np.ndarray
 
 
 @dataclass(slots=True)
@@ -345,7 +350,10 @@ class _BenchArrays:
     close: np.ndarray
     ma20: np.ndarray
     ma60: np.ndarray
+    ma120: np.ndarray
+    ma250: np.ndarray
     ma20_slope5: np.ndarray
+    ret_5d: np.ndarray
     ret_10d: np.ndarray
     ret_20d: np.ndarray
     ret_20d_aligned: np.ndarray
@@ -423,6 +431,8 @@ def _build_symbol_arrays(
             price_anomaly=empty_b,
             prev_ref_close=empty_f,
             prev_raw_close_ex=empty_f,
+            volume_shares=empty_f,
+            raw_vwap=empty_f,
         )
 
     rc_raw = _to_float_array(df, "raw_close")
@@ -505,6 +515,24 @@ def _build_symbol_arrays(
             if prev_rc_0 > 0.0 and c_c > 0.0 and abs(c_c / prev_rc_0 - 1.0) > limit_guard:
                 price_anomaly[i] = True
 
+    # P2-1: daily_bars.volume is normalized in lots (1 lot = 100 shares); full-day VWAP = amount / (volume * 100)
+    volume_shares = np.maximum(0.0, volume * 100.0)
+    amt_for_vwap = _to_float_array(df, 'amount') if 'amount' in df.columns else np.zeros(n, dtype=float)
+    amt_for_vwap = np.where(np.isfinite(amt_for_vwap) & (amt_for_vwap > 0.0), amt_for_vwap, 0.0)
+    ohlc4 = (raw_open_or_close + raw_high_for_open + raw_low_for_open + raw_close) * 0.25
+    with np.errstate(divide='ignore', invalid='ignore'):
+        raw_vwap_calc = np.where(
+            (volume_shares > 0.0) & (amt_for_vwap > 0.0),
+            amt_for_vwap / volume_shares,
+            ohlc4,
+        )
+    valid_bounds = (raw_low_for_open > 0.0) & (raw_high_for_open >= raw_low_for_open)
+    raw_vwap = np.where(
+        valid_bounds,
+        np.clip(raw_vwap_calc, raw_low_for_open, raw_high_for_open),
+        np.where(raw_vwap_calc > 0.0, raw_vwap_calc, raw_close),
+    )
+
     return _SymbolArrays(
         dates=dates,
         date_to_pos=date_to_pos,
@@ -525,6 +553,8 @@ def _build_symbol_arrays(
         price_anomaly=price_anomaly,
         prev_ref_close=prev_ref_close,
         prev_raw_close_ex=prev_raw_close_ex,
+        volume_shares=volume_shares,
+        raw_vwap=raw_vwap,
     )
 
 
@@ -538,7 +568,10 @@ def _build_bench_arrays(df: pd.DataFrame, dates: list[str]) -> _BenchArrays:
             close=empty_f,
             ma20=empty_f,
             ma60=empty_f,
+            ma120=empty_f,
+            ma250=empty_f,
             ma20_slope5=empty_f,
+            ret_5d=empty_f,
             ret_10d=empty_f,
             ret_20d=empty_f,
             ret_20d_aligned=empty_f,
@@ -554,7 +587,10 @@ def _build_bench_arrays(df: pd.DataFrame, dates: list[str]) -> _BenchArrays:
 
     ma20_raw = _to_float_array(df, "ma20")
     ma60_raw = _to_float_array(df, "ma60")
+    ma120_raw = _to_float_array(df, "ma120")
+    ma250_raw = _to_float_array(df, "ma250")
     slope5_raw = _to_float_array(df, "ma20_slope5")
+    ret5_raw = _to_float_array(df, "ret_5d")
     ret10_raw = _to_float_array(df, "ret_10d")
     ret20_raw = _to_float_array(df, "ret_20d")
     ret1_raw = _to_float_array(df, "ret_1d")
@@ -570,6 +606,7 @@ def _build_bench_arrays(df: pd.DataFrame, dates: list[str]) -> _BenchArrays:
     ma20 = np.where(indicators_ready, ma20_raw, close)
     ma60 = np.where(indicators_ready, ma60_raw, close)
     ma20_slope5 = np.where(np.isfinite(slope5_raw), slope5_raw, 0.0)
+    ret_5d = np.where(np.isfinite(ret5_raw), ret5_raw, 0.0)
     ret_10d = np.where(np.isfinite(ret10_raw), ret10_raw, 0.0)
     ret_20d = np.where(np.isfinite(ret20_raw), ret20_raw, 0.0)
 
@@ -611,7 +648,10 @@ def _build_bench_arrays(df: pd.DataFrame, dates: list[str]) -> _BenchArrays:
         close=close,
         ma20=ma20,
         ma60=ma60,
+        ma120=ma120_raw,
+        ma250=ma250_raw,
         ma20_slope5=ma20_slope5,
+        ret_5d=ret_5d,
         ret_10d=ret_10d,
         ret_20d=ret_20d,
         ret_20d_aligned=ret_20d_aligned,
@@ -844,6 +884,7 @@ class BacktestEngine:
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> dict[str, np.ndarray]:
         cfg = eff_config or self.config.resolve_effective_config(scoring_mode)
         w = cfg.strategy.weights
@@ -854,6 +895,7 @@ class BacktestEngine:
         )
         status_key = len(security_status_history) if security_status_history else 0
         pit_fin_key = len(pit_financials) if pit_financials else 0
+        ef_key = len(earnings_forecasts) if earnings_forecasts else 0
         fam_neut_key = tuple(
             sorted(
                 (str(k), float(v))
@@ -892,6 +934,7 @@ class BacktestEngine:
             pit_key,
             status_key,
             pit_fin_key,
+            ef_key,
         )
         with prepared.score_cache_lock:
             cached = prepared.score_cache.get(cache_key)
@@ -916,6 +959,7 @@ class BacktestEngine:
             dataset_hash=dataset_hash,
             pit_financials=pit_financials,
             corporate_actions_by_code=ca_lists,
+            earnings_forecasts=earnings_forecasts,
         )
 
         scores_by_code: dict[str, np.ndarray] = {}
@@ -1070,7 +1114,7 @@ class BacktestEngine:
 
         ma20_nav: dict[str, float] = {first_day: 1.0}
 
-        is_next_open = fill_mode == "next_open"
+        is_next_open = fill_mode in ("next_open", "next_vwap")
         for idx in range(1, n_days):
             d = calendar[idx]
             has_bar = has_bar_mat[idx]
@@ -1136,13 +1180,14 @@ class BacktestEngine:
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
         enable_dividend_tax: bool | None = None,
         enable_pending_sell_carryover: bool | None = None,
         pending_sell_ttl_days: int | None = None,
         slippage_override: float | None = None,
         config_override: AppConfig | None = None,
     ) -> BacktestResult:
-        if fill_mode not in ("close", "next_open"):
+        if fill_mode not in ("close", "next_open", "next_vwap"):
             raise ValueError(f"Unsupported fill_mode: {fill_mode!r}")
         if initial_capital <= 0.0:
             raise ValueError(f"initial_capital must be positive, got {initial_capital}")
@@ -1256,6 +1301,7 @@ class BacktestEngine:
             security_status_history=eff_status_history,
             dataset_hash=eff_dataset_hash,
             pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
         )
 
         bench_nav, bh_nav, ma20_nav = self._build_comparison_curves(
@@ -1295,16 +1341,24 @@ class BacktestEngine:
         rebal_freq = str(getattr(strat, "rebalance_frequency", "weekly") or "weekly").lower()
         rebal_interval = max(1, int(getattr(strat, "rebalance_interval_days", 5)))
         enable_continuous_reg = bool(getattr(strat, "enable_continuous_regime", True))
+        enable_asym_reg = bool(getattr(strat, "enable_asymmetric_regime", False))
+        enable_composite_reg = bool(getattr(strat, "enable_composite_regime_benchmark", False))
+        composite_reg_weights = getattr(strat, "composite_regime_weights", None)
+        downside_damper_only = bool(getattr(strat, "regime_downside_vol_damper_only", False))
+        deep_bear_min_exp = float(getattr(strat, "deep_bear_min_exposure", 0.25))
         def_etf_buy_th = float(getattr(strat, "defensive_etf_buy_threshold", 60.0))
         last_rebal_idx: int | None = None
         breadth_b20_map: dict[str, float] = {}
         breadth_b60_map: dict[str, float] = {}
+        breadth_b20_chg5_map: dict[str, float] = {}
         if not prepared.breadth_df.empty:
             for b_dt, b_row in prepared.breadth_df.iterrows():
                 if pd.notna(b_row["breadth_ma20"]):
                     breadth_b20_map[str(b_dt)] = float(b_row["breadth_ma20"])
                 if pd.notna(b_row["breadth_ma60"]):
                     breadth_b60_map[str(b_dt)] = float(b_row["breadth_ma60"])
+                if "breadth_ma20_chg5" in b_row and pd.notna(b_row["breadth_ma20_chg5"]):
+                    breadth_b20_chg5_map[str(b_dt)] = float(b_row["breadth_ma20_chg5"])
 
         is_st_arr: list[bool] = []
         delist_arr: list[str] = []
@@ -1372,8 +1426,18 @@ class BacktestEngine:
                         lim_vec = 0.20
                     elif board == "BSE":
                         lim_vec = 0.30
+                    elif sym_is_st:
+                        cut_st = bisect_left(arr.dates, MAIN_ST_10PCT_EFFECTIVE_DATE)
+                        if cut_st <= 1:
+                            lim_vec = 0.10
+                        elif cut_st >= n_sym:
+                            lim_vec = 0.05
+                        else:
+                            lim_st_arr = np.full(n_sym - 1, 0.10, dtype=float)
+                            lim_st_arr[: cut_st - 1] = 0.05
+                            lim_vec = lim_st_arr
                     else:
-                        lim_vec = 0.05 if sym_is_st else 0.10
+                        lim_vec = 0.10
 
                     rc1 = rc_arr[1:]
                     pr1 = pr_arr[1:]
@@ -1461,6 +1525,12 @@ class BacktestEngine:
         total_dividend_tax: float = 0.0
         missed_sell_count: int = 0
         carried_sell_filled_count: int = 0
+        carried_sell_expired_count: int = 0
+        partial_fill_count: int = 0
+        volume_capped_count: int = 0
+        delisted_forced_exit_count: int = 0
+        long_suspended_position_days: int = 0
+        consecutive_suspended_days: dict[str, int] = {}
         last_known_close: dict[str, float] = {}
         equity_curve: list[dict[str, Any]] = []
         equity_peak = float(initial_capital)
@@ -1492,15 +1562,51 @@ class BacktestEngine:
             if pending_sell_ttl_days is None
             else int(pending_sell_ttl_days),
         )
+        eff_vol_cap = bool(getattr(base_cfg.backtest, "enable_volume_participation_cap", False))
+        eff_max_part_rate = max(
+            0.001,
+            min(1.0, float(getattr(base_cfg.backtest, "max_volume_participation_rate", 0.10))),
+        )
+        eff_delist_haircut = max(
+            0.0,
+            min(1.0, float(getattr(base_cfg.backtest, "delist_liquidation_haircut", 0.0))),
+        )
+        eff_long_susp_days = max(
+            1, int(getattr(base_cfg.backtest, "long_suspension_valuation_days", 20))
+        )
 
-        def _queue_carried_sell(plan: OrderPlan, is_hard_stop: bool) -> None:
+        def _queue_carried_sell(
+            plan: OrderPlan,
+            is_hard_stop: bool,
+            remaining_shares: int | None = None,
+            count_missed: bool = True,
+        ) -> None:
             nonlocal missed_sell_count
             pos_chk = positions.get(plan.code)
             if pos_chk is None or pos_chk.available_shares <= 0:
                 return
-            missed_sell_count += 1
-            if eff_carryover:
-                carried_sells[plan.code] = (plan, eff_carryover_ttl, is_hard_stop)
+            if count_missed:
+                missed_sell_count += 1
+            if not eff_carryover:
+                return
+            eff_plan = plan
+            if remaining_shares is not None and remaining_shares > 0:
+                rem = min(int(remaining_shares), pos_chk.available_shares)
+                eff_plan = plan.model_copy(
+                    update={
+                        "delta_shares": -rem,
+                        "target_shares": max(0, pos_chk.total_shares - rem),
+                    }
+                )
+            prev_entry = carried_sells.get(plan.code)
+            if prev_entry is not None:
+                _, prev_ttl, prev_hard = prev_entry
+                # Priority: hard-stop > existing carried sell > signal reversal
+                merged_hard = bool(prev_hard or is_hard_stop)
+                merged_ttl = eff_carryover_ttl if is_hard_stop else max(prev_ttl, eff_carryover_ttl)
+                carried_sells[plan.code] = (eff_plan, merged_ttl, merged_hard)
+            else:
+                carried_sells[plan.code] = (eff_plan, eff_carryover_ttl, bool(is_hard_stop))
 
         def execute_sell(
             plan: OrderPlan,
@@ -1511,18 +1617,19 @@ class BacktestEngine:
             note: str,
             raw_high: float | None = None,
             lot_scale: float = 1.0,
-        ) -> bool:
-            nonlocal cash, total_dividend_tax
+            daily_volume_shares: float | None = None,
+        ) -> tuple[int, int]:
+            nonlocal cash, total_dividend_tax, partial_fill_count, volume_capped_count
             if suspended or raw_price <= 0.0:
-                return False
+                return 0, 0
             pos = positions.get(plan.code)
             if pos is None or pos.available_shares <= 0:
-                return False
+                return 0, 0
             item = item_map.get(plan.code)
             meta = inst_map.get(plan.code)
             pit_st = _pit_status_on(plan.code, trade_date)
             if pit_st == "SUSPENDED":
-                return False
+                return 0, 0
             eff_is_st = (pit_st == "ST") if pit_st is not None else bool(meta is not None and meta.is_st)
             board_s = item_board_map.get(plan.code)
             if board_s is not None:
@@ -1549,7 +1656,7 @@ class BacktestEngine:
                 asset_type=plan.asset_type,
                 price_tick=tick,
             ):
-                return False
+                return 0, 0
             if raw_high is not None and _is_limit_down(
                 raw_high,
                 prev_raw_close,
@@ -1557,14 +1664,26 @@ class BacktestEngine:
                 asset_type=plan.asset_type,
                 price_tick=tick,
             ):
-                return False
+                return 0, 0
 
             requested = int(round(abs(int(plan.delta_shares)) * lot_scale))
             if plan.target_shares == 0 and lot_scale > 1.0 + 1e-9:
                 requested = pos.available_shares
-            sell_shares = min(requested, pos.available_shares)
-            if sell_shares <= 0:
-                return False
+            desired_sell = min(requested, pos.available_shares)
+            if desired_sell <= 0:
+                return 0, 0
+            sell_shares = desired_sell
+            was_partial = False
+            if eff_vol_cap and daily_volume_shares is not None:
+                max_part = int(math.floor(max(0.0, float(daily_volume_shares)) * eff_max_part_rate))
+                if sell_shares > max_part:
+                    volume_capped_count += 1
+                    lot_rule_s = resolve_lot_rule(plan.code, plan.asset_type, trade_date)
+                    capped = round_sell_shares(max_part, pos.available_shares, lot_rule_s, full_exit=False)
+                    if capped <= 0:
+                        return 0, desired_sell
+                    sell_shares = min(sell_shares, capped)
+                    was_partial = sell_shares < desired_sell
 
             item_slippage = (
                 max(0.0, float(slippage_override))
@@ -1575,7 +1694,7 @@ class BacktestEngine:
             )
             fill_px = round(raw_price * (1.0 - item_slippage), 4)
             if fill_px <= 0.0:
-                return False
+                return 0, desired_sell
             gross = round(sell_shares * fill_px, 2)
             fees = calculate_fees(plan.asset_type, OrderSide.SELL, gross, fee_config)
             outcome = apply_fill(
@@ -1646,10 +1765,12 @@ class BacktestEngine:
                     transfer_fee=fees.transfer_fee,
                     total_fee=outcome.total_fee,
                     net_cash_flow=outcome.net_cash_flow,
-                    note=note,
+                    note=(f"{note}_partial" if was_partial else note),
                 )
             )
-            return True
+            if was_partial:
+                partial_fill_count += 1
+            return sell_shares, desired_sell
 
         def execute_buy(
             plan: OrderPlan,
@@ -1661,8 +1782,9 @@ class BacktestEngine:
             note: str,
             raw_low: float | None = None,
             lot_scale: float = 1.0,
+            daily_volume_shares: float | None = None,
         ) -> None:
-            nonlocal cash
+            nonlocal cash, partial_fill_count, volume_capped_count
             if suspended or raw_price <= 0.0:
                 return
             item = item_map.get(plan.code)
@@ -1706,12 +1828,22 @@ class BacktestEngine:
             ):
                 return
 
-            lot_rule = resolve_lot_rule(plan.code, plan.asset_type)
+            lot_rule = resolve_lot_rule(plan.code, plan.asset_type, trade_date)
             requested = int(round(int(plan.delta_shares) * lot_scale))
             if lot_scale > 1.0 + 1e-9:
                 requested = round_buy_shares(requested, lot_rule)
             if requested < lot_rule.min_buy_shares:
                 return
+            buy_was_partial = False
+            if eff_vol_cap and daily_volume_shares is not None:
+                max_part_b = int(math.floor(max(0.0, float(daily_volume_shares)) * eff_max_part_rate))
+                if requested > max_part_b:
+                    volume_capped_count += 1
+                    capped_b = round_buy_shares(max_part_b, lot_rule)
+                    if capped_b < lot_rule.min_buy_shares:
+                        return
+                    buy_was_partial = capped_b < requested
+                    requested = capped_b
 
             item_slippage = (
                 max(0.0, float(slippage_override))
@@ -1735,6 +1867,8 @@ class BacktestEngine:
             buy_shares = round_buy_shares(min(requested, affordable), lot_rule)
             if buy_shares < lot_rule.min_buy_shares:
                 return
+            if buy_was_partial:
+                partial_fill_count += 1
 
             gross = round(buy_shares * fill_px, 2)
             fees = calculate_fees(plan.asset_type, OrderSide.BUY, gross, fee_config)
@@ -2002,7 +2136,73 @@ class BacktestEngine:
                     if prev_lkc > 0.0:
                         last_known_close[code] = calc_ex_reference_price(prev_lkc, ex_action)
 
-            # 1c. P1-1: Retry carried-over sell orders blocked by prior limit-down/suspension
+            # 1b2. P2-1: Optional delisting liquidation stress scenario (explicitly disclosed, never disguised as market fill)
+            if eff_delist_haircut > 0.0 and positions:
+                for d_code, d_pos in list(positions.items()):
+                    if d_pos.total_shares <= 0:
+                        continue
+                    d_idx = code_to_item_idx.get(d_code)
+                    d_delist_dt = delist_arr[d_idx] if d_idx is not None else ""
+                    d_pit_st = _pit_status_on(d_code, t)
+                    is_delisted_now = (d_pit_st == "DELISTED") or bool(d_delist_dt and t >= d_delist_dt)
+                    if not is_delisted_now:
+                        continue
+                    ref_px = last_known_close.get(d_code, d_pos.avg_cost)
+                    if eff_delist_haircut >= 1.0:
+                        liq_px = 0.0
+                        gross_liq = 0.0
+                        comm_liq = 0.0
+                        stamp_liq = 0.0
+                        transfer_liq = 0.0
+                        total_fee_liq = 0.0
+                        net_liq = 0.0
+                    else:
+                        liq_px = round(max(0.001, ref_px * (1.0 - eff_delist_haircut)), 4)
+                        gross_liq = round(d_pos.total_shares * liq_px, 2)
+                        fees_liq = calculate_fees(d_pos.asset_type, OrderSide.SELL, gross_liq, fee_config)
+                        comm_liq = fees_liq.commission
+                        stamp_liq = fees_liq.stamp_duty
+                        transfer_liq = fees_liq.transfer_fee
+                        total_fee_liq = fees_liq.total_fee
+                        net_liq = max(0.0, round(gross_liq - total_fee_liq, 2))
+                    cash = round(cash + net_liq, 2)
+                    positions.pop(d_code, None)
+                    holding_lots.pop(d_code, None)
+                    carried_sells.pop(d_code, None)
+                    consecutive_suspended_days.pop(d_code, None)
+                    delisted_forced_exit_count += 1
+                    trades.append(
+                        TradeRecord(
+                            account="backtest",
+                            trade_date=t,
+                            code=d_code,
+                            name=d_pos.name,
+                            asset_type=d_pos.asset_type,
+                            side=OrderSide.SELL,
+                            shares=d_pos.total_shares,
+                            price=liq_px,
+                            gross_amount=gross_liq,
+                            commission=comm_liq,
+                            stamp_duty=stamp_liq,
+                            transfer_fee=transfer_liq,
+                            total_fee=total_fee_liq,
+                            net_cash_flow=net_liq,
+                            note=f"delist_stress_liquidation(haircut={eff_delist_haircut:.0%})",
+                        )
+                    )
+                    risk_events.append(
+                        RiskEventRecord.model_construct(
+                            trade_date=t,
+                            code=d_code,
+                            rule_name="DELIST_STRESS_LIQUIDATION",
+                            action_taken="FORCE_SELL",
+                            ref_price=liq_px,
+                            notional_amount=gross_liq,
+                            detail=f"退市清算压力情景（折价 {eff_delist_haircut:.0%}，原末次收盘 {ref_px:.3f}）",
+                        )
+                    )
+
+            # 1c. P1-1 / P2-1: Retry carried-over sell orders blocked by prior limit-down/suspension/volume-cap
             if carried_sells:
                 for c_code, (c_plan, ttl_left, c_is_hard) in list(carried_sells.items()):
                     c_pos = positions.get(c_code)
@@ -2014,35 +2214,54 @@ class BacktestEngine:
                     if arr_c is None or pos_idx_c is None:
                         if ttl_left <= 1:
                             carried_sells.pop(c_code, None)
+                            carried_sell_expired_count += 1
                         else:
                             carried_sells[c_code] = (c_plan, ttl_left - 1, c_is_hard)
                         continue
                     ex_act_c = day_actions.get(c_code)
                     lot_sc_c = (1.0 + max(0.0, float(ex_act_c.bonus_shares_ratio))) if ex_act_c else 1.0
-                    sold_c = execute_sell(
+                    c_fill_px = (
+                        float(arr_c.raw_vwap[pos_idx_c])
+                        if fill_mode == "next_vwap"
+                        else float(arr_c.raw_open_or_close[pos_idx_c])
+                    )
+                    sold_sh_c, desired_sh_c = execute_sell(
                         plan=c_plan,
                         trade_date=t,
-                        raw_price=float(arr_c.raw_open_or_close[pos_idx_c]),
+                        raw_price=c_fill_px,
                         prev_raw_close=float(arr_c.prev_raw_close_ex[pos_idx_c]),
                         suspended=bool(arr_c.is_exec_suspended[pos_idx_c]),
                         note="carried_sell",
                         raw_high=float(arr_c.raw_high_for_open[pos_idx_c]),
                         lot_scale=lot_sc_c,
+                        daily_volume_shares=float(arr_c.volume_shares[pos_idx_c]),
                     )
-                    if sold_c:
-                        carried_sells.pop(c_code, None)
+                    if sold_sh_c > 0:
                         carried_sell_filled_count += 1
                         if c_is_hard:
                             _record_hard_stop_cooldown(c_code, t, cal_idx)
+                        rem_c = max(0, desired_sh_c - sold_sh_c)
+                        if rem_c > 0 and c_code in positions and positions[c_code].available_shares > 0 and ttl_left > 1:
+                            rem_plan_c = c_plan.model_copy(
+                                update={
+                                    "delta_shares": -min(rem_c, positions[c_code].available_shares),
+                                    "target_shares": max(0, positions[c_code].total_shares - rem_c),
+                                }
+                            )
+                            carried_sells[c_code] = (rem_plan_c, ttl_left - 1, c_is_hard)
+                        else:
+                            carried_sells.pop(c_code, None)
                     elif ttl_left <= 1:
                         carried_sells.pop(c_code, None)
+                        carried_sell_expired_count += 1
                     else:
                         carried_sells[c_code] = (c_plan, ttl_left - 1, c_is_hard)
 
-            # 2. If next_open mode, execute pending orders from day t-1 at day t's raw_open
-            if fill_mode == "next_open" and pending_orders:
+            # 2. If next_open or next_vwap mode, execute pending orders from day t-1 at day t's raw_open / raw_vwap
+            if fill_mode in ("next_open", "next_vwap") and pending_orders:
                 orders_to_fill = pending_orders
                 pending_orders = []
+                exec_note_prefix = "next_vwap" if fill_mode == "next_vwap" else "next_open"
 
                 sell_plans = [
                     p for p in orders_to_fill if p.side == OrderSide.SELL and p.delta_shares < 0
@@ -2059,25 +2278,37 @@ class BacktestEngine:
                     if pos_idx is None:
                         _queue_carried_sell(plan, plan.code in pending_hard_stop_codes)
                         continue
-                    raw_open = float(arr.raw_open_or_close[pos_idx])
+                    exec_px = (
+                        float(arr.raw_vwap[pos_idx])
+                        if fill_mode == "next_vwap"
+                        else float(arr.raw_open_or_close[pos_idx])
+                    )
                     raw_high = float(arr.raw_high_for_open[pos_idx])
                     ref_prev_close = float(arr.prev_raw_close_ex[pos_idx])
                     ex_action = day_actions.get(plan.code)
                     lot_scale = (1.0 + max(0.0, float(ex_action.bonus_shares_ratio))) if ex_action else 1.0
-                    sold = execute_sell(
+                    sold_sh, desired_sh = execute_sell(
                         plan=plan,
                         trade_date=t,
-                        raw_price=raw_open,
+                        raw_price=exec_px,
                         prev_raw_close=ref_prev_close,
                         suspended=bool(arr.is_exec_suspended[pos_idx]),
-                        note="next_open_sell",
+                        note=f"{exec_note_prefix}_sell",
                         raw_high=raw_high,
                         lot_scale=lot_scale,
+                        daily_volume_shares=float(arr.volume_shares[pos_idx]),
                     )
-                    if sold and plan.code in pending_hard_stop_codes:
+                    if sold_sh > 0 and plan.code in pending_hard_stop_codes:
                         _record_hard_stop_cooldown(plan.code, t, cal_idx)
-                    elif not sold:
+                    if sold_sh == 0:
                         _queue_carried_sell(plan, plan.code in pending_hard_stop_codes)
+                    elif desired_sh > sold_sh:
+                        _queue_carried_sell(
+                            plan,
+                            plan.code in pending_hard_stop_codes,
+                            remaining_shares=desired_sh - sold_sh,
+                            count_missed=False,
+                        )
 
                 pending_hard_stop_codes.clear()
 
@@ -2088,7 +2319,11 @@ class BacktestEngine:
                     pos_idx = arr.date_to_pos.get(t)
                     if pos_idx is None:
                         continue
-                    raw_open = float(arr.raw_open_or_close[pos_idx])
+                    exec_px = (
+                        float(arr.raw_vwap[pos_idx])
+                        if fill_mode == "next_vwap"
+                        else float(arr.raw_open_or_close[pos_idx])
+                    )
                     raw_low = float(arr.raw_low_for_open[pos_idx])
                     ref_prev_close = float(arr.prev_raw_close_ex[pos_idx])
                     ex_action = day_actions.get(plan.code)
@@ -2100,13 +2335,14 @@ class BacktestEngine:
                     execute_buy(
                         plan=plan,
                         trade_date=t,
-                        raw_price=raw_open,
+                        raw_price=exec_px,
                         prev_raw_close=ref_prev_close,
                         suspended=bool(arr.is_exec_suspended[pos_idx]),
                         entry_atr=causal_atr,
-                        note="next_open_buy",
+                        note=f"{exec_note_prefix}_buy",
                         raw_low=raw_low,
                         lot_scale=lot_scale,
+                        daily_volume_shares=float(arr.volume_shares[pos_idx]),
                     )
 
             # 2b. Optional intraday stop path approximation (if raw_low breaches stop level)
@@ -2193,7 +2429,7 @@ class BacktestEngine:
                         spread_bps=None,
                         limit_price_note="",
                     )
-                    sold = execute_sell(
+                    sold_intra_sh, desired_intra_sh = execute_sell(
                         plan=sell_plan,
                         trade_date=t,
                         raw_price=fill_base,
@@ -2201,8 +2437,9 @@ class BacktestEngine:
                         suspended=False,
                         note=rule_name.lower(),
                         raw_high=raw_high,
+                        daily_volume_shares=float(arr.volume_shares[pos_idx]),
                     )
-                    if sold:
+                    if sold_intra_sh > 0:
                         risk_events.append(
                             RiskEventRecord.model_construct(
                                 trade_date=t,
@@ -2210,12 +2447,21 @@ class BacktestEngine:
                                 rule_name=rule_name,
                                 action_taken="FORCE_SELL",
                                 ref_price=round(fill_base, 4),
-                                notional_amount=round(sell_plan.available_shares * fill_base, 2),
+                                notional_amount=round(sold_intra_sh * fill_base, 2),
                                 detail=f"盘中最低价 {raw_low:.3f} 击穿止损/止盈位 {stop_lvl:.3f}",
                             )
                         )
                         if hit_hard:
                             _record_hard_stop_cooldown(code, t, cal_idx)
+                    if sold_intra_sh == 0:
+                        _queue_carried_sell(sell_plan, hit_hard)
+                    elif desired_intra_sh > sold_intra_sh:
+                        _queue_carried_sell(
+                            sell_plan,
+                            hit_hard,
+                            remaining_shares=desired_intra_sh - sold_intra_sh,
+                            count_missed=False,
+                        )
 
             # 3. Update latest prices and position peaks using day t raw_close (vectorized)
             rc_row = raw_close_mat[cal_idx]
@@ -2308,6 +2554,7 @@ class BacktestEngine:
             neutral_buy = float(reg_buy_map.get(MarketRegime.NEUTRAL.value, 64.0))
             day_b20 = breadth_b20_map.get(t)
             day_b60 = breadth_b60_map.get(t)
+            day_b20_chg5 = breadth_b20_chg5_map.get(t)
             min_exp_prof = float(getattr(day_profile, "min_exposure", reg_exp_map.get("BEAR", 0.20)))
             max_exp_prof = float(getattr(day_profile, "max_exposure", reg_exp_map.get("BULL", 1.00)))
             bull_th_prof = float(reg_buy_map.get(MarketRegime.BULL.value, 60.0))
@@ -2344,37 +2591,40 @@ class BacktestEngine:
                     bm_c = float(bm_arr.close[bm_pos])
                     bm_m20 = float(bm_arr.ma20[bm_pos])
                     bm_m60 = float(bm_arr.ma60[bm_pos])
+                    bm_m120_raw = float(bm_arr.ma120[bm_pos])
+                    bm_m250_raw = float(bm_arr.ma250[bm_pos])
+                    bm_m120 = bm_m120_raw if math.isfinite(bm_m120_raw) else None
+                    bm_m250 = bm_m250_raw if math.isfinite(bm_m250_raw) else None
                     bm_sl = float(bm_arr.ma20_slope5[bm_pos])
+                    bm_r5 = float(bm_arr.ret_5d[bm_pos])
                     bm_r10 = float(bm_arr.ret_10d[bm_pos])
                     bm_r20 = float(bm_arr.ret_20d[bm_pos])
                     bm_vr = float(bm_arr.vol_20d_ratio[bm_pos])
                     if enable_continuous_reg and bm_arr.indicators_ready[bm_pos]:
-                        cont_sc, _, _ = compute_continuous_regime_score(
+                        reg_enum, reg_exp, reg_buy, cont_sc, _, _ = resolve_continuous_regime_state(
                             close=bm_c,
                             ma20=bm_m20,
                             ma60=bm_m60,
                             ma20_slope5=bm_sl,
                             ret_10d=bm_r10,
                             ret_20d=bm_r20,
+                            min_exposure=min_exp_prof,
+                            max_exposure=max_exp_prof,
+                            bull_buy_threshold=bull_th_prof,
+                            bear_buy_threshold=bear_th_prof,
+                            crash_exposure=crash_exp_prof,
+                            crash_buy_threshold=crash_th_prof,
                             breadth_ma20=day_b20,
                             breadth_ma60=day_b60,
                             vol_ratio_20_120=bm_vr,
+                            ma120=bm_m120,
+                            ma250=bm_m250,
+                            ret_5d=bm_r5,
+                            breadth_ma20_chg5=day_b20_chg5,
+                            enable_asymmetric=enable_asym_reg,
+                            downside_vol_damper_only=downside_damper_only,
+                            deep_bear_min_exposure=deep_bear_min_exp,
                         )
-                        is_bear_al = (bm_c < bm_m20) and (bm_m20 < bm_m60)
-                        b_crash_ok = (day_b20 is None) or (day_b20 < 0.16)
-                        if is_bear_al and (bm_r10 < -0.07 or bm_r20 < -0.12) and b_crash_ok:
-                            reg_enum = MarketRegime.CRASH
-                            reg_exp = crash_exp_prof
-                            reg_buy = crash_th_prof
-                        else:
-                            reg_exp = round(min_exp_prof + cont_sc * max(0.0, max_exp_prof - min_exp_prof), 4)
-                            if cont_sc >= 0.65:
-                                reg_enum = MarketRegime.BULL
-                            elif cont_sc >= 0.35:
-                                reg_enum = MarketRegime.NEUTRAL
-                            else:
-                                reg_enum = MarketRegime.BEAR
-                            reg_buy = round(bear_th_prof - cont_sc * max(0.0, bear_th_prof - bull_th_prof), 1)
                     else:
                         reg_enum = bm_arr.regimes[bm_pos]
                         reg_exp = float(reg_exp_map.get(reg_enum.value, 0.70))
@@ -2415,29 +2665,38 @@ class BacktestEngine:
                 )
                 style_regimes[benchmark_code] = primary_regime
 
-            blended_exp = primary_regime.max_total_exposure
-            if style_weights:
-                w_num = 0.0
-                w_den = 0.0
-                for k, w_val in weighted_style_pairs:
-                    st_r = style_regimes.get(k)
-                    if st_r is not None:
-                        w_num += st_r.max_total_exposure * w_val
-                        w_den += w_val
-                if w_den > 0.0:
-                    blended_exp = w_num / w_den
+            if enable_composite_reg:
+                regime = blend_composite_regime(
+                    style_regimes=style_regimes,
+                    primary_benchmark=benchmark_code,
+                    profile=day_profile,
+                    composite_weights=composite_reg_weights,
+                    fallback_style_weights=style_weights,
+                )
+            else:
+                blended_exp = primary_regime.max_total_exposure
+                if style_weights:
+                    w_num = 0.0
+                    w_den = 0.0
+                    for k, w_val in weighted_style_pairs:
+                        st_r = style_regimes.get(k)
+                        if st_r is not None:
+                            w_num += st_r.max_total_exposure * w_val
+                            w_den += w_val
+                    if w_den > 0.0:
+                        blended_exp = w_num / w_den
+                    elif style_regimes:
+                        blended_exp = sum(r.max_total_exposure for r in style_regimes.values()) / len(
+                            style_regimes
+                        )
                 elif style_regimes:
                     blended_exp = sum(r.max_total_exposure for r in style_regimes.values()) / len(
                         style_regimes
                     )
-            elif style_regimes:
-                blended_exp = sum(r.max_total_exposure for r in style_regimes.values()) / len(
-                    style_regimes
-                )
 
-            regime = primary_regime.model_copy(
-                update={"max_total_exposure": round(blended_exp, 4)}
-            )
+                regime = primary_regime.model_copy(
+                    update={"max_total_exposure": round(blended_exp, 4)}
+                )
 
             summary = AccountSummary.model_construct(
                 account="backtest",
@@ -2507,10 +2766,13 @@ class BacktestEngine:
             can_buy_row = base_buy_mat[cal_idx] & day_pretrade_ok & enough_hist_row & valid_bar_row
 
             # Per-benchmark threshold & crash arrays (tiny: len(unique_bms) ~ 1-6)
-            bm_reg_objs: list[RegimeStatus] = [
-                style_regimes.get(b, regime) if style_has_slice.get(b, False) else regime
-                for b in unique_bms
-            ]
+            if enable_composite_reg:
+                bm_reg_objs: list[RegimeStatus] = [regime for _ in unique_bms]
+            else:
+                bm_reg_objs = [
+                    style_regimes.get(b, regime) if style_has_slice.get(b, False) else regime
+                    for b in unique_bms
+                ]
             bm_is_crash_arr = np.array([r.regime == MarketRegime.CRASH for r in bm_reg_objs], dtype=bool)
             bm_buy_th_arr = np.array(
                 [max(float(r.buy_threshold), 999.0) if r.regime == MarketRegime.CRASH else float(r.buy_threshold) for r in bm_reg_objs],
@@ -2819,7 +3081,14 @@ class BacktestEngine:
                 has_equity_signals_override=has_eq_signals_day,
             )
 
-            # 5. Execute at day t close or queue for day t+1 open
+            # 5. Execute at day t close or queue for day t+1 open/vwap
+            # P2-1 Priority: cancel stale non-hard-stop carried sells on signal reversal (BUY/HOLD)
+            if carried_sells and signals:
+                sig_action_map = {s.code: s.action for s in signals}
+                for c_code, (_, _, c_is_hard) in list(carried_sells.items()):
+                    if not c_is_hard and sig_action_map.get(c_code) in (SignalAction.BUY, SignalAction.HOLD):
+                        carried_sells.pop(c_code, None)
+
             if fill_mode == "close":
                 sell_plans = [
                     p
@@ -2840,18 +3109,26 @@ class BacktestEngine:
                     if pos_idx is None:
                         _queue_carried_sell(plan, plan.code in day_hard_stop_codes)
                         continue
-                    sold = execute_sell(
+                    sold_sh, desired_sh = execute_sell(
                         plan=plan,
                         trade_date=t,
                         raw_price=float(arr.raw_close[pos_idx]),
                         prev_raw_close=float(arr.prev_raw_close_ex[pos_idx]),
                         suspended=bool(arr.is_exec_suspended[pos_idx]),
                         note="close_sell",
+                        daily_volume_shares=float(arr.volume_shares[pos_idx]),
                     )
-                    if sold and plan.code in day_hard_stop_codes:
+                    if sold_sh > 0 and plan.code in day_hard_stop_codes:
                         _record_hard_stop_cooldown(plan.code, t, cal_idx)
-                    elif not sold:
+                    if sold_sh == 0:
                         _queue_carried_sell(plan, plan.code in day_hard_stop_codes)
+                    elif desired_sh > sold_sh:
+                        _queue_carried_sell(
+                            plan,
+                            plan.code in day_hard_stop_codes,
+                            remaining_shares=desired_sh - sold_sh,
+                            count_missed=False,
+                        )
 
                 for plan in buy_plans:
                     arr = prepared.symbol_arrays.get(plan.code)
@@ -2868,6 +3145,7 @@ class BacktestEngine:
                         suspended=bool(arr.is_exec_suspended[pos_idx]),
                         entry_atr=float(arr.atr_raw[pos_idx]),
                         note="close_buy",
+                        daily_volume_shares=float(arr.volume_shares[pos_idx]),
                     )
             else:
                 pending_orders = [
@@ -2881,15 +3159,31 @@ class BacktestEngine:
                     if p.side == OrderSide.SELL and p.code in day_hard_stop_codes
                 }
 
-            # 6. End-of-day mark-to-market
+            # 6. End-of-day mark-to-market & long-suspension tracking
             post_mv = 0.0
             for code, p in positions.items():
                 c_idx = code_to_item_idx.get(code)
+                arr_p = prepared.symbol_arrays.get(code)
+                p_pos_idx = arr_p.date_to_pos.get(t) if arr_p is not None else None
+                is_susp_eod = (
+                    (p_pos_idx is None)
+                    or bool(arr_p is not None and arr_p.is_exec_suspended[p_pos_idx])
+                    or (_pit_status_on(code, t) == "SUSPENDED")
+                )
+                if is_susp_eod:
+                    consecutive_suspended_days[code] = consecutive_suspended_days.get(code, 0) + 1
+                    if consecutive_suspended_days[code] >= eff_long_susp_days:
+                        long_suspended_position_days += 1
+                else:
+                    consecutive_suspended_days[code] = 0
                 if c_idx is not None and last_known_close_arr[c_idx] > 0.0:
                     mk_px = float(last_known_close_arr[c_idx])
                 else:
                     mk_px = last_known_close.get(code, p.avg_cost)
                 post_mv += p.total_shares * mk_px
+            for stale_c in list(consecutive_suspended_days.keys()):
+                if stale_c not in positions:
+                    consecutive_suspended_days.pop(stale_c, None)
             post_mv = round(post_mv, 2)
             equity = round(cash + post_mv, 2)
             nav = equity / initial_capital
@@ -2951,6 +3245,16 @@ class BacktestEngine:
                 "total_dividend_tax": round(total_dividend_tax, 2),
                 "missed_sell_count": int(missed_sell_count),
                 "carried_sell_filled_count": int(carried_sell_filled_count),
+                "carried_sell_expired_count": int(carried_sell_expired_count),
+                "partial_fill_count": int(partial_fill_count),
+                "volume_capped_count": int(volume_capped_count),
+                "delisted_forced_exit_count": int(delisted_forced_exit_count),
+                "long_suspended_position_days": int(long_suspended_position_days),
+                "valuation_assumption_note": (
+                    f"退市清算压力情景(折价{eff_delist_haircut:.0%})；停牌按末次收盘价估值(超{eff_long_susp_days}日计入长期停牌统计)"
+                    if eff_delist_haircut > 0.0
+                    else f"常规估值：停牌/退市按末次已知收盘价估值(超{eff_long_susp_days}日计入长期停牌统计)"
+                ),
             }
         )
 
@@ -3027,11 +3331,12 @@ class BacktestEngine:
             preindexed_bars=prepared.preindexed_risk_bars or None,
         )
 
-        execution_bias_note = (
-            "close 模式假设 14:30 决策可按当日收盘价成交，存在尾盘执行滑点与同bar乐观偏差，请结合 next_open 结果评估。"
-            if fill_mode == "close"
-            else ""
-        )
+        if fill_mode == "close":
+            execution_bias_note = "close 模式假设 14:30 决策可按当日收盘价成交，存在尾盘执行滑点与同bar乐观偏差，请结合 next_open 结果评估。"
+        elif fill_mode == "next_vwap":
+            execution_bias_note = "next_vwap 模式采用次日全日成交均价近似（amount/(volume*100)），严格因果但不可等同于 14:35–14:50 分钟级可执行 VWAP。"
+        else:
+            execution_bias_note = ""
         return BacktestResult(
             start_date=calendar[0],
             end_date=calendar[-1],
@@ -3082,6 +3387,7 @@ class BacktestEngine:
         security_status_history: list[SecurityStatusRecord] | None = None,
         dataset_hash: str | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
         enable_dividend_tax: bool | None = None,
         enable_pending_sell_carryover: bool | None = None,
         pending_sell_ttl_days: int | None = None,
@@ -3117,6 +3423,7 @@ class BacktestEngine:
             security_status_history=security_status_history,
             dataset_hash=dataset_hash,
             pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
             enable_dividend_tax=enable_dividend_tax,
             enable_pending_sell_carryover=enable_pending_sell_carryover,
             pending_sell_ttl_days=pending_sell_ttl_days,
@@ -3140,6 +3447,7 @@ class BacktestEngine:
         enable_intraday_stop: bool | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> tuple[BacktestResult, BacktestResult]:
         """Run alpha_static_pit and alpha_static backtests sharing one data preparation pass."""
         if end_date and start_date > end_date:
@@ -3171,6 +3479,7 @@ class BacktestEngine:
                 enable_intraday_stop=enable_intraday_stop,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -3198,6 +3507,7 @@ class BacktestEngine:
         enable_intraday_stop: bool | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> tuple[BacktestResult, BacktestResult]:
         """Run close and next_open backtests sharing one data preparation and score pass."""
         if end_date and start_date > end_date:
@@ -3225,6 +3535,7 @@ class BacktestEngine:
                 security_status_history=self._default_security_status_history,
                 dataset_hash=self._default_dataset_hash,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         def _run_fill(f_mode: str) -> BacktestResult:
@@ -3243,6 +3554,7 @@ class BacktestEngine:
                 enable_intraday_stop=enable_intraday_stop,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -3268,6 +3580,7 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> ExecutionGapComparison:
         """Compare close vs next_open fills with and without intraday stop path simulation."""
         if end_date and start_date > end_date:
@@ -3295,6 +3608,7 @@ class BacktestEngine:
                 security_status_history=self._default_security_status_history,
                 dataset_hash=self._default_dataset_hash,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
         variants = [
             ("close (尾盘成交)", "close", False),
@@ -3319,6 +3633,7 @@ class BacktestEngine:
                 enable_intraday_stop=intra_stop,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 4)) as pool:
@@ -3386,6 +3701,7 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Run a compact 3x2 sensitivity grid over buy threshold offsets and hard stop offsets."""
         if end_date and start_date > end_date:
@@ -3413,6 +3729,7 @@ class BacktestEngine:
                 security_status_history=self._default_security_status_history,
                 dataset_hash=self._default_dataset_hash,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         use_hyst = bool(getattr(self.config.strategy, "enable_rank_hysteresis", False))
@@ -3470,6 +3787,7 @@ class BacktestEngine:
                 instruments_by_code=instruments_by_code,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
                 config_override=cfg_ov,
             )
 
@@ -3538,6 +3856,7 @@ class BacktestEngine:
         enable_intraday_stop: bool | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
     ) -> LayeredBacktestResult:
         """Three-layer attribution backtest: L1 Signal -> L2 Risk Overlay -> L3 Execution Net (P2-1)."""
         if end_date and start_date > end_date:
@@ -3564,6 +3883,7 @@ class BacktestEngine:
                 security_status_history=self._default_security_status_history,
                 dataset_hash=self._default_dataset_hash,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         zero_fees = FeeConfig(
@@ -3584,6 +3904,7 @@ class BacktestEngine:
                 "enable_vol_targeting": False,
                 "enable_time_stop": False,
                 "enable_continuous_regime": False,
+                "enable_composite_regime_benchmark": False,
                 "enable_style_bucket_caps": False,
                 "no_average_down_pnl": -1.0,
                 "min_swap_score_delta": 0.0,
@@ -3627,6 +3948,7 @@ class BacktestEngine:
             enable_intraday_stop=False,
             pit_snapshots=pit_snapshots,
             pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
             enable_dividend_tax=False,
             enable_pending_sell_carryover=False,
             slippage_override=0.0,
@@ -3647,6 +3969,7 @@ class BacktestEngine:
             enable_intraday_stop=False,
             pit_snapshots=pit_snapshots,
             pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
             enable_dividend_tax=False,
             enable_pending_sell_carryover=False,
             slippage_override=0.0,
@@ -3666,6 +3989,7 @@ class BacktestEngine:
             enable_intraday_stop=enable_intraday_stop,
             pit_snapshots=pit_snapshots,
             pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
         )
 
         def _to_layer(layer_id: str, label: str, res: BacktestResult) -> LayeredBacktestLayer:
@@ -3748,6 +4072,7 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
         multipliers: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 3.0),
     ) -> list[SlippageStressPoint]:
         """Run slippage multiplier stress curve sharing one data preparation and score pass."""
@@ -3775,6 +4100,7 @@ class BacktestEngine:
                 security_status_history=self._default_security_status_history,
                 dataset_hash=self._default_dataset_hash,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         def _run_mult(mult: float) -> SlippageStressPoint:
@@ -3794,6 +4120,7 @@ class BacktestEngine:
                 enable_intraday_stop=False,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
                 config_override=cfg_ov,
             )
             m = res.metrics
@@ -3832,12 +4159,13 @@ class BacktestEngine:
         instruments_by_code: dict[str, InstrumentMeta] | None = None,
         pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None,
         pit_financials: list[dict[str, object]] | None = None,
+        earnings_forecasts: list[Any] | None = None,
         slippage_multipliers: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 3.0),
     ) -> L3RobustnessResult:
         """Unified L3 robustness audit sharing one data preparation and score pass."""
         if end_date and start_date > end_date:
             raise ValueError(f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})")
-        if fill_mode not in ("close", "next_open"):
+        if fill_mode not in ("close", "next_open", "next_vwap"):
             raise ValueError(f"Unsupported fill_mode: {fill_mode!r}")
 
         base_profile = self._resolve_profile(profile_name, None)
@@ -3862,6 +4190,7 @@ class BacktestEngine:
                 security_status_history=self._default_security_status_history,
                 dataset_hash=self._default_dataset_hash,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
             )
 
         variants = [
@@ -3933,6 +4262,7 @@ class BacktestEngine:
                 enable_intraday_stop=intra_stop,
                 pit_snapshots=pit_snapshots,
                 pit_financials=pit_financials,
+                earnings_forecasts=earnings_forecasts,
                 config_override=cfg_ov,
             )
 

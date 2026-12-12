@@ -296,6 +296,12 @@ def allocate_orders(
     min_hold_days = max(0, int(getattr(config.strategy, "min_holding_days", 0)))
     def_max_total = max(0.0, float(getattr(config.strategy, "defensive_etf_max_total_weight", 0.50)))
     def_max_single = max(0.0, float(getattr(config.strategy, "defensive_etf_max_single_weight", active_profile.max_single_weight)))
+    enable_def_rollover = bool(getattr(config.strategy, "enable_defensive_budget_rollover", False))
+    def_rollover_max_single = max(
+        def_max_single,
+        float(getattr(config.strategy, "defensive_etf_rollover_max_single_weight", 0.45)),
+    )
+    eff_def_max_single = def_max_single
     event_trade_date = str(regime.trade_date or (signals[0].trade_date if signals else "") or "")
     fast_mode = bool(executable_only)
 
@@ -1154,11 +1160,13 @@ def allocate_orders(
         )
         for pos in trim_candidates:
             current_weight = post_sell_weights.get(pos.code, 0.0)
-            pos_single_cap = (
-                active_profile.max_single_weight
-                if post_sell_use_regime.get(pos.code, True)
-                else def_max_single
-            )
+            if post_sell_use_regime.get(pos.code, True):
+                pos_single_cap = active_profile.max_single_weight
+            elif enable_def_rollover and regime.regime in (MarketRegime.BEAR, MarketRegime.CRASH):
+                bear_def_cap = min(def_max_total, max(0.0, 1.0 - regime_cap))
+                pos_single_cap = max(def_max_single, min(def_rollover_max_single, bear_def_cap))
+            else:
+                pos_single_cap = def_max_single
             if current_weight <= pos_single_cap + config.strategy.trim_deadband:
                 continue
 
@@ -1785,11 +1793,19 @@ def allocate_orders(
         overall_add_budget=overall_add_budget,
         corr_discounts=corr_discounts,
     )
+    if (
+        enable_def_rollover
+        and regime.regime in (MarketRegime.BEAR, MarketRegime.CRASH)
+        and defensive_waterfill
+        and (len(defensive_waterfill) * def_max_single < defensive_sleeve_cap - 1e-6)
+    ):
+        eff_def_max_single = max(def_max_single, min(def_rollover_max_single, defensive_sleeve_cap))
+
     if defensive_waterfill and defensive_add_budget > 1e-9:
         def_alloc = _allocate_target_additions(
             candidates=defensive_waterfill,
             current_weights={s.code: candidate_current_weights.get(s.code, 0.0) for s in defensive_waterfill},
-            max_single_weight=def_max_single,
+            max_single_weight=eff_def_max_single,
             regime_add_budget=defensive_add_budget,
             overall_add_budget=min(overall_add_budget, defensive_add_budget),
             corr_discounts=corr_discounts,
@@ -1807,7 +1823,7 @@ def allocate_orders(
         current_weight = candidate_current_weights.get(sig.code, 0.0)
         planned_add = target_additions.get(sig.code, 0.0)
         eff_single_cap_prefilter = (
-            active_profile.max_single_weight if sig.use_market_regime else def_max_single
+            active_profile.max_single_weight if sig.use_market_regime else eff_def_max_single
         )
         tentative_target = min(eff_single_cap_prefilter, current_weight + planned_add)
         eff_deadband = _effective_rebalance_deadband(sig, config)
@@ -1874,7 +1890,7 @@ def allocate_orders(
                     _allocate_target_additions(
                         candidates=act_def,
                         current_weights={s.code: candidate_current_weights.get(s.code, 0.0) for s in act_def},
-                        max_single_weight=def_max_single,
+                        max_single_weight=eff_def_max_single,
                         regime_add_budget=defensive_add_budget,
                         overall_add_budget=min(overall_add_budget, defensive_add_budget),
                         corr_discounts=corr_discounts,
@@ -2025,7 +2041,7 @@ def allocate_orders(
         eff_single_cap_limit = (
             active_profile.max_single_weight
             if sig.use_market_regime
-            else def_max_single
+            else eff_def_max_single
         )
 
         single_cap = max(0.0, eff_single_cap_limit - current_weight)

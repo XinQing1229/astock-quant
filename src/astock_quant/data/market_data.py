@@ -7,7 +7,7 @@ import statistics
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date
+from datetime import date, datetime
 from typing import Callable
 
 import pandas as pd
@@ -1553,6 +1553,108 @@ class MarketDataService:
             }
         return summary
 
+    def calibrate_symbol_intraday_volume_ratio(
+        self,
+        code: str,
+        quote_time: str = "14:30:00",
+        *,
+        as_of_date: str | None = None,
+        lookback_days: int = 20,
+        min_samples: int = 10,
+        window_sec: int = 900,
+    ) -> dict[str, object]:
+        """Calibrate per-symbol cumulative intraday volume ratio (e.g. 14:30) from past 20D snapshots.
+
+        Strictly causal: only uses snapshots with trade_date < as_of_date (when provided) paired with
+        finalized daily_bars.volume. When valid samples < min_samples, falls back to the asset-class
+        U-shaped volume curve and explicitly marks degraded=True.
+        """
+        norm_code = normalize_code(code)
+        atype = detect_asset_type(norm_code)
+        curve = self._get_volume_curve(atype)
+        fallback_scale, is_preview = estimate_intraday_volume_scale(
+            quote_time,
+            asset_type=atype,
+            custom_curve=curve,
+        )
+        target_sec = _parse_time_to_seconds(quote_time)
+        if target_sec is None or target_sec < _OPEN_SEC or target_sec >= _CLOSE_SEC:
+            return {
+                "code": norm_code,
+                "quote_time": quote_time,
+                "cum_frac": 1.0,
+                "scale_factor": 1.0,
+                "samples": 0,
+                "min_samples": int(min_samples),
+                "source": "full_day",
+                "degraded": False,
+                "is_intraday_preview": False,
+            }
+
+        fallback_frac = round(_interpolate_curve_fraction(target_sec, curve), 4)
+        try:
+            snaps = self.db.list_intraday_snapshots(code=norm_code, limit=max(60, int(lookback_days) * 4))
+        except Exception:
+            snaps = []
+
+        # Deduplicate to one snapshot closest to target_sec per historical trade_date
+        best_by_date: dict[str, tuple[int, IntradaySnapshot]] = {}
+        for s in snaps:
+            if as_of_date and str(s.trade_date) >= str(as_of_date)[:10]:
+                continue
+            s_sec = _parse_time_to_seconds(s.quote_time)
+            if s_sec is None or s.volume <= 0.0:
+                continue
+            diff = abs(s_sec - target_sec)
+            if diff > int(window_sec):
+                continue
+            prev = best_by_date.get(s.trade_date)
+            if prev is None or diff < prev[0]:
+                best_by_date[s.trade_date] = (diff, s)
+
+        recent_dates = sorted(best_by_date.keys())[-max(1, int(lookback_days)):]
+        ratios: list[float] = []
+        if recent_dates:
+            bars_df = self.db.get_bars_df(norm_code, start_date=recent_dates[0], end_date=recent_dates[-1])
+            if not bars_df.empty:
+                full_vol_map = {
+                    str(r["trade_date"]): float(r["volume"])
+                    for _, r in bars_df.iterrows()
+                    if float(r.get("volume") or 0.0) > 0.0
+                }
+                for dt in recent_dates:
+                    full_v = full_vol_map.get(dt, 0.0)
+                    snap_v = float(best_by_date[dt][1].volume)
+                    if full_v > 0.0 and snap_v > 0.0:
+                        ratios.append(max(0.05, min(0.99, snap_v / full_v)))
+
+        if len(ratios) >= max(1, int(min_samples)):
+            med_frac = round(float(statistics.median(ratios)), 4)
+            cal_scale = round(min(_MAX_VOLUME_SCALE, max(1.0, 1.0 / med_frac)), 4)
+            return {
+                "code": norm_code,
+                "quote_time": quote_time,
+                "cum_frac": med_frac,
+                "scale_factor": cal_scale,
+                "samples": len(ratios),
+                "min_samples": int(min_samples),
+                "source": "symbol_20d",
+                "degraded": False,
+                "is_intraday_preview": is_preview,
+            }
+
+        return {
+            "code": norm_code,
+            "quote_time": quote_time,
+            "cum_frac": fallback_frac,
+            "scale_factor": fallback_scale,
+            "samples": len(ratios),
+            "min_samples": int(min_samples),
+            "source": "asset_u_curve_fallback",
+            "degraded": True,
+            "is_intraday_preview": is_preview,
+        }
+
     def record_intraday_snapshots(
         self,
         quotes: dict[str, RealtimeQuote],
@@ -1602,8 +1704,62 @@ class MarketDataService:
         norm_code = normalize_code(code)
         return self.db.get_bars_df(norm_code, start_date=start_date, end_date=end_date)
 
+    @staticmethod
+    def summarize_quote_fetch_span(quotes: dict[str, RealtimeQuote]) -> dict[str, object]:
+        """Compute local batch fetch span (first vs last batch fetch_ts) while preserving quote_time."""
+        if not quotes:
+            return {
+                "count": 0,
+                "first_fetch_ts": "",
+                "last_fetch_ts": "",
+                "fetch_span_sec": 0.0,
+                "min_quote_time": "",
+                "max_quote_time": "",
+            }
+        fetch_dts: list[tuple[datetime, str]] = []
+        quote_times: list[str] = []
+        for q in quotes.values():
+            qt = str(getattr(q, "quote_time", "") or "").strip()
+            if qt:
+                quote_times.append(qt)
+            fts = str(getattr(q, "fetch_ts", "") or "").strip()
+            if fts:
+                try:
+                    fetch_dts.append((datetime.fromisoformat(fts), fts))
+                except ValueError:
+                    pass
+        first_ts = ""
+        last_ts = ""
+        span_sec = 0.0
+        if fetch_dts:
+            fetch_dts.sort(key=lambda pair: pair[0])
+            first_ts = fetch_dts[0][1]
+            last_ts = fetch_dts[-1][1]
+            span_sec = round(max(0.0, (fetch_dts[-1][0] - fetch_dts[0][0]).total_seconds()), 3)
+        return {
+            "count": len(quotes),
+            "first_fetch_ts": first_ts,
+            "last_fetch_ts": last_ts,
+            "fetch_span_sec": span_sec,
+            "min_quote_time": min(quote_times) if quote_times else "",
+            "max_quote_time": max(quote_times) if quote_times else "",
+        }
+
     def fetch_realtime_quotes(self, items: list[WatchlistItem]) -> dict[str, RealtimeQuote]:
-        return self.provider.fetch_realtime_quotes(items)
+        quotes = self.provider.fetch_realtime_quotes(items)
+        meta = self.summarize_quote_fetch_span(quotes)
+        self.last_quote_fetch_meta = meta
+        if float(meta.get("fetch_span_sec") or 0.0) > 30.0:
+            logger.warning(
+                "Realtime quote batch span %.2fs (%s -> %s, count=%d, quote_time=%s..%s)",
+                float(meta["fetch_span_sec"]),
+                meta["first_fetch_ts"],
+                meta["last_fetch_ts"],
+                int(meta["count"]),
+                meta["min_quote_time"],
+                meta["max_quote_time"],
+            )
+        return quotes
 
     def stitch_realtime_bar(
         self,
@@ -1619,13 +1775,15 @@ class MarketDataService:
         - Applies U-shaped volume scaling and ex-dividend `adj_factor` continuity stitching.
         """
         df = cached_df.copy() if cached_df is not None else pd.DataFrame(columns=_BAR_COLUMNS)
-        atype = detect_asset_type(quote.code)
-        curve = self._get_volume_curve(atype)
-        scale_factor, is_intraday_preview = estimate_intraday_volume_scale(
+        cal_info = self.calibrate_symbol_intraday_volume_ratio(
+            quote.code,
             quote.quote_time,
-            asset_type=atype,
-            custom_curve=curve,
+            as_of_date=quote.trade_date,
+            lookback_days=20,
+            min_samples=10,
         )
+        scale_factor = float(cal_info["scale_factor"])
+        is_intraday_preview = bool(cal_info["is_intraday_preview"])
 
         if not df.empty:
             df = df.sort_values("trade_date", ascending=True).reset_index(drop=True)

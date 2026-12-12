@@ -64,16 +64,22 @@ def _build_service_for_job(
     source = str(payload.get("source") or "").strip().lower()
     draft_id = payload.get("draft_id")
     release_id = payload.get("release_id")
+    raw_sk = str(payload.get("strategy_key") or payload.get("scoring_mode") or "").strip()
+    eff_sk: str | None = None
+    if raw_sk and ReleaseRepository(db).has_strategy(raw_sk):
+        eff_sk = raw_sk
     if source == "draft" or draft_id:
         return QuantService.for_draft(
             db,
             infra_config,
             draft_id=str(draft_id or "default"),
+            strategy_key=eff_sk,
         )
     return QuantService.for_release(
         db,
         infra_config,
         release_id=int(release_id) if release_id is not None else None,
+        strategy_key=eff_sk if release_id is None else None,
     )
 
 
@@ -175,7 +181,8 @@ def _handle_sync_universe(ctx: JobExecutionContext) -> dict[str, Any]:
         ctx.report(75, "updating_draft")
         repo = ReleaseRepository(ctx.db)
         draft_id = str(ctx.payload.get("draft_id", "default"))
-        draft = repo.get_draft(draft_id)
+        sk = ctx.payload.get("strategy_key")
+        draft = repo.get_draft(draft_id, strategy_key=str(sk) if sk else None)
         expected_rev = (
             int(ctx.payload["expected_revision"])
             if ctx.payload.get("expected_revision") is not None

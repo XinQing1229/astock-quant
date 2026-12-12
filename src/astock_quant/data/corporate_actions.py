@@ -695,17 +695,180 @@ def parse_etf_split_dataframe(code: str, df: pd.DataFrame | None) -> list[Corpor
     return actions
 
 
+def parse_eastmoney_fund_f10_fhsp_html(code: str, html: str) -> list[CorporateAction]:
+    """Parse official ETF dividend & split tables from Eastmoney F10 fhsp_<digits>.html ([D2-3])."""
+    import re
+    from astock_quant.data.symbol import normalize_code
+
+    if not html:
+        return []
+    norm_code = normalize_code(code)
+    tables = re.findall(r"<table[^>]*>(.*?)</table>", html, flags=re.IGNORECASE | re.DOTALL)
+    by_date: dict[str, CorporateAction] = {}
+
+    def _strip_tags(cell: str) -> str:
+        return re.sub(r"<[^>]+>", "", cell).replace("&nbsp;", " ").strip()
+
+    for tbl in tables:
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", tbl, flags=re.IGNORECASE | re.DOTALL)
+        if len(rows) < 2:
+            continue
+        headers = [_strip_tags(c) for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", rows[0], flags=re.IGNORECASE | re.DOTALL)]
+        if not headers:
+            continue
+        header_joined = " ".join(headers)
+
+        # Case 1: Split/conversion table (拆分详情)
+        if "拆分折算日" in header_joined and "拆分折算比例" in header_joined:
+            dt_idx = next((i for i, h in enumerate(headers) if "拆分折算日" in h), None)
+            ratio_idx = next((i for i, h in enumerate(headers) if "拆分折算比例" in h), None)
+            if dt_idx is None or ratio_idx is None:
+                continue
+            for r_html in rows[1:]:
+                cells = [_strip_tags(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", r_html, flags=re.IGNORECASE | re.DOTALL)]
+                if len(cells) <= max(dt_idx, ratio_idx):
+                    continue
+                ex_dt = _norm_ex_date(cells[dt_idx])
+                raw_ratio = cells[ratio_idx].replace("：", ":").strip()
+                mult = 0.0
+                if ":" in raw_ratio:
+                    lhs_s, rhs_s = raw_ratio.split(":", 1)
+                    lhs = _parse_float_safe(lhs_s)
+                    rhs = _parse_float_safe(rhs_s)
+                    if lhs > 0.0 and rhs > 0.0:
+                        mult = rhs / lhs
+                else:
+                    mult = _parse_float_safe(raw_ratio)
+                if not ex_dt or mult <= 0.0 or abs(mult - 1.0) < 1e-4:
+                    continue
+                bonus_ratio = round(mult - 1.0, 6)
+                cand = CorporateAction(
+                    code=norm_code,
+                    ex_date=ex_dt,
+                    cash_dividend_per_share=0.0,
+                    bonus_shares_ratio=bonus_ratio,
+                    source="provider",
+                    note=f"ETF官方拆分/折算(Eastmoney F10): {raw_ratio} (bonus_ratio={bonus_ratio:+.4f})",
+                )
+                ok, reason = validate_corporate_action(cand)
+                if not ok:
+                    logger.warning("Rejected Eastmoney F10 ETF split for %s on %s: %s", norm_code, ex_dt, reason)
+                    continue
+                prev = by_date.get(ex_dt)
+                if prev is None:
+                    by_date[ex_dt] = cand
+                else:
+                    by_date[ex_dt] = CorporateAction(
+                        code=norm_code,
+                        ex_date=ex_dt,
+                        cash_dividend_per_share=prev.cash_dividend_per_share,
+                        bonus_shares_ratio=round((1.0 + prev.bonus_shares_ratio) * (1.0 + bonus_ratio) - 1.0, 6),
+                        source="provider",
+                        note="; ".join(p for p in (prev.note, cand.note) if p),
+                    )
+            continue
+
+        # Case 2: Cash dividend table (分红送配详情)
+        if ("除息日" in header_joined or "除权" in header_joined) and ("分红" in header_joined or "派息" in header_joined):
+            dt_idx = next((i for i, h in enumerate(headers) if "除息日" in h or "除权" in h), None)
+            div_idx = next((i for i, h in enumerate(headers) if "分红" in h or "派息" in h), None)
+            if dt_idx is None or div_idx is None:
+                continue
+            div_header = headers[div_idx]
+            for r_html in rows[1:]:
+                cells = [_strip_tags(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", r_html, flags=re.IGNORECASE | re.DOTALL)]
+                if len(cells) <= max(dt_idx, div_idx):
+                    continue
+                ex_dt = _norm_ex_date(cells[dt_idx])
+                raw_div = cells[div_idx]
+                cash_div = _parse_float_safe(raw_div)
+                if cash_div <= 0.0:
+                    m = re.search(r"(?:派现金|派息|分红|派)\s*([0-9]+(?:\.[0-9]+)?)", raw_div)
+                    if not m:
+                        stripped_div = re.sub(r"每\s*\d+\s*份", "", raw_div)
+                        m = re.search(r"([0-9]+(?:\.[0-9]+)?)", stripped_div)
+                    if m:
+                        cash_div = _parse_float_safe(m.group(1))
+                if not ex_dt or cash_div <= 0.0:
+                    continue
+                if "每10份" in raw_div or ("每份" not in raw_div and ("10" in div_header or "十" in div_header)):
+                    cash_div = cash_div / 10.0
+                cand = CorporateAction(
+                    code=norm_code,
+                    ex_date=ex_dt,
+                    cash_dividend_per_share=round(cash_div, 6),
+                    bonus_shares_ratio=0.0,
+                    source="provider",
+                    note=f"ETF官方分红(Eastmoney F10): 每份派息 {cash_div:.4f} 元",
+                )
+                ok, reason = validate_corporate_action(cand)
+                if not ok:
+                    logger.warning("Rejected Eastmoney F10 ETF dividend for %s on %s: %s", norm_code, ex_dt, reason)
+                    continue
+                prev = by_date.get(ex_dt)
+                if prev is None:
+                    by_date[ex_dt] = cand
+                else:
+                    by_date[ex_dt] = CorporateAction(
+                        code=norm_code,
+                        ex_date=ex_dt,
+                        cash_dividend_per_share=round(prev.cash_dividend_per_share + cash_div, 6),
+                        bonus_shares_ratio=prev.bonus_shares_ratio,
+                        source="provider",
+                        note="; ".join(p for p in (prev.note, cand.note) if p),
+                    )
+
+    return sorted(by_date.values(), key=lambda a: a.ex_date)
+
+
+def fetch_eastmoney_etf_f10_ca(
+    code: str,
+    *,
+    client: object | None = None,
+    timeout_sec: float = 10.0,
+) -> list[CorporateAction]:
+    """Fetch official per-ETF dividend + split records directly from Eastmoney F10 ([D2-3])."""
+    import httpx
+    from astock_quant.data.symbol import normalize_code
+
+    norm_code = normalize_code(code)
+    digits = norm_code[2:]
+    url = f"https://fundf10.eastmoney.com/fhsp_{digits}.html"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Referer": "https://fundf10.eastmoney.com/",
+    }
+    if client is not None:
+        resp = client.get(url, headers=headers)  # type: ignore[attr-defined]
+        resp.raise_for_status()
+        return parse_eastmoney_fund_f10_fhsp_html(norm_code, resp.text)
+    with httpx.Client(timeout=timeout_sec, follow_redirects=True) as owned:
+        resp = owned.get(url, headers=headers)
+        resp.raise_for_status()
+        return parse_eastmoney_fund_f10_fhsp_html(norm_code, resp.text)
+
+
 def fetch_etf_corporate_actions(
     code: str,
     *,
     split_df_cache: pd.DataFrame | None = None,
+    f10_client: object | None = None,
 ) -> list[CorporateAction]:
-    """Fetch official ETF dividend & split corporate actions via AKShare (P1-2)."""
+    """Fetch official ETF dividend & split corporate actions via Eastmoney F10 + AKShare ([D2-3])."""
     from astock_quant.data.symbol import normalize_code
 
     norm_code = normalize_code(code)
     digits = norm_code[2:]
     sina_sym = norm_code.lower()
+
+    f10_actions: list[CorporateAction] = []
+    try:
+        f10_actions = fetch_eastmoney_etf_f10_ca(norm_code, client=f10_client)
+    except Exception as exc:
+        logger.warning("Eastmoney F10 fhsp fetch failed for %s: %s", norm_code, exc)
 
     div_actions: list[CorporateAction] = []
     split_actions: list[CorporateAction] = []
@@ -713,55 +876,104 @@ def fetch_etf_corporate_actions(
         import akshare as ak
     except ImportError as exc:
         logger.warning("akshare unavailable for ETF corporate actions: %s", exc)
-        return []
+        ak = None
 
-    try:
-        df_div = ak.fund_etf_dividend_sina(symbol=sina_sym)
-        div_actions = parse_etf_dividend_dataframe(norm_code, df_div)
-    except Exception as exc:
-        logger.warning("fund_etf_dividend_sina failed for %s: %s", norm_code, exc)
+    if ak is not None:
         try:
-            df_fh = ak.fund_fh_em()
-            if df_fh is not None and not df_fh.empty:
-                c_col = next((c for c in df_fh.columns if "代码" in str(c)), None)
-                if c_col is not None:
-                    sub = df_fh[df_fh[c_col].astype(str).str.strip().str.zfill(6) == digits]
-                    div_actions = parse_etf_dividend_dataframe(norm_code, sub)
-        except Exception as exc2:
-            logger.warning("fund_fh_em fallback failed for %s: %s", norm_code, exc2)
+            df_div = ak.fund_etf_dividend_sina(symbol=sina_sym)
+            div_actions = parse_etf_dividend_dataframe(norm_code, df_div)
+        except Exception as exc:
+            logger.warning("fund_etf_dividend_sina failed for %s: %s", norm_code, exc)
+            try:
+                df_fh = ak.fund_fh_em()
+                if df_fh is not None and not df_fh.empty:
+                    c_col = next((c for c in df_fh.columns if "代码" in str(c)), None)
+                    if c_col is not None:
+                        sub = df_fh[df_fh[c_col].astype(str).str.strip().str.zfill(6) == digits]
+                        div_actions = parse_etf_dividend_dataframe(norm_code, sub)
+            except Exception as exc2:
+                logger.warning("fund_fh_em fallback failed for %s: %s", norm_code, exc2)
 
-    try:
-        df_cf = split_df_cache if split_df_cache is not None else ak.fund_cf_em()
-        split_actions = parse_etf_split_dataframe(norm_code, df_cf)
-    except Exception as exc:
-        logger.warning("fund_cf_em failed for %s: %s", norm_code, exc)
+        if not any(abs(a.bonus_shares_ratio) > 1e-6 for a in f10_actions):
+            try:
+                df_cf = split_df_cache if split_df_cache is not None else ak.fund_cf_em()
+                split_actions = parse_etf_split_dataframe(norm_code, df_cf)
+            except Exception as exc:
+                logger.warning("fund_cf_em failed for %s: %s", norm_code, exc)
 
     by_date: dict[str, CorporateAction] = {}
-    for act in [*div_actions, *split_actions]:
+    # Deduplicate same-date dividend/split across sources without double-counting:
+    # Eastmoney F10 provides true per-event dividends & splits and takes strict precedence
+    # (Sina fund_etf_dividend_sina returns cumulative dividends for ETFs like SH511010);
+    # AKShare div_actions / split_actions serve only as fallback when F10 has no entry.
+    for act in [*f10_actions, *div_actions, *split_actions]:
         prev = by_date.get(act.ex_date)
         if prev is None:
             by_date[act.ex_date] = act
         else:
+            eff_div = prev.cash_dividend_per_share if prev.cash_dividend_per_share > 0.0 else act.cash_dividend_per_share
+            eff_bonus = prev.bonus_shares_ratio if abs(prev.bonus_shares_ratio) > 1e-6 else act.bonus_shares_ratio
+            notes = [prev.note]
+            if act.note and act.note not in prev.note:
+                notes.append(act.note)
             by_date[act.ex_date] = CorporateAction(
                 code=norm_code,
                 ex_date=act.ex_date,
-                cash_dividend_per_share=round(
-                    prev.cash_dividend_per_share + act.cash_dividend_per_share, 6
-                ),
-                bonus_shares_ratio=round(
-                    (1.0 + prev.bonus_shares_ratio) * (1.0 + act.bonus_shares_ratio) - 1.0, 6
-                ),
+                cash_dividend_per_share=round(eff_div, 6),
+                bonus_shares_ratio=round(eff_bonus, 6),
                 source="provider",
-                note="; ".join(p for p in (prev.note, act.note) if p),
+                note="; ".join(n for n in notes if n),
             )
     return sorted(by_date.values(), key=lambda a: a.ex_date)
+
+
+def _align_etf_suspended_ex_dates(
+    db: object,
+    code: str,
+    actions: list[CorporateAction],
+) -> list[CorporateAction]:
+    """Align ETF split ex_date falling on a suspended split day to the first trading bar date (<= +7d)."""
+    if not actions or not hasattr(db, "get_bars_df"):
+        return actions
+    try:
+        df = db.get_bars_df(code)  # type: ignore[attr-defined]
+    except Exception:
+        return actions
+    if df is None or df.empty or "trade_date" not in df.columns:
+        return actions
+    trade_dates = sorted(str(d)[:10] for d in df["trade_date"].dropna().tolist())
+    if not trade_dates:
+        return actions
+    td_set = set(trade_dates)
+    min_td = trade_dates[0]
+    from datetime import datetime, timedelta
+
+    aligned: list[CorporateAction] = []
+    for act in actions:
+        ex_dt = act.ex_date
+        if ex_dt < min_td or ex_dt in td_set or abs(act.bonus_shares_ratio) <= 1e-6:
+            aligned.append(act)
+            continue
+        try:
+            dt_obj = datetime.strptime(ex_dt, "%Y-%m-%d").date()
+            max_dt = (dt_obj + timedelta(days=7)).strftime("%Y-%m-%d")
+        except ValueError:
+            aligned.append(act)
+            continue
+        next_td = next((d for d in trade_dates if ex_dt < d <= max_dt), None)
+        if next_td is not None:
+            note = f"{act.note} [折算停牌日 {ex_dt} -> 复牌除权日 {next_td}]".strip()
+            aligned.append(act.model_copy(update={"ex_date": next_td, "note": note}))
+        else:
+            aligned.append(act)
+    return aligned
 
 
 def sync_etf_corporate_actions_to_db(
     db: object,
     codes: list[str] | None = None,
 ) -> dict[str, object]:
-    """Fetch and upsert official ETF corporate actions into SQLite (P1-2)."""
+    """Fetch and upsert official ETF corporate actions into SQLite ([D2-3])."""
     from astock_quant.data.symbol import normalize_code
     from astock_quant.models import AssetType
 
@@ -774,24 +986,19 @@ def sync_etf_corporate_actions_to_db(
     if not target_codes:
         target_codes = ["SH511010", "SH518880", "SH513500", "SH513100"]
 
-    split_df_cache: pd.DataFrame | None = None
-    try:
-        import akshare as ak
-
-        split_df_cache = ak.fund_cf_em()
-    except Exception as exc:
-        logger.warning("Prefetch fund_cf_em failed (will retry/skip per ETF): %s", exc)
-
     total_upserted = 0
     per_code: dict[str, int] = {}
     errors: dict[str, str] = {}
     for code in target_codes:
         try:
-            acts = fetch_etf_corporate_actions(code, split_df_cache=split_df_cache)
+            acts = fetch_etf_corporate_actions(code)
+            acts = _align_etf_suspended_ex_dates(db, code, acts)
             if acts and hasattr(db, "upsert_corporate_actions"):
-                db.upsert_corporate_actions(acts, overwrite_manual=False)
-            per_code[code] = len(acts)
-            total_upserted += len(acts)
+                written = db.upsert_corporate_actions(acts, overwrite_manual=False)
+                per_code[code] = int(written)
+                total_upserted += int(written)
+            else:
+                per_code[code] = 0
         except Exception as exc:
             errors[code] = str(exc)
             per_code[code] = 0

@@ -340,6 +340,7 @@ class DiagnosticsAndDtoServiceMixin:
         return FrontDecisionDTO(
             account=report.account,
             mode=report.mode,
+            strategy_key=self.strategy_key or self.config.strategy.scoring_mode,
             profile_name=report.profile_name,
             release_id=report.release_id,
             version_tag=report.version_tag,

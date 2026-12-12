@@ -50,6 +50,7 @@ class QuantService(
         release_id: int | None = None,
         release_version_tag: str = "",
         release_content_hash: str = "",
+        strategy_key: str = "",
         is_draft: bool = False,
     ) -> None:
         bootstrap_strategies()
@@ -69,6 +70,7 @@ class QuantService(
         self.release_id: int | None = release_id
         self.release_version_tag: str = str(release_version_tag or "")
         self.release_content_hash: str = str(release_content_hash or "")
+        self.strategy_key: str = str(strategy_key or self.config.strategy.scoring_mode or "")
         self.is_draft: bool = bool(is_draft)
         self.market_data = market_data or MarketDataService(self.db, self.config)
         # LedgerManager.__init__ is side-effect-free; default accounts are ensured via
@@ -82,6 +84,7 @@ class QuantService(
         infra_config: AppConfig,
         release_id: int | None = None,
         *,
+        strategy_key: str | None = None,
         market_data: MarketDataService | None = None,
     ) -> QuantService:
         """Build a stateless release-bound QuantService (Fail-Closed when no active release exists)."""
@@ -92,7 +95,7 @@ class QuantService(
 
         repo = ReleaseRepository(db)
         if release_id is None:
-            release = repo.get_active_release()
+            release = repo.get_active_release(strategy_key=strategy_key)
         else:
             release = repo.get_release(int(release_id))
             if release is None:
@@ -107,6 +110,7 @@ class QuantService(
             release_id=release.release_id,
             release_version_tag=release.version_tag,
             release_content_hash=release.content_hash,
+            strategy_key=release.strategy_key,
             is_draft=False,
         )
 
@@ -117,6 +121,7 @@ class QuantService(
         infra_config: AppConfig,
         draft_id: str = "default",
         *,
+        strategy_key: str | None = None,
         market_data: MarketDataService | None = None,
     ) -> QuantService:
         """Build a stateless draft-bound QuantService for studio research/backtest/preview."""
@@ -126,7 +131,7 @@ class QuantService(
         )
 
         repo = ReleaseRepository(db)
-        draft = repo.get_draft(draft_id)
+        draft = repo.get_draft(draft_id, strategy_key=strategy_key)
         eff_config = repo.build_app_config_from_draft(infra_config, draft)
         tracked = [WatchlistItem.model_validate(item) for item in draft.resolved_universe_json]
         draft_hash = compute_release_content_hash(
@@ -143,6 +148,7 @@ class QuantService(
             release_id=None,
             release_version_tag=f"draft:{draft.draft_id}@r{draft.revision}",
             release_content_hash=draft_hash,
+            strategy_key=draft.strategy_key,
             is_draft=True,
         )
 

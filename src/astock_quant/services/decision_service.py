@@ -527,10 +527,11 @@ class DecisionServiceMixin:
             eff_config.strategy.scoring_mode,
             eff_config,
         )
+        asym_floor = 260 if bool(getattr(eff_config.strategy, "enable_asymmetric_regime", False)) else 0
         tail_limit = (
-            max(min_bars_floor, configured_tail, model_required_bars)
+            max(min_bars_floor, configured_tail, model_required_bars, asym_floor)
             if mode == "preclose"
-            else max(200, min_bars_floor, configured_tail, model_required_bars)
+            else max(200, min_bars_floor, configured_tail, model_required_bars, asym_floor)
         )
         raw_bars_map = self._load_bars_for_decision(all_load_codes, tail_limit=tail_limit)
 
@@ -612,12 +613,15 @@ class DecisionServiceMixin:
         breadth_df = compute_market_breadth_series(bars_by_code, regime_codes, ema_span=breadth_span)
         day_b20: float | None = None
         day_b60: float | None = None
+        day_b20_chg5: float | None = None
         if not breadth_df.empty:
             b_row = breadth_df.loc[as_of_date] if as_of_date in breadth_df.index else breadth_df.iloc[-1]
             if pd.notna(b_row.get("breadth_ma20")):
                 day_b20 = float(b_row["breadth_ma20"])
             if pd.notna(b_row.get("breadth_ma60")):
                 day_b60 = float(b_row["breadth_ma60"])
+            if pd.notna(b_row.get("breadth_ma20_chg5")):
+                day_b20_chg5 = float(b_row["breadth_ma20_chg5"])
 
         style_weights = compute_style_weights(scoring_items or items, eff_config.market.style_benchmarks)
         instruments_map = self.db.get_instruments_batch(item_codes)
@@ -653,6 +657,19 @@ class DecisionServiceMixin:
             loaded_pit = self.db.list_pit_financials(codes=[it.code for it in scoring_items])
             if loaded_pit:
                 pit_fin_rows = loaded_pit
+        earnings_fc_rows: list[dict[str, object]] | None = None
+        active_fac_map = getattr(eff_config.strategy, "active_factors", None) or {}
+        need_ef = any(
+            "earnings_surprise_pos" in (facs or [])
+            for facs in active_fac_map.values()
+        )
+        if need_ef and hasattr(self.db, "list_pit_earnings_forecasts"):
+            loaded_ef = self.db.list_pit_earnings_forecasts(
+                codes=[it.code for it in scoring_items],
+                end_announce_date=as_of_date,
+            )
+            if loaded_ef:
+                earnings_fc_rows = loaded_ef
         ca_lists_for_score = (
             {c: list(m.values()) for c, m in merged_actions_by_code.items() if m}
             if pit_fin_rows
@@ -671,6 +688,7 @@ class DecisionServiceMixin:
             dataset_hash=ds_hash,
             pit_financials=pit_fin_rows,
             corporate_actions_by_code=ca_lists_for_score,
+            earnings_forecasts=earnings_fc_rows,
         )
         t_score_ms = round((time.perf_counter() - t_score_start) * 1000.0, 2)
 
@@ -692,6 +710,7 @@ class DecisionServiceMixin:
             "notes": notes,
             "day_b20": day_b20,
             "day_b60": day_b60,
+            "day_b20_chg5": day_b20_chg5,
             "style_weights": style_weights,
             "instruments_map": instruments_map,
             "merged_actions_by_code": merged_actions_by_code,
@@ -765,6 +784,7 @@ class DecisionServiceMixin:
         notes: list[str] = list(ctx["notes"])
         day_b20: float | None = ctx["day_b20"]
         day_b60: float | None = ctx["day_b60"]
+        day_b20_chg5: float | None = ctx.get("day_b20_chg5")
         instruments_map: dict[str, InstrumentMeta] = ctx["instruments_map"]
         merged_actions_by_code: dict[str, dict[str, CorporateAction]] = ctx["merged_actions_by_code"]
         cross_breakdowns: dict[str, FactorBreakdown] = ctx["cross_breakdowns"]
@@ -853,6 +873,7 @@ class DecisionServiceMixin:
             style_weights=style_weights or None,
             breadth_ma20=day_b20,
             breadth_ma60=day_b60,
+            breadth_ma20_chg5=day_b20_chg5,
             enable_continuous=bool(getattr(eff_config.strategy, "enable_continuous_regime", True)),
         )
         regime = regime.model_copy(update={"is_rebalance_day": is_rebal_day})
@@ -929,11 +950,12 @@ class DecisionServiceMixin:
         t_alloc_start = time.perf_counter()
         signals: list[SignalResult] = []
         position_held_days: dict[str, int] = {}
+        enable_comp_reg = bool(getattr(eff_config.strategy, "enable_composite_regime_benchmark", False))
         for item in items:
             df, vol_scale, preview = symbol_frames[item.code]
             bm_code = self._resolve_item_benchmark(item)
             bm_df = bench_dfs.get(bm_code)
-            if bm_df is None or bm_df.empty:
+            if enable_comp_reg or bm_df is None or bm_df.empty:
                 item_regime = regime
             else:
                 item_regime = style_regimes.get(bm_code, regime)

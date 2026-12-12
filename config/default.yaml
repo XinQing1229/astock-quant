@@ -34,7 +34,7 @@ universe:
   preset: "csi800_liq1000"         # 池子预设：csi300 / csi800 / csi800_liq1000
   exclude_beijing_exchange: true   # 默认剔除北交所
   liquidity_bottom_pct: 0.20       # 宽池每日剔除横截面 ADV20 后 20%
-  min_avg_daily_amount: 50000000.0 # 宽池打分前硬流动性下限（5000 万 RMB）
+  min_avg_daily_amount: 50000000.0 # 宽池层绝对底线（5000 万 RMB，熊市缩量期过滤微盘尾部）
   enable_fundamental_filter: true  # 启用季度基本面排雷过滤
   use_float_mv_neutralize: false   # D0-5：短期实盘与回测统一 log(ADV20) 保证因子一致（float_mv 保留展示）
   defensive_etfs_only: true        # 避险池仅保留4只低相关跨类ETF，不混入A股行业/宽基ETF
@@ -106,7 +106,7 @@ strategy:
   enable_pretrade_gate: true       # 启用事前风控网关
   block_st_buy: true               # 禁止新买入 ST / 退市警示股
   min_listing_days: 60             # 次新股最小上市天数要求
-  min_avg_daily_amount: 30000000.0 # 近 20 日日均成交额下限（3000 万 RMB）
+  min_avg_daily_amount: 30000000.0 # 策略层单标事前风控兜底（3000 万 RMB，与 universe 5000 万分层解耦）
   max_order_adv_ratio: 0.02        # 单笔买入金额不超过近 20 日日均成交额的 2%
   enable_price_anomaly_guard: true # 启用无除权单日涨跌幅异常断层保护
   enable_unlock_event_guard: true  # 启用大额限售股解禁事前事件排雷
@@ -238,7 +238,7 @@ backtest:
   etf_slippage_rate: 0.0004        # ETF 单边 0.04%
   main_board_slippage_rate: 0.001  # 主板个股单边 0.10%
   growth_board_slippage_rate: 0.0018 # 创业/科创/北交所单边 0.18%
-  default_start_date: "2023-01-01"
+  default_start_date: "2016-01-01"
   enable_intraday_stop_sim: false    # 是否在日频回测中开启盘中止损路径近似
   intraday_stop_extra_slippage: 0.003 # 盘中击穿止损时的额外悲观滑点 (0.3%)
 

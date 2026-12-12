@@ -232,8 +232,17 @@ def _select_causal_orthogonal_features(
     return np.asarray(selected, dtype=int)
 
 
-def _to_ranker_relevance(y_win: np.ndarray, sub_mask: np.ndarray) -> tuple[np.ndarray, list[int]]:
-    """Convert per-date continuous excess-return labels into 0..4 integer relevance grades + group sizes."""
+def _to_ranker_relevance(
+    y_win: np.ndarray,
+    sub_mask: np.ndarray,
+    *,
+    head_focused: bool = False,
+) -> tuple[np.ndarray, list[int]]:
+    """Convert per-date continuous excess-return labels into 0..4 integer relevance grades + group sizes.
+
+    When head_focused=True, allocates finer grades to the long-only top tail:
+    bottom 60% -> 0, 60-80% -> 1, 80-90% -> 2, 90-97% -> 3, top 3% -> 4.
+    """
     W_t = y_win.shape[0]
     rel_list: list[np.ndarray] = []
     groups: list[int] = []
@@ -246,8 +255,16 @@ def _to_ranker_relevance(y_win: np.ndarray, sub_mask: np.ndarray) -> tuple[np.nd
         order = np.argsort(yt, kind="mergesort")
         ranks = np.empty(cnt, dtype=float)
         ranks[order] = np.arange(cnt, dtype=float)
-        grades = np.floor((ranks / float(cnt)) * 5.0).astype(int)
-        grades = np.clip(grades, 0, 4)
+        pct = ranks / float(cnt)
+        if head_focused:
+            grades = np.zeros(cnt, dtype=int)
+            grades[pct >= 0.60] = 1
+            grades[pct >= 0.80] = 2
+            grades[pct >= 0.90] = 3
+            grades[pct >= 0.97] = 4
+        else:
+            grades = np.floor(pct * 5.0).astype(int)
+            grades = np.clip(grades, 0, 4)
         rel_list.append(grades)
         groups.append(cnt)
     if not rel_list:
@@ -285,6 +302,9 @@ def _run_rolling_ml_single(
     collinear_corr_threshold: float,
     time_decay_halflife: float | None,
     lgbm_objective: str,
+    head_sample_weight_mult: float = 1.0,
+    head_label_clip_lower: float | None = None,
+    head_focused_ranker: bool = False,
     n_jobs: int | None = None,
 ) -> MLAlphaOutput:
     T, N, F = X_cube.shape
@@ -384,23 +404,42 @@ def _run_rolling_ml_single(
             sample_w = row_day_w[sub_mask]
 
         X_tr = np.where(np.isfinite(X_tr_raw), X_tr_raw, 0.0)
+        y_tr_reg = (
+            np.maximum(y_tr, float(head_label_clip_lower))
+            if head_label_clip_lower is not None
+            else y_tr
+        )
+        reg_sample_w: np.ndarray | None = sample_w
+        if float(head_sample_weight_mult) > 1.0 + 1e-9:
+            mult = float(head_sample_weight_mult)
+            head_w = np.ones_like(y_tr, dtype=float)
+            head_w[y_tr >= 0.8416] = 1.0 + 0.5 * (mult - 1.0)
+            head_w[y_tr >= 1.2816] = mult
+            reg_sample_w = head_w if sample_w is None else (sample_w * head_w)
+            w_mean = float(np.mean(reg_sample_w))
+            if w_mean > 1e-12:
+                reg_sample_w = reg_sample_w / w_mean
 
         if ridge_cls is not None:
             ridge_model = ridge_cls(alpha=300.0)
-            if sample_w is not None:
-                ridge_model.fit(X_tr, y_tr, sample_weight=sample_w)
+            if reg_sample_w is not None:
+                ridge_model.fit(X_tr, y_tr_reg, sample_weight=reg_sample_w)
             else:
-                ridge_model.fit(X_tr, y_tr)
+                ridge_model.fit(X_tr, y_tr_reg)
         else:
             ridge_model = _NumpyRidge(alpha=300.0)
-            ridge_model.fit(X_tr, y_tr, sample_weight=sample_w)
+            ridge_model.fit(X_tr, y_tr_reg, sample_weight=reg_sample_w)
 
         lgb_model: Any = None
         imp_vec: np.ndarray | None = None
         if lgb_available and w_lgb > 1e-6:
             min_leaf = max(20, min(300, len(y_tr) // 25))
             if use_ranker:
-                y_rel, groups = _to_ranker_relevance(y_win, sub_mask)
+                y_rel, groups = _to_ranker_relevance(
+                    y_win,
+                    sub_mask,
+                    head_focused=bool(head_focused_ranker),
+                )
                 lgb_model = lgb_rank_cls(
                     objective="lambdarank",
                     lambdarank_truncation_level=20,
@@ -447,10 +486,10 @@ def _run_rolling_ml_single(
                     verbose=-1,
                 )
                 try:
-                    if sample_w is not None:
-                        lgb_model.fit(X_tr, y_tr, sample_weight=sample_w)
+                    if reg_sample_w is not None:
+                        lgb_model.fit(X_tr, y_tr_reg, sample_weight=reg_sample_w)
                     else:
-                        lgb_model.fit(X_tr, y_tr)
+                        lgb_model.fit(X_tr, y_tr_reg)
                 except Exception as exc:
                     logger.debug("LightGBM fit failed at %s, falling back to Ridge: %s", dates[t_anchor], exc)
                     lgb_model = None
@@ -547,6 +586,9 @@ def run_rolling_ml_alpha(
     time_decay_halflife: float | None = None,
     lgbm_objective: str = "regression",
     secondary_horizon_days: int | None = None,
+    head_sample_weight_mult: float = 1.0,
+    head_label_clip_lower: float | None = None,
+    head_focused_ranker: bool = False,
     n_jobs: int | None = None,
 ) -> MLAlphaOutput:
     """Strictly causal rolling LightGBM + Ridge excess-return predictor with H+1 embargo."""
@@ -586,6 +628,9 @@ def run_rolling_ml_alpha(
         collinear_corr_threshold=collinear_corr_threshold,
         time_decay_halflife=time_decay_halflife,
         lgbm_objective=lgbm_objective,
+        head_sample_weight_mult=head_sample_weight_mult,
+        head_label_clip_lower=head_label_clip_lower,
+        head_focused_ranker=head_focused_ranker,
         n_jobs=n_jobs,
     )
 
@@ -613,6 +658,9 @@ def run_rolling_ml_alpha(
         collinear_corr_threshold=collinear_corr_threshold,
         time_decay_halflife=time_decay_halflife,
         lgbm_objective=lgbm_objective,
+        head_sample_weight_mult=head_sample_weight_mult,
+        head_label_clip_lower=head_label_clip_lower,
+        head_focused_ranker=head_focused_ranker,
         n_jobs=n_jobs,
     )
 

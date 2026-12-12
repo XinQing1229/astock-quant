@@ -37,6 +37,20 @@ def calc_trend_er60(inputs: FactorInputs) -> pd.DataFrame:
 
 
 @register_factor(
+    name="high_prox_120d",
+    source="Core",
+    family="trend_quality",
+    status="reserve",
+    min_bars=65,
+    description="120日新高接近度（收盘价/120日最高价，低换手进攻趋势/突破信号）",
+)
+def calc_high_prox_120d(inputs: FactorInputs) -> pd.DataFrame:
+    c = inputs.close
+    h120 = inputs.high.rolling(window=120, min_periods=60).max().replace(0.0, np.nan)
+    return c / h120
+
+
+@register_factor(
     name="neg_skew_60d",
     source="Core",
     family="tail_stability",

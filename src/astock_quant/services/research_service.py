@@ -35,6 +35,7 @@ class ResearchServiceMixin:
         account_for_fees: str,
         initial_capital: float | None,
         empty_error_msg: str = "自选池为空，无法运行回测。",
+        extra_pit_codes: list[str] | None = None,
     ) -> tuple[
         list[WatchlistItem],
         dict[str, pd.DataFrame],
@@ -49,6 +50,36 @@ class ResearchServiceMixin:
         if codes:
             wanted = {normalize_code(c) for c in codes}
             items = [i for i in items if i.code in wanted]
+        elif extra_pit_codes:
+            existing_codes = {it.code for it in items}
+            add_codes = [c for c in extra_pit_codes if c not in existing_codes]
+            if add_codes:
+                from astock_quant.data.symbol import (
+                    default_limit_pct,
+                    default_style_benchmark,
+                    default_use_market_regime,
+                    detect_asset_type,
+                )
+
+                extra_inst = self.db.get_instruments_batch(add_codes)
+                for c in add_codes:
+                    m = extra_inst.get(c)
+                    if m is None:
+                        continue
+                    atype = m.asset_type
+                    items.append(
+                        WatchlistItem(
+                            code=m.code,
+                            name=m.name or m.code,
+                            asset_type=atype,
+                            limit_pct=m.limit_pct or default_limit_pct(m.code, atype, m.name),
+                            use_market_regime=default_use_market_regime(m.code, atype),
+                            enabled=True,
+                            notes="pit_historical_delisted",
+                            benchmark_code=m.benchmark_code
+                            or default_style_benchmark(m.code, atype, m.name),
+                        )
+                    )
         if not items:
             raise ValueError(empty_error_msg)
 
@@ -111,6 +142,46 @@ class ResearchServiceMixin:
         rows = self.db.list_pit_financials(codes=item_codes)
         return rows or None
 
+    def _load_earnings_forecasts_if_needed(
+        self,
+        item_codes: list[str],
+        scoring_mode: str | None = None,
+        end_date: str | None = None,
+    ) -> list[dict[str, object]] | None:
+        if not hasattr(self.db, "list_pit_earnings_forecasts"):
+            return None
+        eff_cfg = self.config.resolve_effective_config(scoring_mode)
+        active_fac_map = getattr(eff_cfg.strategy, "active_factors", None) or {}
+        need_ef = any(
+            "earnings_surprise_pos" in (facs or [])
+            for facs in active_fac_map.values()
+        )
+        if not need_ef:
+            return None
+        rows = self.db.list_pit_earnings_forecasts(codes=item_codes, end_announce_date=end_date)
+        return rows or None
+
+    def _collect_pit_delisted_codes(
+        self,
+        pit_snaps: dict[str, dict[str, Any]] | None,
+    ) -> list[str]:
+        if not pit_snaps:
+            return []
+        snap_codes: set[str] = set()
+        for members in pit_snaps.values():
+            snap_codes.update(members.keys())
+        if not snap_codes:
+            return []
+        delisted_inst = [
+            m.code
+            for m in self.db.list_instruments()
+            if m.delist_date and m.code in snap_codes
+        ]
+        if not delisted_inst:
+            return []
+        bar_codes = set(self.db.list_bar_codes())
+        return sorted(c for c in delisted_inst if c in bar_codes)
+
     def _prepare_backtest_context(
         self,
         *,
@@ -124,6 +195,12 @@ class ResearchServiceMixin:
         scoring_mode: str | None = None,
         empty_error_msg: str = "自选池为空，无法运行回测。",
     ) -> dict[str, Any]:
+        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
+        extra_pit_codes = (
+            self._collect_pit_delisted_codes(pit_snaps)
+            if (use_pit_snapshots and not codes and pit_snaps)
+            else None
+        )
         (
             items,
             bars_by_code,
@@ -138,9 +215,13 @@ class ResearchServiceMixin:
             account_for_fees=account_for_fees,
             initial_capital=initial_capital,
             empty_error_msg=empty_error_msg,
+            extra_pit_codes=extra_pit_codes,
         )
-        pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
-        pit_fin = self._load_pit_financials_if_needed([it.code for it in items], scoring_mode=scoring_mode)
+        item_codes = [it.code for it in items]
+        pit_fin = self._load_pit_financials_if_needed(item_codes, scoring_mode=scoring_mode)
+        earnings_fc = self._load_earnings_forecasts_if_needed(
+            item_codes, scoring_mode=scoring_mode, end_date=end_date
+        )
         return {
             "items": items,
             "bars_by_code": bars_by_code,
@@ -155,6 +236,7 @@ class ResearchServiceMixin:
             "instruments_by_code": instruments_by_code,
             "pit_snapshots": pit_snaps,
             "pit_financials": pit_fin,
+            "earnings_forecasts": earnings_fc,
         }
 
     def _make_backtest_engine(self) -> Any:
@@ -477,6 +559,7 @@ class ResearchServiceMixin:
         eff_mode = scoring_mode or self.config.strategy.scoring_mode
         pit_snaps = self._load_pit_snapshots(use_pit_snapshots=use_pit_snapshots, end_date=end_date)
         pit_fin = self._load_pit_financials_if_needed(item_codes, scoring_mode=eff_mode)
+        earnings_fc = self._load_earnings_forecasts_if_needed(item_codes, scoring_mode=eff_mode, end_date=end_date)
         ca_by_code: dict[str, dict[str, CorporateAction]] | None = None
         if pit_fin is not None:
             ca_batch = self.db.list_corporate_actions_batch(item_codes)
@@ -507,6 +590,7 @@ class ResearchServiceMixin:
             pit_snapshots=pit_snaps,
             pit_financials=pit_fin,
             corporate_actions_by_code=ca_by_code,
+            earnings_forecasts=earnings_fc,
             data_audit_error_count=audit_error_count,
         )
 
@@ -590,6 +674,7 @@ class ResearchServiceMixin:
         *,
         source: str = "draft",
         draft_id: str = "default",
+        strategy_key: str | None = None,
         release_id: int | None = None,
         experiment_id: int | None = None,
         account: str = "paper",
@@ -607,6 +692,7 @@ class ResearchServiceMixin:
             self,
             source=source,
             draft_id=draft_id,
+            strategy_key=strategy_key,
             release_id=release_id,
             experiment_id=experiment_id,
             account=account,

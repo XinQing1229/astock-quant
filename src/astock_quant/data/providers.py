@@ -711,6 +711,7 @@ class TencentHttpProvider:
             url = f"{self.QUOTE_URL}{','.join(chunk)}"
             resp = client.get(url, headers=self._headers)
             resp.raise_for_status()
+            batch_fetch_ts = datetime.now().isoformat(timespec="milliseconds")
             text = resp.content.decode("gbk", errors="replace")
             for line in text.splitlines():
                 line = line.strip()
@@ -724,7 +725,7 @@ class TencentHttpProvider:
                 item = item_by_tc.get(m.group(1).lower()) if m else None
                 quote = parse_tencent_quote_line(line, item=item)
                 if quote is not None:
-                    quotes[quote.code] = quote
+                    quotes[quote.code] = quote.model_copy(update={"fetch_ts": batch_fetch_ts})
 
         etf_items = [
             it
@@ -823,6 +824,7 @@ class SinaQuoteProvider:
             url = f"{self.QUOTE_URL}{','.join(chunk)}"
             resp = client.get(url, headers=self._headers)
             resp.raise_for_status()
+            batch_fetch_ts = datetime.now().isoformat(timespec="milliseconds")
             text = resp.content.decode("gbk", errors="replace")
             for line in text.splitlines():
                 line = line.strip()
@@ -832,7 +834,7 @@ class SinaQuoteProvider:
                 item = item_by_tc.get(m.group(1).lower()) if m else None
                 quote = parse_sina_quote_line(line, item=item)
                 if quote is not None:
-                    quotes[quote.code] = quote
+                    quotes[quote.code] = quote.model_copy(update={"fetch_ts": batch_fetch_ts})
         return quotes
 
 
