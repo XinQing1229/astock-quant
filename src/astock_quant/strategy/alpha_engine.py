@@ -4,6 +4,7 @@ from bisect import bisect_left
 import hashlib
 import math
 import os
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -13,6 +14,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+_FACTOR_MATRIX_CACHE_LOCK = threading.Lock()
 _FACTOR_MATRIX_CACHE: OrderedDict[tuple[str, str], Any] = OrderedDict()
 _FACTOR_MATRIX_CACHE_MAX = 8
 _FACTOR_DISK_CACHE_MAX = 16
@@ -72,6 +74,7 @@ def _save_factor_matrix_to_disk(dataset_hash: str, config_sig: str, value: Any) 
     path = _factor_disk_cache_path(dataset_hash, config_sig)
     if path is None:
         return
+    tmp_path: Path | None = None
     try:
         first_df = next(iter(value.values()))
         if not isinstance(first_df, pd.DataFrame) or first_df.empty:
@@ -89,10 +92,11 @@ def _save_factor_matrix_to_disk(dataset_hash: str, config_sig: str, value: Any) 
                 return
             payload[f"f__{name}"] = df.to_numpy(dtype=np.float64, copy=False)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+        tmp_path = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp_path, "wb") as fh:
             np.savez(fh, **payload)
         os.replace(tmp_path, path)
+        tmp_path = None
         # Bounded LRU eviction by mtime
         files = sorted(
             path.parent.glob("factors_*.npz"),
@@ -106,6 +110,11 @@ def _save_factor_matrix_to_disk(dataset_hash: str, config_sig: str, value: Any) 
                 except OSError:
                     pass
     except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return
 
 
@@ -114,15 +123,17 @@ def get_cached_factor_matrix(dataset_hash: str, config_sig: str) -> Any | None:
     key = (str(dataset_hash or ""), str(config_sig or ""))
     if not key[0]:
         return None
-    if key in _FACTOR_MATRIX_CACHE:
-        _FACTOR_MATRIX_CACHE.move_to_end(key)
-        return _FACTOR_MATRIX_CACHE[key]
+    with _FACTOR_MATRIX_CACHE_LOCK:
+        if key in _FACTOR_MATRIX_CACHE:
+            _FACTOR_MATRIX_CACHE.move_to_end(key)
+            return _FACTOR_MATRIX_CACHE[key]
     disk_val = _load_factor_matrix_from_disk(key[0], key[1])
     if disk_val is not None:
-        _FACTOR_MATRIX_CACHE[key] = disk_val
-        _FACTOR_MATRIX_CACHE.move_to_end(key)
-        while len(_FACTOR_MATRIX_CACHE) > _FACTOR_MATRIX_CACHE_MAX:
-            _FACTOR_MATRIX_CACHE.popitem(last=False)
+        with _FACTOR_MATRIX_CACHE_LOCK:
+            _FACTOR_MATRIX_CACHE[key] = disk_val
+            _FACTOR_MATRIX_CACHE.move_to_end(key)
+            while len(_FACTOR_MATRIX_CACHE) > _FACTOR_MATRIX_CACHE_MAX:
+                _FACTOR_MATRIX_CACHE.popitem(last=False)
         return disk_val
     return None
 
@@ -132,16 +143,18 @@ def set_cached_factor_matrix(dataset_hash: str, config_sig: str, value: Any) -> 
     key = (str(dataset_hash or ""), str(config_sig or ""))
     if not key[0]:
         return
-    _FACTOR_MATRIX_CACHE[key] = value
-    _FACTOR_MATRIX_CACHE.move_to_end(key)
-    while len(_FACTOR_MATRIX_CACHE) > _FACTOR_MATRIX_CACHE_MAX:
-        _FACTOR_MATRIX_CACHE.popitem(last=False)
+    with _FACTOR_MATRIX_CACHE_LOCK:
+        _FACTOR_MATRIX_CACHE[key] = value
+        _FACTOR_MATRIX_CACHE.move_to_end(key)
+        while len(_FACTOR_MATRIX_CACHE) > _FACTOR_MATRIX_CACHE_MAX:
+            _FACTOR_MATRIX_CACHE.popitem(last=False)
     _save_factor_matrix_to_disk(key[0], key[1], value)
 
 
 def clear_factor_matrix_cache(clear_disk: bool = False) -> None:
     """Clear the process-level factor matrix cache (and optionally the disk cache)."""
-    _FACTOR_MATRIX_CACHE.clear()
+    with _FACTOR_MATRIX_CACHE_LOCK:
+        _FACTOR_MATRIX_CACHE.clear()
     if clear_disk:
         cache_dir = _resolve_factor_disk_cache_dir()
         if cache_dir is not None and cache_dir.is_dir():

@@ -61,7 +61,7 @@ describe("Front-Desk P1 Smoke Tests", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders high-contrast visual isolation between paper and live accounts", () => {
+  it("renders paper account header, badge, and pending corporate action banner", () => {
     const onSwitch = vi.fn();
     const { rerender } = render(
       wrap(
@@ -89,22 +89,19 @@ describe("Front-Desk P1 Smoke Tests", () => {
     expect(screen.getByTestId("front-header").className).toContain("bg-slate-800");
     expect(screen.getByTestId("pending-ca-banner")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("switch-live"));
-    expect(onSwitch).toHaveBeenCalledWith("live");
-
     rerender(
       wrap(
-        <FrontLayout account="live" onAccountChange={onSwitch} versionTag="v2">
-          <div>实盘内容区</div>
+        <FrontLayout account="paper_ml" onAccountChange={onSwitch} versionTag="v2">
+          <div>ML 模拟盘内容区</div>
         </FrontLayout>
       )
     );
-    expect(screen.getByTestId("account-badge")).toHaveTextContent("LIVE 实盘");
-    expect(screen.getByTestId("front-header").className).toContain("from-red-700");
+    expect(screen.getByTestId("account-badge")).toHaveTextContent("PAPER 模拟盘");
+    expect(screen.getByTestId("front-header").className).toContain("bg-slate-800");
     expect(screen.getByTestId("release-version-badge")).toHaveTextContent("v2");
   });
 
-  it("enforces 100-share lot validation, live double-lock, and preview-mode lock in OrderConfirmModal", () => {
+  it("enforces 100-share lot validation and preview-mode lock in OrderConfirmModal", () => {
     // 1. Intraday preview locks confirm button
     const { rerender } = render(
       <OrderConfirmModal
@@ -144,27 +141,9 @@ describe("Front-Desk P1 Smoke Tests", () => {
     // Fix to 200 shares -> enabled on paper
     fireEvent.change(sharesInput, { target: { value: "200" } });
     expect(screen.getByTestId("submit-confirm-btn")).not.toBeDisabled();
-
-    // 3. LIVE account requires explicit double-lock checkbox
-    rerender(
-      <OrderConfirmModal
-        open={true}
-        account="live"
-        tradeDate="2026-12-09"
-        releaseId={1}
-        versionTag="v1"
-        isIntradayPreview={false}
-        order={sampleBuyOrder}
-        onClose={vi.fn()}
-        onSuccess={vi.fn()}
-      />
-    );
-    expect(screen.getByTestId("submit-confirm-btn")).toBeDisabled();
-    fireEvent.click(screen.getByTestId("live-lock-checkbox"));
-    expect(screen.getByTestId("submit-confirm-btn")).not.toBeDisabled();
   });
 
-  it("shows one-click batch confirm only on paper account and sorts sells before buys", () => {
+  it("shows one-click batch confirm on paper accounts and sorts sells before buys", () => {
     const onBatchConfirm = vi.fn();
     const eligible = getBatchEligibleOrders([
       sampleBuyOrder,
@@ -203,20 +182,6 @@ describe("Front-Desk P1 Smoke Tests", () => {
       />
     );
     expect(screen.getByTestId("batch-confirm-paper-btn")).toBeDisabled();
-
-    // Live account hides batch button completely
-    rerender(
-      <ActionableOrdersCard
-        account="live"
-        orders={[sampleBuyOrder, sampleSellOrder]}
-        selectedSymbol={null}
-        isIntradayPreview={false}
-        onBatchConfirm={onBatchConfirm}
-        onSelectSymbol={vi.fn()}
-        onOpenModal={vi.fn()}
-      />
-    );
-    expect(screen.queryByTestId("batch-confirm-paper-btn")).not.toBeInTheDocument();
   });
 
   it("formats China calendar date without UTC off-by-one and preserves account in CA banner link", () => {
@@ -227,7 +192,7 @@ describe("Front-Desk P1 Smoke Tests", () => {
     render(
       wrap(
         <FrontLayout
-          account="live"
+          account="paper_ml"
           onAccountChange={vi.fn()}
           versionTag="v2"
           pendingCorporateActions={[
@@ -241,12 +206,12 @@ describe("Front-Desk P1 Smoke Tests", () => {
             },
           ]}
         >
-          <div>live</div>
+          <div>paper_ml</div>
         </FrontLayout>
       )
     );
     const caLink = screen.getByRole("link", { name: /前往后台同步除权/ });
-    expect(caLink).toHaveAttribute("href", "/admin/ledger?account=live");
+    expect(caLink).toHaveAttribute("href", "/admin/ledger?account=paper_ml");
   });
 
   it("locks body scroll when modal opens and restores it on close", () => {

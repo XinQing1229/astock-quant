@@ -3,7 +3,6 @@ import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 interface AppHeaderProps {
   testId?: string;
-  tone?: "default" | "live";
   workspace: "front" | "admin";
   frontTo?: string;
   badge: React.ReactNode;
@@ -15,7 +14,6 @@ interface AppHeaderProps {
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
   testId,
-  tone = "default",
   workspace,
   frontTo = "/front",
   badge,
@@ -24,10 +22,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   rightSlot,
   subNav,
 }) => {
-  const bgClass =
-    tone === "live"
-      ? "bg-gradient-to-r from-red-700 via-orange-600 to-red-700 text-white"
-      : "bg-slate-800 text-slate-100";
+  const bgClass = "bg-slate-800 text-slate-100";
 
   return (
     <header data-testid={testId} className={`sticky top-0 z-30 shadow-sm ${bgClass}`}>

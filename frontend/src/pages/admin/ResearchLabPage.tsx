@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { Suspense, lazy, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchAdminAlphaModels, fetchAdminResearchDataRange } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
@@ -10,8 +10,13 @@ import {
   ResearchParameterPanel,
   type ResearchParamsState,
 } from "@/components/admin/research/ResearchParameterPanel";
-import { ResearchResultPanels } from "@/components/admin/research/ResearchResultPanels";
 import { TAB_DEFS, type LabTab } from "@/components/admin/research/researchFormatters";
+
+const ResearchResultPanels = lazy(() =>
+  import("@/components/admin/research/ResearchResultPanels").then((m) => ({
+    default: m.ResearchResultPanels,
+  }))
+);
 
 const DEFAULT_PARAMS: ResearchParamsState = {
   source: "draft",
@@ -62,6 +67,7 @@ export const ResearchLabPage: React.FC = () => {
   const alphaModelsQuery = useQuery({
     queryKey: queryKeys.admin.alphaModels,
     queryFn: ({ signal }) => fetchAdminAlphaModels(signal),
+    staleTime: 5 * 60_000,
   });
 
   const dataRangeQuery = useQuery({
@@ -82,6 +88,9 @@ export const ResearchLabPage: React.FC = () => {
       },
       onCancelled: () => {
         showSuccess("已取消当前研究任务。");
+      },
+      onError: (err) => {
+        showError(err, "研究任务进度监听异常");
       },
     });
 
@@ -137,6 +146,8 @@ export const ResearchLabPage: React.FC = () => {
     { name: "alpha_static_pit", label: "PIT基本面静态 (alpha_static_pit)", factor_lab_supported: true },
   ];
 
+  const hasActiveResult = Boolean(resultsByKind[activeTab]);
+
   return (
     <div className="space-y-5">
       <FeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
@@ -159,7 +170,17 @@ export const ResearchLabPage: React.FC = () => {
         activeJob={activeJob}
       />
 
-      <ResearchResultPanels activeTab={activeTab} resultsByTab={resultsByKind} />
+      {hasActiveResult && (
+        <Suspense
+          fallback={
+            <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
+              正在加载研究图表与结果分析面板...
+            </div>
+          }
+        >
+          <ResearchResultPanels activeTab={activeTab} resultsByTab={resultsByKind} />
+        </Suspense>
+      )}
 
       <ExperimentTrackerSection />
     </div>

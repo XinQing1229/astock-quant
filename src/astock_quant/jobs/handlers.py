@@ -85,12 +85,16 @@ def _build_service_for_job(
 
 def _handle_preclose_refresh(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(10, "loading_bars")
-    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
     account = str(ctx.payload.get("account", "paper"))
+    if ctx.payload.get("release_id") is not None or ctx.payload.get("source") == "draft":
+        svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    else:
+        svc = QuantService.for_account(ctx.db, ctx.cfg, account)
     mode = str(ctx.payload.get("mode", "preclose"))
     if mode not in ("preclose", "review"):
         mode = "preclose"
-    profile_name = ctx.payload.get("profile_name")
+    acct_row = ctx.db.get_account(account)
+    profile_name = ctx.payload.get("profile_name") or (acct_row.get("profile_name") if acct_row else None)
     auto_sync_stale = bool(ctx.payload.get("auto_sync_stale", True))
     ctx.report(35, "fetching_quotes")
     report = svc.generate_decision(
@@ -104,6 +108,7 @@ def _handle_preclose_refresh(ctx: JobExecutionContext) -> dict[str, Any]:
         force_data_gate=bool(ctx.payload.get("force_data_gate", False)),
     )
     ctx.report(85, "allocating_orders")
+    auto_fill_res = svc.auto_fill_paper_orders(account, report, mode=mode)
     actionable_cnt = sum(
         1 for o in report.orders if o.executable and o.delta_shares != 0 and o.side is not None
     )
@@ -117,6 +122,7 @@ def _handle_preclose_refresh(ctx: JobExecutionContext) -> dict[str, Any]:
         "generated_at": report.generated_at,
         "is_intraday_preview": report.is_intraday_preview,
         "actionable_count": actionable_cnt,
+        "auto_fill": auto_fill_res,
     }
 
 

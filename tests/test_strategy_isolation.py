@@ -146,9 +146,9 @@ def test_schema_v11_to_v12_lossless_migration_and_idempotency(tmp_path: Path) ->
     conn.commit()
     conn.close()
 
-    # Open with QuantDB to trigger automatic v11 -> v12 migration
+    # Open with QuantDB to trigger automatic v11 -> v12 -> v13 migration
     db = QuantDB(db_path)
-    assert db.get_schema_version() == LATEST_SCHEMA_VERSION == 12
+    assert db.get_schema_version() == LATEST_SCHEMA_VERSION == 13
 
     repo = ReleaseRepository(db)
     assert repo.get_active_strategy_key() == "alpha_static_pit"
@@ -179,7 +179,7 @@ def test_schema_v11_to_v12_lossless_migration_and_idempotency(tmp_path: Path) ->
 
     # Re-opening DB must be completely idempotent
     db2 = QuantDB(db_path)
-    assert db2.get_schema_version() == 12
+    assert db2.get_schema_version() == 13
     assert ReleaseRepository(db2).get_active_release_id() == 3
 
 

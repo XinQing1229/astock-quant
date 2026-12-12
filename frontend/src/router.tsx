@@ -67,19 +67,21 @@ const FrontRoutes: React.FC = () => (
 
 const AdminRoutes: React.FC = () => (
   <ErrorBoundary scopeLabel="管理后台">
-    <Suspense fallback={<PageFallback label="正在加载管理后台模块..." />}>
+    <Suspense fallback={<PageFallback label="正在加载管理后台..." />}>
       <AdminLayout>
-        <Routes>
-          <Route index element={<Navigate to="/admin/releases" replace />} />
-          <Route path="releases" element={<ReleaseCenterPage />} />
-          <Route path="universe" element={<UniversePage />} />
-          <Route path="ops" element={<OpsJobsPage />} />
-          <Route path="ledger" element={<LedgerPage />} />
-          <Route path="diagnostics" element={<DiagnosticsPage />} />
-          <Route path="studio" element={<ResearchLabPage />} />
-          <Route path="research" element={<Navigate to="/admin/studio" replace />} />
-          <Route path="*" element={<Navigate to="/admin/releases" replace />} />
-        </Routes>
+        <Suspense fallback={<PageFallback label="正在加载管理后台模块..." />}>
+          <Routes>
+            <Route index element={<Navigate to="/admin/releases" replace />} />
+            <Route path="releases" element={<ReleaseCenterPage />} />
+            <Route path="universe" element={<UniversePage />} />
+            <Route path="ops" element={<OpsJobsPage />} />
+            <Route path="ledger" element={<LedgerPage />} />
+            <Route path="diagnostics" element={<DiagnosticsPage />} />
+            <Route path="studio" element={<ResearchLabPage />} />
+            <Route path="research" element={<Navigate to="/admin/studio" replace />} />
+            <Route path="*" element={<Navigate to="/admin/releases" replace />} />
+          </Routes>
+        </Suspense>
       </AdminLayout>
     </Suspense>
   </ErrorBoundary>

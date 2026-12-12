@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertCircle, Search } from "lucide-react";
@@ -10,6 +10,7 @@ import {
   type DecisionMode,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
+import { normalizeAccountParam } from "@/lib/format";
 import { FrontLayout } from "@/components/front/FrontLayout";
 import { SymbolDetailPanel } from "@/components/front/lookup/SymbolDetailPanel";
 import { SymbolSearchList } from "@/components/front/lookup/SymbolSearchList";
@@ -17,25 +18,41 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 
 export const SymbolLookupPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType = searchParams.get("account") === "live" ? "live" : "paper";
+  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
   const urlCode = (searchParams.get("code") || "").trim();
 
-  const [queryInput, setQueryInput] = useState(urlCode);
+  const [inputState, setInputState] = useState<{ urlCode: string; value: string }>({
+    urlCode,
+    value: urlCode,
+  });
+  const queryInput = inputState.urlCode === urlCode ? inputState.value : urlCode;
+  const setQueryInput = (next: string) => setInputState({ urlCode, value: next });
   const debouncedQuery = useDebouncedValue(queryInput.trim(), 250);
-  const [selectedCode, setSelectedCode] = useState(urlCode);
+  const selectedCode = urlCode;
   const [mode, setMode] = useState<DecisionMode>("preclose");
-  const [useLiveQuote, setUseLiveQuote] = useState(false);
-
-  // Keep local selection and search input in sync when browser back/forward changes `?code=...`
-  useEffect(() => {
-    setSelectedCode(urlCode);
-    setQueryInput(urlCode);
-    setUseLiveQuote(false);
-  }, [urlCode]);
+  const [liveQuoteState, setLiveQuoteState] = useState<{ key: string; enabled: boolean }>({
+    key: `${urlCode}:${mode}`,
+    enabled: false,
+  });
+  const liveKey = `${urlCode}:${mode}`;
+  const useLiveQuote = liveQuoteState.key === liveKey ? liveQuoteState.enabled : false;
+  const setUseLiveQuote = (enabled: boolean) => setLiveQuoteState({ key: liveKey, enabled });
 
   const decisionQuery = useQuery({
     queryKey: queryKeys.front.decision(account, mode),
     queryFn: ({ signal }) => fetchFrontDecision(account, mode, signal),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    select: (d) => ({
+      version_tag: d.version_tag,
+      as_of_date: d.as_of_date,
+      generated_at: d.generated_at,
+      age_seconds: d.age_seconds,
+      has_newer_release: d.has_newer_release,
+      is_intraday_preview: d.is_intraday_preview,
+      pending_corporate_actions: d.pending_corporate_actions,
+    }),
     retry: 1,
   });
   const headerMeta = decisionQuery.data;
@@ -75,7 +92,6 @@ export const SymbolLookupPage: React.FC = () => {
   const handleSelectSymbol = (code: string) => {
     const clean = code.trim();
     if (!clean) return;
-    setSelectedCode(clean);
     setUseLiveQuote(false);
     updateUrl(account, clean);
   };

@@ -168,7 +168,7 @@ def get_admin_job(request: Request, job_id: str) -> AsyncJobRecord:
 
 @router.get("/jobs/{job_id}/events")
 async def stream_admin_job_events(request: Request, job_id: str) -> EventSourceResponse:
-    return stream_job_events_response(request, job_id)
+    return await stream_job_events_response(request, job_id)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=AdminJobCancelResponse)

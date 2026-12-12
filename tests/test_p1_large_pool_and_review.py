@@ -403,7 +403,7 @@ def test_p1_1_universe_sync_dedup_metadata_and_holding_protection(tmp_path: Path
     assert wl_gold is not None and wl_gold.use_market_regime is False
 
     # Open position in SZ000001, then remove SZ000001 and SH600036 from hs300 on rebalance
-    svc.ledger.import_position("live", "SZ000001", "平安银行", AssetType.STOCK, 500, 10.0, "2025-01-02")
+    svc.ledger.import_position("paper", "SZ000001", "平安银行", AssetType.STOCK, 500, 10.0, "2025-01-02")
 
     def _mock_cons_rebal(preset: str) -> list[dict[str, str]]:
         if preset == "hs300":

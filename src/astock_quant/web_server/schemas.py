@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from astock_quant.config import FeeConfig
 from astock_quant.models import (
+    AccountMeta,
     AccountSummary,
     AssetType,
     AsyncJobRecord,
@@ -27,6 +28,7 @@ from astock_quant.models import (
     JobStatus,
     OrderConfirmationRecord,
     OrderSide,
+    PaperAccountComparisonRow,
     Position,
     ReleaseAuditEntry,
     ReleaseEvidencePack,
@@ -39,7 +41,7 @@ from astock_quant.models import (
 
 
 class RefreshDecisionRequest(BaseModel):
-    account: Literal["paper", "live"] = "paper"
+    account: str = "paper"
     mode: Literal["preclose"] = "preclose"
     auto_sync_stale: bool = True
     force_data_gate: bool = False
@@ -280,6 +282,28 @@ class ResetAccountRequest(BaseModel):
     initial_capital: float | None = Field(default=None, gt=0.0)
 
 
+class CreatePaperAccountRequest(BaseModel):
+    account: str = Field(min_length=1, max_length=64)
+    label: str = Field(default="", max_length=80)
+    initial_capital: float = Field(default=100000.0, gt=0.0)
+    strategy_key: str | None = None
+    release_id: int | None = None
+    profile_name: str | None = None
+    auto_fill_mode: Literal["manual", "preclose_ref", "review_close"] = "manual"
+
+
+class UpdateAccountConfigRequest(BaseModel):
+    label: str | None = Field(default=None, max_length=80)
+    strategy_key: str | None = None
+    release_id: int | None = None
+    profile_name: str | None = None
+    auto_fill_mode: Literal["manual", "preclose_ref", "review_close"] | None = None
+    status: Literal["active", "archived"] | None = None
+    clear_strategy_key: bool = False
+    clear_release_id: bool = False
+    clear_profile_name: bool = False
+
+
 # ---------- P3: Diagnostics, Alpha Models & Experiment Tracking ----------
 
 
@@ -364,7 +388,11 @@ def export_openapi_schema(output_path: Path | str) -> Path:
 
 
 __all__ = [
+    "AccountMeta",
     "AccountSummary",
+    "CreatePaperAccountRequest",
+    "PaperAccountComparisonRow",
+    "UpdateAccountConfigRequest",
     "AdjustCashRequest",
     "AdminAccountSummaryResponse",
     "AdminHealthResponse",

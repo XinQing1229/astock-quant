@@ -220,17 +220,6 @@ accounts:
       etf_commission_rate: 0.0001
       etf_min_commission: 5.0
       etf_exempt_min5: false
-  live:
-    label: "实盘账户"
-    initial_capital: 100000.0      # 10万实盘本金
-    fees:
-      stock_commission_rate: 0.00025
-      stock_min_commission: 5.0
-      stock_stamp_duty_rate: 0.0005
-      stock_transfer_fee_rate: 0.00001
-      etf_commission_rate: 0.0001
-      etf_min_commission: 5.0
-      etf_exempt_min5: false
 
 backtest:
   slippage_rate: 0.001             # 默认单边 0.10% 滑点

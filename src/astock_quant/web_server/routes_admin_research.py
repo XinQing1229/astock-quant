@@ -4,7 +4,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from astock_quant.web_server.common import open_admin_service, validate_account
+from astock_quant.web_server.common import open_admin_service, open_db, validate_account
 from astock_quant.web_server.schemas import (
     AlphaModelItemDTO,
     AlphaModelsResponse,
@@ -54,8 +54,9 @@ def get_admin_symbol_diagnostics(
     profile_name: Optional[str] = Query(None),
 ) -> DiagnosticsResponse:
     """Return OHLCV + MA/BOLL/MACD/RSI + signal/factor breakdown + position for a single symbol."""
-    acct = validate_account(account)
-    svc = open_admin_service(request, source=source)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db, source=source)
     try:
         payload = svc.build_symbol_diagnostics_payload(
             code,

@@ -917,19 +917,19 @@ class AkshareHistoryProvider:
             return []
 
         raw_records: dict[str, dict[str, Any]] = {}
-        for _, row in raw_df.iterrows():
+        for row in raw_df.to_dict(orient="records"):
             td = _normalize_trade_date(row.get("日期"))
             if not td or td < start_date or td > end_date:
                 continue
-            raw_records[td] = row.to_dict()
+            raw_records[td] = row
 
         hfq_records: dict[str, dict[str, Any]] = {}
         if hfq_df is not None and not hfq_df.empty:
-            for _, row in hfq_df.iterrows():
+            for row in hfq_df.to_dict(orient="records"):
                 td = _normalize_trade_date(row.get("日期"))
                 if not td or td < start_date or td > end_date:
                     continue
-                hfq_records[td] = row.to_dict()
+                hfq_records[td] = row
 
         bars: list[DailyBar] = []
         last_valid_adj_factor: float | None = None
@@ -1408,7 +1408,7 @@ class CompositeMarketProvider:
                 if fn is not None:
                     df = fn(symbol=bare, indicator="分红")
                     if df is not None and not df.empty:
-                        for _, row in df.iterrows():
+                        for row in df.to_dict(orient="records"):
                             ex_dt = _normalize_trade_date(
                                 row.get("除权除息日") or row.get("除权日") or row.get("除息日")
                             )

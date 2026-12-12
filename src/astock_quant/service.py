@@ -114,6 +114,69 @@ class QuantService(
             is_draft=False,
         )
 
+    @staticmethod
+    def resolve_account_release(db: QuantDB, account: str):
+        """Resolve the effective ConfigRelease bound to an account (falling back to global active release)."""
+        from astock_quant.storage.releases import (
+            MissingActiveReleaseError,
+            ReleaseRepository,
+        )
+
+        repo = ReleaseRepository(db)
+        acct_row = db.get_account(account)
+        if acct_row is not None:
+            bound_rid = acct_row.get("release_id")
+            if bound_rid is not None:
+                rel = repo.get_release(int(bound_rid))
+                if rel is not None:
+                    return rel
+                raise MissingActiveReleaseError(
+                    f"账户 {account!r} 绑定的发布版本 #{bound_rid} 不存在。"
+                )
+            bound_sk = acct_row.get("strategy_key")
+            if bound_sk:
+                return repo.get_active_release(strategy_key=str(bound_sk))
+        return repo.get_active_release()
+
+    @classmethod
+    def for_account(
+        cls,
+        db: QuantDB,
+        infra_config: AppConfig,
+        account: str,
+        *,
+        market_data: MarketDataService | None = None,
+    ) -> QuantService:
+        """Build a stateless QuantService bound to the account's configured strategy/release (or global active)."""
+        from astock_quant.storage.releases import ReleaseRepository
+
+        release = cls.resolve_account_release(db, account)
+        repo = ReleaseRepository(db)
+        eff_config = repo.build_app_config_from_release(infra_config, release)
+        acct_row = db.get_account(account)
+        if acct_row is not None and acct_row.get("profile_name"):
+            bound_prof = str(acct_row["profile_name"]).strip()
+            if bound_prof in eff_config.profiles:
+                eff_config = eff_config.model_copy(
+                    update={
+                        "strategy": eff_config.strategy.model_copy(
+                            update={"active_profile": bound_prof}
+                        )
+                    }
+                )
+        tracked = [WatchlistItem.model_validate(item) for item in release.resolved_universe_json]
+        return cls(
+            config=eff_config,
+            db=db,
+            market_data=market_data,
+            tracked_items=tracked,
+            release_id=release.release_id,
+            release_version_tag=release.version_tag,
+            release_content_hash=release.content_hash,
+            strategy_key=release.strategy_key,
+            is_draft=False,
+        )
+
     @classmethod
     def for_draft(
         cls,

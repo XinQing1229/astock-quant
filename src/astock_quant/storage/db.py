@@ -26,15 +26,26 @@ _VALID_SYNCHRONOUS = {"OFF", "NORMAL", "FULL", "EXTRA"}
 _SCHEMA_CACHE_LOCK = threading.Lock()
 # Maps resolved db path -> inode (st_dev, st_ino) verified at LATEST_SCHEMA_VERSION.
 _VERIFIED_SCHEMAS: dict[str, tuple[int, int]] = {}
+# Maps resolved db path -> monotonically increasing epoch bumped on restore/schema reset.
+_READ_CONN_EPOCHS: dict[str, int] = {}
+
+
+def _get_read_conn_epoch(resolved_path: str) -> int:
+    with _SCHEMA_CACHE_LOCK:
+        return _READ_CONN_EPOCHS.get(resolved_path, 0)
 
 
 def clear_verified_schema_cache(db_path: Path | str | None = None) -> None:
-    """Clear in-process schema verification cache (for maintenance restore or tests)."""
+    """Clear in-process schema verification cache and bump read-connection epoch (for restore or tests)."""
     with _SCHEMA_CACHE_LOCK:
         if db_path is None:
             _VERIFIED_SCHEMAS.clear()
+            for k in list(_READ_CONN_EPOCHS.keys()):
+                _READ_CONN_EPOCHS[k] = _READ_CONN_EPOCHS.get(k, 0) + 1
         else:
-            _VERIFIED_SCHEMAS.pop(str(Path(db_path).resolve()), None)
+            key = str(Path(db_path).resolve())
+            _VERIFIED_SCHEMAS.pop(key, None)
+            _READ_CONN_EPOCHS[key] = _READ_CONN_EPOCHS.get(key, 0) + 1
 
 
 def _now_iso() -> str:
@@ -55,13 +66,22 @@ class QuantDB(
         db_path: Path | str,
         busy_timeout_ms: int = 15000,
         synchronous: str = "NORMAL",
+        *,
+        pool_read_conns: bool = False,
     ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.busy_timeout_ms = max(100, int(busy_timeout_ms))
         sync_upper = str(synchronous or "NORMAL").strip().upper()
         self.synchronous = sync_upper if sync_upper in _VALID_SYNCHRONOUS else "NORMAL"
+        self._pool_read_conns = bool(pool_read_conns)
+        self._resolved_path = (
+            ":memory:" if str(self.db_path) == ":memory:" else str(self.db_path.resolve())
+        )
         self._tx_local = threading.local()
+        self._read_local = threading.local()
+        self._pooled_conns_lock = threading.Lock()
+        self._pooled_conns: set[sqlite3.Connection] = set()
         self._init_schema()
 
     def _open_raw_connection(self, isolation_level: str | None = "") -> sqlite3.Connection:
@@ -83,6 +103,31 @@ class QuantDB(
             except sqlite3.Error:
                 pass
         return conn
+
+    def close_thread_read_conn(self) -> None:
+        """Close the current thread's cached read-only SQLite connection if open."""
+        conn: sqlite3.Connection | None = getattr(self._read_local, "conn", None)
+        if conn is not None:
+            with self._pooled_conns_lock:
+                self._pooled_conns.discard(conn)
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+            self._read_local.conn = None
+            self._read_local.epoch = -1
+
+    def close(self) -> None:
+        """Close all pooled read-only connections opened by this QuantDB instance."""
+        self.close_thread_read_conn()
+        with self._pooled_conns_lock:
+            conns = list(self._pooled_conns)
+            self._pooled_conns.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -136,18 +181,44 @@ class QuantDB(
 
     @contextmanager
     def _read_conn(self) -> Iterator[sqlite3.Connection]:
-        """Read-only connection; reuses active self._tx_local.conn inside transaction() to guarantee read-your-own-writes."""
+        """Read-only connection; reuses active tx conn or (when enabled) thread-local pooled read conn."""
         active: sqlite3.Connection | None = getattr(self._tx_local, "conn", None)
         if active is not None:
             yield active
             return
 
-        conn = self._open_raw_connection(isolation_level=None)
-        try:
+        if not self._pool_read_conns or self._resolved_path == ":memory:":
+            conn = self._open_raw_connection(isolation_level=None)
+            try:
+                conn.execute("PRAGMA query_only=ON;")
+                yield conn
+            finally:
+                conn.close()
+            return
+
+        cur_epoch = _get_read_conn_epoch(self._resolved_path)
+        conn: sqlite3.Connection | None = getattr(self._read_local, "conn", None)
+        cached_epoch: int = getattr(self._read_local, "epoch", -1)
+        if conn is None or cached_epoch != cur_epoch:
+            if conn is not None:
+                with self._pooled_conns_lock:
+                    self._pooled_conns.discard(conn)
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            conn = self._open_raw_connection(isolation_level=None)
             conn.execute("PRAGMA query_only=ON;")
+            with self._pooled_conns_lock:
+                self._pooled_conns.add(conn)
+            self._read_local.conn = conn
+            self._read_local.epoch = cur_epoch
+
+        try:
             yield conn
-        finally:
-            conn.close()
+        except sqlite3.Error:
+            self.close_thread_read_conn()
+            raise
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -156,7 +227,9 @@ class QuantDB(
             yield conn
 
     def _init_schema(self) -> None:
-        resolved = str(self.db_path.resolve())
+        resolved = self._resolved_path
+        if resolved == ":memory:":
+            return
         with _SCHEMA_CACHE_LOCK:
             if self.db_path.exists():
                 st = self.db_path.stat()
@@ -174,6 +247,7 @@ class QuantDB(
             if version >= LATEST_SCHEMA_VERSION and self.db_path.exists():
                 st = self.db_path.stat()
                 _VERIFIED_SCHEMAS[resolved] = (int(st.st_dev), int(st.st_ino))
+                _READ_CONN_EPOCHS[resolved] = _READ_CONN_EPOCHS.get(resolved, 0) + 1
 
     def get_schema_version(self) -> int:
         with self._read_conn() as conn:

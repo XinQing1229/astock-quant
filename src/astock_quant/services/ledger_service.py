@@ -1,4 +1,4 @@
-"""双账本管理（持仓导入、现金调整、资金流水、成交流水与止损冷却）服务。"""
+"""模拟盘账本管理（持仓导入、现金调整、资金流水、成交流水与止损冷却）服务。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from astock_quant.config import FeeConfig
 from astock_quant.core.time_utils import today_cn_str
 from astock_quant.data.symbol import detect_asset_type, normalize_code
 from astock_quant.models import (
+    AccountMeta,
     AccountSummary,
     AssetType,
     BrokerImportResult,
@@ -21,6 +22,7 @@ from astock_quant.models import (
     ExecutionShortfallItem,
     ExecutionShortfallReport,
     OrderSide,
+    PaperAccountComparisonRow,
     Position,
     StopLossCooldown,
     TradeRecord,
@@ -114,6 +116,198 @@ class LedgerServiceMixin:
         positions = self.db.list_positions(account)
         prices = self.db.get_latest_prices([p.code for p in positions]) if positions else {}
         return self.ledger.get_account_summary(account, prices)
+
+    def _build_account_meta(self, row: dict) -> AccountMeta:
+        from astock_quant.storage.releases import MissingActiveReleaseError, ReleaseRepository
+
+        resolved_sk = str(row.get("strategy_key") or "")
+        resolved_rid: int | None = row.get("release_id")
+        resolved_vtag = ""
+        try:
+            repo = ReleaseRepository(self.db)
+            if resolved_rid is not None:
+                rel = repo.get_release(int(resolved_rid))
+                if rel is not None:
+                    resolved_sk = rel.strategy_key
+                    resolved_rid = rel.release_id
+                    resolved_vtag = rel.version_tag
+            elif resolved_sk:
+                rel = repo.get_active_release(strategy_key=resolved_sk)
+                resolved_sk = rel.strategy_key
+                resolved_rid = rel.release_id
+                resolved_vtag = rel.version_tag
+            else:
+                rel = repo.get_active_release()
+                resolved_sk = rel.strategy_key
+                resolved_rid = rel.release_id
+                resolved_vtag = rel.version_tag
+        except MissingActiveReleaseError:
+            if not resolved_sk:
+                resolved_sk = self.config.strategy.scoring_mode
+        return AccountMeta(
+            account=row["account"],
+            label=row["label"],
+            account_type=row.get("account_type", "paper"),
+            strategy_key=row.get("strategy_key"),
+            release_id=row.get("release_id"),
+            profile_name=row.get("profile_name"),
+            auto_fill_mode=row.get("auto_fill_mode", "manual"),
+            status=row.get("status", "active"),
+            initial_capital=float(row["initial_capital"]),
+            cash=float(row["cash"]),
+            total_shares=float(row.get("total_shares", 0.0)),
+            resolved_strategy_key=resolved_sk,
+            resolved_release_id=resolved_rid,
+            resolved_version_tag=resolved_vtag,
+            created_at=str(row.get("created_at", "")),
+            updated_at=str(row.get("updated_at", "")),
+        )
+
+    def list_account_metas(
+        self,
+        *,
+        active_only: bool = False,
+        account_type: str | None = None,
+    ) -> list[AccountMeta]:
+        self.ledger.init_default_accounts()
+        rows = self.db.list_accounts(active_only=active_only, account_type=account_type)
+        return [self._build_account_meta(r) for r in rows]
+
+    def create_paper_account(
+        self,
+        *,
+        account: str,
+        label: str,
+        initial_capital: float = 200000.0,
+        strategy_key: str | None = None,
+        release_id: int | None = None,
+        profile_name: str | None = None,
+        auto_fill_mode: str = "manual",
+        fees: FeeConfig | None = None,
+    ) -> AccountMeta:
+        import re
+
+        clean = str(account or "").strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{1,39}", clean):
+            raise ValueError("账户标识需以小写字母开头，仅含小写字母、数字、下划线或连字符（2~40字符）")
+        if clean == "live":
+            raise ValueError("不可使用保留标识 live 创建模拟盘")
+        if strategy_key:
+            from astock_quant.storage.releases import ReleaseRepository
+
+            if not ReleaseRepository(self.db).has_strategy(strategy_key):
+                raise ValueError(f"未知策略线: {strategy_key!r}")
+        if release_id is not None:
+            from astock_quant.storage.releases import ReleaseRepository
+
+            rel = ReleaseRepository(self.db).get_release(int(release_id))
+            if rel is None:
+                raise ValueError(f"发布版本不存在: #{release_id}")
+            if not strategy_key:
+                strategy_key = rel.strategy_key
+        eff_fees = fees or self.config.get_account_config("paper").fees
+        self._maybe_auto_backup_before_write()
+        row = self.db.create_paper_account(
+            account=clean,
+            label=label.strip() or clean,
+            initial_capital=float(initial_capital),
+            fees=eff_fees,
+            strategy_key=strategy_key,
+            release_id=release_id,
+            profile_name=profile_name,
+            auto_fill_mode=auto_fill_mode,
+        )
+        return self._build_account_meta(row)
+
+    def update_account_config(
+        self,
+        account: str,
+        *,
+        label: str | None = None,
+        strategy_key: str | None = None,
+        clear_strategy_key: bool = False,
+        release_id: int | None = None,
+        clear_release_id: bool = False,
+        profile_name: str | None = None,
+        clear_profile_name: bool = False,
+        auto_fill_mode: str | None = None,
+        status: str | None = None,
+    ) -> AccountMeta:
+        if strategy_key and not clear_strategy_key:
+            from astock_quant.storage.releases import ReleaseRepository
+
+            if not ReleaseRepository(self.db).has_strategy(strategy_key):
+                raise ValueError(f"未知策略线: {strategy_key!r}")
+        if release_id is not None and not clear_release_id:
+            from astock_quant.storage.releases import ReleaseRepository
+
+            rel = ReleaseRepository(self.db).get_release(int(release_id))
+            if rel is None:
+                raise ValueError(f"发布版本不存在: #{release_id}")
+        self._maybe_auto_backup_before_write()
+        row = self.db.update_account_config(
+            account,
+            label=label,
+            strategy_key=strategy_key,
+            clear_strategy_key=clear_strategy_key,
+            release_id=release_id,
+            clear_release_id=clear_release_id,
+            profile_name=profile_name,
+            clear_profile_name=clear_profile_name,
+            auto_fill_mode=auto_fill_mode,
+            status=status,
+        )
+        return self._build_account_meta(row)
+
+    def delete_paper_account(self, account: str) -> bool:
+        self._maybe_auto_backup_before_write(force=True)
+        return self.db.delete_paper_account(account)
+
+    def compare_accounts(
+        self,
+        *,
+        include_archived: bool = False,
+    ) -> list[PaperAccountComparisonRow]:
+        metas = self.list_account_metas(active_only=not include_archived)
+        rows: list[PaperAccountComparisonRow] = []
+        for meta in metas:
+            summary = self.get_account_summary(meta.account)
+            nav_df = self.db.list_nav(meta.account)
+            max_dd = 0.0
+            soak_days = 0
+            latest_nav_date = ""
+            if nav_df is not None and not nav_df.empty:
+                soak_days = int(len(nav_df))
+                latest_nav_date = str(nav_df.iloc[-1]["trade_date"])
+                nav_series = nav_df["unit_nav"].astype(float)
+                running_peak = nav_series.cummax()
+                dd_series = (running_peak - nav_series) / running_peak.replace(0.0, 1.0)
+                max_dd = float(dd_series.max()) if not dd_series.empty else 0.0
+            trades = self.db.list_trades(meta.account, limit=10000)
+            rows.append(
+                PaperAccountComparisonRow(
+                    account=meta.account,
+                    label=meta.label,
+                    account_type=meta.account_type,
+                    strategy_key=meta.resolved_strategy_key,
+                    version_tag=meta.resolved_version_tag,
+                    profile_name=meta.profile_name or self.config.strategy.active_profile,
+                    auto_fill_mode=meta.auto_fill_mode,
+                    status=meta.status,
+                    initial_capital=summary.initial_capital,
+                    total_equity=summary.total_equity,
+                    unit_nav=round(summary.unit_nav, 6),
+                    total_pnl=summary.total_pnl,
+                    total_pnl_pct=round(summary.total_pnl_pct, 6),
+                    max_drawdown=round(max(0.0, max_dd), 6),
+                    position_ratio=round(summary.position_ratio, 6),
+                    position_count=len(summary.positions),
+                    trade_count=len(trades),
+                    soak_days=soak_days,
+                    latest_nav_date=latest_nav_date,
+                )
+            )
+        return rows
 
     def record_cash_flow(
         self,
@@ -255,7 +449,7 @@ class LedgerServiceMixin:
 
     def compute_execution_shortfall(
         self,
-        account: str = "live",
+        account: str = "paper",
         start_date: str | None = None,
         end_date: str | None = None,
         mode: str | None = None,

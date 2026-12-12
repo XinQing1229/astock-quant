@@ -21,7 +21,6 @@ export const CashAndResetTab: React.FC<CashAndResetTabProps> = ({
   onError,
   onRequestReset,
 }) => {
-  const isLive = account === "live";
   const [cfDate, setCfDate] = useState(() => todayCnIso());
   const [cfAmount, setCfAmount] = useState("");
   const [cfNote, setCfNote] = useState("");
@@ -119,7 +118,7 @@ export const CashAndResetTab: React.FC<CashAndResetTabProps> = ({
       <div className="rounded-lg border border-dashed border-red-300 bg-red-50/50 p-3.5">
         <div className="mb-2 flex items-center gap-1.5 font-semibold text-red-800">
           <AlertTriangle className="h-3.5 w-3.5 text-red-600" />
-          <span>高危操作区：清空并重置 {isLive ? "实盘 (live)" : "模拟盘 (paper)"} 账本</span>
+          <span>高危操作区：清空并重置模拟盘 ({account}) 账本</span>
         </div>
         <p className="mb-3 text-[11px] text-red-700/90">
           将清空当前账本的全部持仓与流水记录，重置前会自动生成滚动备份。

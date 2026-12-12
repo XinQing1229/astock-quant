@@ -70,14 +70,20 @@ def compute_excess_return_label(
     log_adv20: pd.DataFrame | None = None,
     industry_map: dict[str, str] | None = None,
     neutralize_strength: float = 0.85,
+    vol_adjust_label: bool = False,
 ) -> pd.DataFrame:
     """Strictly causal label y_{i,t} = RankNorm(Neutralized(close[t+1+H] / close[t+1] - 1)).
 
     Start at t+1 (not t) to eliminate same-day close-to-close noise and execution leakage.
+    When vol_adjust_label=True, scales forward returns by strictly causal trailing 20d volatility
+    (computed using closes up to day t) before cross-sectional neutralization.
     """
     h = max(1, int(horizon_days))
     c_clean = close_df.replace(0.0, np.nan)
     fwd_ret = (c_clean.shift(-(h + 1)) / c_clean.shift(-1)) - 1.0
+    if vol_adjust_label:
+        vol20 = c_clean.pct_change(fill_method=None).rolling(20, min_periods=10).std().clip(lower=0.01)
+        fwd_ret = fwd_ret / vol20
     fwd_ret = fwd_ret.replace([np.inf, -np.inf], np.nan)
 
     neut = normalize_cross_section_panel(
@@ -189,8 +195,7 @@ def _select_causal_orthogonal_features(
         yn = float(np.sqrt(np.sum(yc * yc)))
         if yn <= 1e-12:
             continue
-        Xt = X_win[t, m, :]
-        Xt_clean = np.where(np.isfinite(Xt), Xt, 0.0)
+        Xt_clean = X_win[t, m, :]
         Xc = Xt_clean - np.mean(Xt_clean, axis=0, keepdims=True)
         xn = np.sqrt(np.sum(Xc * Xc, axis=0))
         valid_f = xn > 1e-12
@@ -207,7 +212,7 @@ def _select_causal_orthogonal_features(
 
     order = np.argsort(-abs_icir, kind="mergesort")
 
-    X_flat = np.where(np.isfinite(X_win[sub_mask]), X_win[sub_mask], 0.0)
+    X_flat = X_win[sub_mask]
     if X_flat.shape[0] > 40000:
         stride = max(1, X_flat.shape[0] // 40000)
         X_flat = X_flat[::stride]
@@ -280,16 +285,16 @@ class MLAlphaOutput:
     backend: str = "numpy_ridge"
 
 
-def _run_rolling_ml_single(
+def _run_rolling_ml_horizons(
     *,
-    X_cube: np.ndarray,
+    X_clean: np.ndarray,
     mask_arr: np.ndarray,
     feat_names: list[str],
     dates: list[str],
     codes: list[str],
     close_df: pd.DataFrame,
     valid_mask: pd.DataFrame,
-    horizon_days: int,
+    horizons: list[int],
     retrain_interval_days: int,
     train_window_days: int,
     lgbm_weight: float,
@@ -305,19 +310,11 @@ def _run_rolling_ml_single(
     head_sample_weight_mult: float = 1.0,
     head_label_clip_lower: float | None = None,
     head_focused_ranker: bool = False,
+    vol_adjust_label: bool = False,
+    ridge_alpha_per_row: float | None = None,
     n_jobs: int | None = None,
-) -> MLAlphaOutput:
-    T, N, F = X_cube.shape
-    label_df = compute_excess_return_label(
-        close_df=close_df,
-        valid_mask=valid_mask,
-        horizon_days=horizon_days,
-        log_float_mv=log_float_mv,
-        log_adv20=log_adv20,
-        industry_map=industry_map,
-        neutralize_strength=max(0.5, neutralize_strength),
-    )
-    y_mat = label_df.to_numpy(dtype=float)
+) -> list[MLAlphaOutput]:
+    T, N, F = X_clean.shape
 
     lgb_reg_cls: Any = None
     lgb_rank_cls: Any = None
@@ -340,35 +337,57 @@ def _run_rolling_ml_single(
     obj_norm = str(lgbm_objective or "regression").lower().strip()
     use_ranker = obj_norm == "lambdarank" and lgb_rank_cls is not None
     lgb_available = (lgb_rank_cls is not None) if use_ranker else (lgb_reg_cls is not None)
-    backend = (
-        f"lgbm_{obj_norm}+ridge"
-        if (lgb_available and ridge_cls is not None)
-        else (
-            f"lgbm_{obj_norm}+numpy_ridge"
-            if lgb_available
-            else ("sklearn_ridge" if ridge_cls is not None else "numpy_ridge")
-        )
-    )
-
-    h = max(1, int(horizon_days))
-    embargo = h + 2
     step = max(5, int(retrain_interval_days))
     win = max(0, int(train_window_days))
     w_lgb = float(np.clip(lgbm_weight, 0.0, 1.0)) if lgb_available else 0.0
+    lgb_active = lgb_available and w_lgb > 1e-6
+    backend = (
+        f"lgbm_{obj_norm}+ridge"
+        if (lgb_active and ridge_cls is not None)
+        else (
+            f"lgbm_{obj_norm}+numpy_ridge"
+            if lgb_active
+            else ("sklearn_ridge" if ridge_cls is not None else "numpy_ridge")
+        )
+    )
+    use_feat_sel = select_top_k_features is not None and select_top_k_features > 0
 
-    min_start_idx = max(embargo + 40, 65)
-    anchors = list(range(min_start_idx, T, step))
+    horizon_specs: list[tuple[int, np.ndarray, list[int]]] = []
+    tasks: list[tuple[int, int]] = []
+    for h_idx, h_raw in enumerate(horizons):
+        h = max(1, int(h_raw))
+        embargo = h + 2
+        label_df = compute_excess_return_label(
+            close_df=close_df,
+            valid_mask=valid_mask,
+            horizon_days=h,
+            log_float_mv=log_float_mv,
+            log_adv20=log_adv20,
+            industry_map=industry_map,
+            neutralize_strength=max(0.5, neutralize_strength),
+            vol_adjust_label=vol_adjust_label,
+        )
+        y_mat = label_df.to_numpy(dtype=float)
+        min_start_idx = max(embargo + 40, 65)
+        anchors = list(range(min_start_idx, T, step))
+        horizon_specs.append((embargo, y_mat, anchors))
+        for a in anchors:
+            tasks.append((h_idx, a))
 
     cpu_cnt = max(1, int(os.cpu_count() or 1))
     total_threads = min(8, cpu_cnt) if (n_jobs is None or int(n_jobs) <= 0) else max(1, int(n_jobs))
-    if len(anchors) >= 3 and total_threads >= 2:
-        win_workers = min(len(anchors), min(4, total_threads))
+    if len(tasks) >= 2 and total_threads >= 2:
+        win_workers = min(len(tasks), min(4, total_threads))
         lgb_threads = max(1, total_threads // win_workers)
     else:
         win_workers = 1
         lgb_threads = total_threads
 
-    def _fit_and_predict_window(t_anchor: int) -> tuple[int, str, list[tuple[int, np.ndarray]], np.ndarray | None] | None:
+    def _fit_and_predict_task(
+        task: tuple[int, int],
+    ) -> tuple[int, int, str, list[tuple[int, np.ndarray]], np.ndarray | None] | None:
+        h_idx, t_anchor = task
+        embargo, y_mat, _ = horizon_specs[h_idx]
         train_end_excl = t_anchor - embargo + 1
         if train_end_excl <= 0:
             return None
@@ -378,20 +397,20 @@ def _run_rolling_ml_single(
         if int(np.sum(sub_mask)) < min_train_rows:
             return None
 
-        X_win = X_cube[train_start:train_end_excl]
+        X_win = X_clean[train_start:train_end_excl]
         y_win = y_mat[train_start:train_end_excl]
-        if select_top_k_features is not None and select_top_k_features > 0:
+        if use_feat_sel:
             sel_idx = _select_causal_orthogonal_features(
                 X_win,
                 y_win,
                 sub_mask,
-                max_features=int(select_top_k_features),
+                max_features=int(select_top_k_features or F),
                 corr_threshold=float(collinear_corr_threshold),
             )
+            X_tr = X_win[sub_mask][:, sel_idx]
         else:
-            sel_idx = np.arange(F, dtype=int)
-
-        X_tr_raw = X_win[sub_mask][:, sel_idx]
+            sel_idx = None
+            X_tr = X_win[sub_mask]
         y_tr = y_win[sub_mask]
 
         sample_w: np.ndarray | None = None
@@ -402,8 +421,6 @@ def _run_rolling_ml_single(
             day_w = np.power(0.5, ages / hl)
             row_day_w = np.broadcast_to(day_w[:, None], sub_mask.shape)
             sample_w = row_day_w[sub_mask]
-
-        X_tr = np.where(np.isfinite(X_tr_raw), X_tr_raw, 0.0)
         y_tr_reg = (
             np.maximum(y_tr, float(head_label_clip_lower))
             if head_label_clip_lower is not None
@@ -416,18 +433,24 @@ def _run_rolling_ml_single(
             head_w[y_tr >= 0.8416] = 1.0 + 0.5 * (mult - 1.0)
             head_w[y_tr >= 1.2816] = mult
             reg_sample_w = head_w if sample_w is None else (sample_w * head_w)
+        if reg_sample_w is not None:
             w_mean = float(np.mean(reg_sample_w))
             if w_mean > 1e-12:
                 reg_sample_w = reg_sample_w / w_mean
 
+        ridge_alpha = (
+            max(1.0, float(ridge_alpha_per_row) * float(len(y_tr)))
+            if (ridge_alpha_per_row is not None and float(ridge_alpha_per_row) > 0.0)
+            else 300.0
+        )
         if ridge_cls is not None:
-            ridge_model = ridge_cls(alpha=300.0)
+            ridge_model = ridge_cls(alpha=ridge_alpha)
             if reg_sample_w is not None:
                 ridge_model.fit(X_tr, y_tr_reg, sample_weight=reg_sample_w)
             else:
                 ridge_model.fit(X_tr, y_tr_reg)
         else:
-            ridge_model = _NumpyRidge(alpha=300.0)
+            ridge_model = _NumpyRidge(alpha=ridge_alpha)
             ridge_model.fit(X_tr, y_tr_reg, sample_weight=reg_sample_w)
 
         lgb_model: Any = None
@@ -496,12 +519,29 @@ def _run_rolling_ml_single(
 
             if lgb_model is not None:
                 fi = getattr(lgb_model, "feature_importances_", None)
-                if fi is not None and len(fi) == len(sel_idx):
+                expected_len = F if sel_idx is None else len(sel_idx)
+                if fi is not None and len(fi) == expected_len:
                     fi_arr = np.asarray(fi, dtype=float)
                     s_fi = float(np.sum(fi_arr))
                     if s_fi > 0:
+                        if sel_idx is None:
+                            imp_vec = fi_arr / s_fi
+                        else:
+                            imp_vec = np.zeros(F, dtype=float)
+                            imp_vec[sel_idx] = fi_arr / s_fi
+
+        if imp_vec is None:
+            coef = getattr(ridge_model, "coef_", None)
+            expected_len = F if sel_idx is None else len(sel_idx)
+            if coef is not None and len(coef) == expected_len:
+                c_abs = np.abs(np.asarray(coef, dtype=float))
+                s_c = float(np.sum(c_abs))
+                if s_c > 0:
+                    if sel_idx is None:
+                        imp_vec = c_abs / s_c
+                    else:
                         imp_vec = np.zeros(F, dtype=float)
-                        imp_vec[sel_idx] = fi_arr / s_fi
+                        imp_vec[sel_idx] = c_abs / s_c
 
         pred_end = min(T, t_anchor + step)
         preds_out: list[tuple[int, np.ndarray]] = []
@@ -509,8 +549,7 @@ def _run_rolling_ml_single(
             row_mask = mask_arr[t_p]
             if not np.any(row_mask):
                 continue
-            X_te_raw = X_cube[t_p, row_mask, :][:, sel_idx]
-            X_te = np.where(np.isfinite(X_te_raw), X_te_raw, 0.0)
+            X_te = X_clean[t_p, row_mask, :] if sel_idx is None else X_clean[t_p, row_mask, :][:, sel_idx]
 
             p_ridge_sub = np.asarray(ridge_model.predict(X_te), dtype=float)
             p_ridge_full = np.full(N, np.nan, dtype=float)
@@ -527,44 +566,49 @@ def _run_rolling_ml_single(
             else:
                 preds_out.append((t_p, z_ridge))
 
-        return (t_anchor, dates[t_anchor], preds_out, imp_vec)
+        return (h_idx, t_anchor, dates[t_anchor], preds_out, imp_vec)
 
     if win_workers > 1:
         with ThreadPoolExecutor(max_workers=win_workers) as pool:
-            window_results = list(pool.map(_fit_and_predict_window, anchors))
+            task_results = list(pool.map(_fit_and_predict_task, tasks))
     else:
-        window_results = [_fit_and_predict_window(a) for a in anchors]
+        task_results = [_fit_and_predict_task(t) for t in tasks]
 
-    pred_arr = np.full((T, N), np.nan, dtype=float)
-    retrain_dates: list[str] = []
-    imp_accum = np.zeros(F, dtype=float)
-    imp_count = 0
+    n_horizons = len(horizons)
+    pred_arrs = [np.full((T, N), np.nan, dtype=float) for _ in range(n_horizons)]
+    retrain_dates_list: list[list[str]] = [[] for _ in range(n_horizons)]
+    imp_accums = [np.zeros(F, dtype=float) for _ in range(n_horizons)]
+    imp_counts = [0 for _ in range(n_horizons)]
 
-    for item in window_results:
+    for item in task_results:
         if item is None:
             continue
-        _, dt_str, preds_out, imp_vec = item
-        retrain_dates.append(dt_str)
+        h_idx, _, dt_str, preds_out, imp_vec = item
+        retrain_dates_list[h_idx].append(dt_str)
         if imp_vec is not None:
-            imp_accum += imp_vec
-            imp_count += 1
+            imp_accums[h_idx] += imp_vec
+            imp_counts[h_idx] += 1
         for t_p, row_pred in preds_out:
-            pred_arr[t_p] = row_pred
+            pred_arrs[h_idx][t_p] = row_pred
 
-    feat_imp: dict[str, float] = {}
-    if imp_count > 0:
-        avg_imp = imp_accum / float(imp_count)
-        feat_imp = {
-            fname: round(float(avg_imp[i]), 4)
-            for i, fname in enumerate(feat_names)
-        }
-
-    return MLAlphaOutput(
-        pred_z=pd.DataFrame(pred_arr, index=dates, columns=codes),
-        feature_importance=feat_imp,
-        retrain_dates=retrain_dates,
-        backend=backend,
-    )
+    outputs: list[MLAlphaOutput] = []
+    for h_idx in range(n_horizons):
+        feat_imp: dict[str, float] = {}
+        if imp_counts[h_idx] > 0:
+            avg_imp = imp_accums[h_idx] / float(imp_counts[h_idx])
+            feat_imp = {
+                fname: round(float(avg_imp[i]), 4)
+                for i, fname in enumerate(feat_names)
+            }
+        outputs.append(
+            MLAlphaOutput(
+                pred_z=pd.DataFrame(pred_arrs[h_idx], index=dates, columns=codes),
+                feature_importance=feat_imp,
+                retrain_dates=retrain_dates_list[h_idx],
+                backend=backend,
+            )
+        )
+    return outputs
 
 
 def run_rolling_ml_alpha(
@@ -589,6 +633,8 @@ def run_rolling_ml_alpha(
     head_sample_weight_mult: float = 1.0,
     head_label_clip_lower: float | None = None,
     head_focused_ranker: bool = False,
+    vol_adjust_label: bool = False,
+    ridge_alpha_per_row: float | None = None,
     n_jobs: int | None = None,
 ) -> MLAlphaOutput:
     """Strictly causal rolling LightGBM + Ridge excess-return predictor with H+1 embargo."""
@@ -604,18 +650,23 @@ def run_rolling_ml_alpha(
     for f_idx, fname in enumerate(feat_names):
         panel = feature_panels[fname].reindex(index=dates, columns=codes)
         X_cube[:, :, f_idx] = panel.to_numpy(dtype=float)
+    X_clean = np.where(np.isfinite(X_cube), X_cube, 0.0)
 
     mask_arr = valid_mask.reindex(index=dates, columns=codes).fillna(False).to_numpy(dtype=bool)
 
-    primary_out = _run_rolling_ml_single(
-        X_cube=X_cube,
+    horizons = [int(horizon_days)]
+    if secondary_horizon_days is not None and int(secondary_horizon_days) != int(horizon_days):
+        horizons.append(int(secondary_horizon_days))
+
+    outputs = _run_rolling_ml_horizons(
+        X_clean=X_clean,
         mask_arr=mask_arr,
         feat_names=feat_names,
         dates=dates,
         codes=codes,
         close_df=close_df,
         valid_mask=valid_mask,
-        horizon_days=horizon_days,
+        horizons=horizons,
         retrain_interval_days=retrain_interval_days,
         train_window_days=train_window_days,
         lgbm_weight=lgbm_weight,
@@ -631,38 +682,14 @@ def run_rolling_ml_alpha(
         head_sample_weight_mult=head_sample_weight_mult,
         head_label_clip_lower=head_label_clip_lower,
         head_focused_ranker=head_focused_ranker,
+        vol_adjust_label=vol_adjust_label,
+        ridge_alpha_per_row=ridge_alpha_per_row,
         n_jobs=n_jobs,
     )
-
-    if secondary_horizon_days is None or int(secondary_horizon_days) == int(horizon_days):
+    primary_out = outputs[0]
+    if len(outputs) == 1:
         return primary_out
-
-    sec_out = _run_rolling_ml_single(
-        X_cube=X_cube,
-        mask_arr=mask_arr,
-        feat_names=feat_names,
-        dates=dates,
-        codes=codes,
-        close_df=close_df,
-        valid_mask=valid_mask,
-        horizon_days=int(secondary_horizon_days),
-        retrain_interval_days=retrain_interval_days,
-        train_window_days=train_window_days,
-        lgbm_weight=lgbm_weight,
-        log_float_mv=log_float_mv,
-        log_adv20=log_adv20,
-        industry_map=industry_map,
-        neutralize_strength=neutralize_strength,
-        min_train_rows=min_train_rows,
-        select_top_k_features=select_top_k_features,
-        collinear_corr_threshold=collinear_corr_threshold,
-        time_decay_halflife=time_decay_halflife,
-        lgbm_objective=lgbm_objective,
-        head_sample_weight_mult=head_sample_weight_mult,
-        head_label_clip_lower=head_label_clip_lower,
-        head_focused_ranker=head_focused_ranker,
-        n_jobs=n_jobs,
-    )
+    sec_out = outputs[1]
 
     p1 = primary_out.pred_z
     p2 = sec_out.pred_z

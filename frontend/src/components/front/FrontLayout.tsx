@@ -1,13 +1,30 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ShieldAlert, Clock, RefreshCw } from "lucide-react";
-import type { AccountType, CorporateAction } from "@/api/client";
+import {
+  fetchFrontAccounts,
+  type AccountMeta,
+  type AccountType,
+  type AutoFillMode,
+  type CorporateAction,
+} from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 import { formatAgeSeconds } from "@/lib/format";
 import { AppHeader } from "@/components/common/AppHeader";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 interface FrontLayoutProps {
   account: AccountType;
   onAccountChange: (next: AccountType) => void;
+  accountLabel?: string;
+  autoFillMode?: AutoFillMode;
   versionTag?: string;
   asOfDate?: string;
   generatedAt?: string;
@@ -20,20 +37,34 @@ interface FrontLayoutProps {
   children: React.ReactNode;
 }
 
+const AUTO_FILL_SHORT_LABELS: Record<AutoFillMode, string> = {
+  manual: "",
+  preclose_ref: "尾盘自动入账",
+  review_close: "盘后自动入账",
+};
+
 const SnapshotAgeTimer: React.FC<{
   generatedAt: string;
   asOfDate?: string;
   ageSeconds: number;
 }> = ({ generatedAt, asOfDate, ageSeconds }) => {
-  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const snapshotKey = `${generatedAt}:${ageSeconds}`;
+  const [tickState, setTickState] = useState<{ key: string; elapsed: number }>({
+    key: snapshotKey,
+    elapsed: 0,
+  });
 
   useEffect(() => {
-    setElapsedSec(0);
     const timer = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 15);
+      setTickState((prev) => ({
+        key: snapshotKey,
+        elapsed: prev.key === snapshotKey ? prev.elapsed + 15 : 15,
+      }));
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [generatedAt, ageSeconds]);
+  }, [snapshotKey]);
+
+  const elapsedSec = tickState.key === snapshotKey ? tickState.elapsed : 0;
 
   return (
     <div
@@ -59,6 +90,8 @@ const preloadLookupPage = () => {
 export const FrontLayout: React.FC<FrontLayoutProps> = ({
   account,
   onAccountChange,
+  accountLabel,
+  autoFillMode,
   versionTag,
   asOfDate,
   generatedAt,
@@ -71,45 +104,53 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
   children,
 }) => {
   const location = useLocation();
-  const isLive = account === "live";
   const isReview = location.pathname.startsWith("/front/review");
   const isLookup = location.pathname.startsWith("/front/lookup");
   const isPreclose = !isReview && !isLookup;
+
+  const accountsQuery = useQuery({
+    queryKey: queryKeys.front.accounts,
+    queryFn: ({ signal }) => fetchFrontAccounts(false, signal),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const allAccounts: AccountMeta[] = Array.isArray(accountsQuery.data) ? accountsQuery.data : [];
+  const paperAccounts = allAccounts.filter((a) => a.account_type === "paper");
+  const currentMeta = allAccounts.find((a) => a.account === account);
+  const effectiveLabel = accountLabel || currentMeta?.label || "PAPER 模拟盘";
+  const effectiveAutoFill: AutoFillMode =
+    autoFillMode ?? currentMeta?.auto_fill_mode ?? "manual";
+  const autoFillTag = AUTO_FILL_SHORT_LABELS[effectiveAutoFill];
+  const defaultPaperId = paperAccounts[0]?.account ?? "paper";
 
   return (
     <div
       data-testid="front-shell"
       data-account={account}
-      className={`min-h-screen relative ${isLive ? "bg-orange-50/30" : "bg-[#F7F8FA]"}`}
+      className="min-h-screen relative bg-[#F7F8FA]"
     >
-      {/* Subtle LIVE watermark to prevent mis-clicking paper vs live */}
-      {isLive && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-0 flex items-center justify-center overflow-hidden select-none opacity-[0.035]"
-        >
-          <span className="text-[120px] font-black tracking-widest text-red-700 -rotate-12">
-            LIVE 实盘
-          </span>
-        </div>
-      )}
-
       <AppHeader
         testId="front-header"
-        tone={isLive ? "live" : "default"}
         workspace="front"
-        frontTo={`/front?account=${account}`}
+        frontTo={`/front?account=${encodeURIComponent(account)}`}
         badge={
-          <span
-            data-testid="account-badge"
-            className={`px-2 py-0.5 rounded text-[11px] font-semibold tracking-wider uppercase ${
-              isLive
-                ? "bg-white text-red-700 ring-1 ring-yellow-300"
-                : "bg-slate-700/80 text-slate-200 border border-slate-600/80"
-            }`}
-          >
-            {isLive ? "LIVE 实盘" : "PAPER 模拟盘"}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              data-testid="account-badge"
+              className="px-2 py-0.5 rounded text-[11px] font-semibold tracking-wider bg-slate-700/80 text-slate-200 border border-slate-600/80"
+            >
+              {account === "paper" ? "PAPER 模拟盘" : `PAPER · ${effectiveLabel}`}
+            </span>
+            {autoFillTag && (
+              <span
+                data-testid="autofill-badge"
+                className="hidden md:inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
+              >
+                {autoFillTag}
+              </span>
+            )}
+          </div>
         }
         versionSlot={
           versionTag && (
@@ -117,14 +158,15 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               data-testid="release-version-badge"
               className="text-[11px] font-mono text-white/60"
             >
-              生产 {versionTag}
+              {currentMeta?.resolved_strategy_key ? `${currentMeta.resolved_strategy_key} ` : "生产 "}
+              {versionTag}
             </span>
           )
         }
         centerSlot={
           <nav className="flex items-center gap-0.5 rounded-md bg-black/20 p-0.5">
             <Link
-              to={`/front?account=${account}`}
+              to={`/front?account=${encodeURIComponent(account)}`}
               className={`px-3 py-1 rounded text-xs font-medium transition ${
                 isPreclose ? "bg-white text-slate-900" : "text-white/75 hover:text-white"
               }`}
@@ -132,7 +174,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               14:30 持仓建议
             </Link>
             <Link
-              to={`/front/review?account=${account}`}
+              to={`/front/review?account=${encodeURIComponent(account)}`}
               onMouseEnter={preloadReviewPage}
               onFocus={preloadReviewPage}
               className={`px-3 py-1 rounded text-xs font-medium transition ${
@@ -142,7 +184,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               盘后复盘
             </Link>
             <Link
-              to={`/front/lookup?account=${account}`}
+              to={`/front/lookup?account=${encodeURIComponent(account)}`}
               data-testid="nav-front-lookup"
               onMouseEnter={preloadLookupPage}
               onFocus={preloadLookupPage}
@@ -163,29 +205,45 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
                 ageSeconds={ageSeconds}
               />
             )}
-            <div className="inline-flex rounded-md bg-black/20 p-0.5 text-[11px] font-medium">
-              <button
-                type="button"
-                data-testid="switch-paper"
-                onClick={() => onAccountChange("paper")}
-                className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                  !isLive
-                    ? "bg-slate-100 text-slate-900 font-semibold"
-                    : "text-white/75 hover:text-white"
-                }`}
-              >
-                模拟盘
-              </button>
-              <button
-                type="button"
-                data-testid="switch-live"
-                onClick={() => onAccountChange("live")}
-                className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                  isLive ? "bg-yellow-300 text-red-900 font-bold" : "text-white/75 hover:text-white"
-                }`}
-              >
-                实盘
-              </button>
+            <div className="inline-flex items-center gap-1 rounded-md bg-black/20 p-0.5 text-[11px] font-medium">
+              {paperAccounts.length > 1 ? (
+                <Select
+                  value={account}
+                  onValueChange={(val) => {
+                    if (val) onAccountChange(val);
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="选择模拟盘账户"
+                    data-testid="paper-account-select"
+                    className="h-6.5 w-auto min-w-[136px] max-w-[200px] gap-1.5 rounded border-0 px-2.5 text-[11px] shadow-none cursor-pointer bg-white text-slate-900 font-semibold hover:bg-slate-100"
+                  >
+                    <SelectValue placeholder="切换模拟盘" />
+                  </SelectTrigger>
+                  <SelectContent align="end" className="min-w-[240px]">
+                    {paperAccounts.map((pa) => (
+                      <SelectItem key={pa.account} value={pa.account}>
+                        <span className="truncate">{pa.label}</span>
+                        {pa.resolved_strategy_key && (
+                          <span className="font-mono text-[10px] text-slate-400">
+                            ({pa.resolved_strategy_key})
+                          </span>
+                        )}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="switch-paper"
+                  onClick={() => onAccountChange(defaultPaperId)}
+                  className="px-2.5 py-1 rounded transition cursor-pointer bg-slate-100 text-slate-900 font-semibold"
+                >
+                  模拟盘
+                </button>
+              )}
             </div>
           </>
         }

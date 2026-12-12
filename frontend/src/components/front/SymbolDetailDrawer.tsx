@@ -30,7 +30,8 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
     staleTime: 60_000,
   });
 
-  useModalBehavior(Boolean(code), onClose);
+  const drawerRef = React.useRef<HTMLDivElement | null>(null);
+  useModalBehavior(Boolean(code), onClose, false, drawerRef);
 
   if (!code) return null;
 
@@ -42,11 +43,13 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
         aria-hidden="true"
       />
       <div
+        ref={drawerRef}
+        tabIndex={-1}
         data-testid="symbol-detail-drawer"
         role="dialog"
         aria-modal="true"
         aria-label={data?.name ? `${data.name} 标的诊断详情` : "标的诊断详情"}
-        className="relative z-10 h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col"
+        className="relative z-10 h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col focus:outline-none"
       >
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div>

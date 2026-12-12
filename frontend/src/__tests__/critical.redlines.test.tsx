@@ -51,7 +51,7 @@ afterEach(() => {
 });
 
 describe("Critical Red-Line: Trade Confirmation", () => {
-  it("enforces live-account lock, 100-share lot validation, and submits exact idempotent payload", async () => {
+  it("enforces 100-share lot validation and submits exact idempotent payload", async () => {
     let submittedBody: Record<string, unknown> | null = null;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -68,7 +68,7 @@ describe("Critical Red-Line: Trade Confirmation", () => {
     render(
       <OrderConfirmModal
         open
-        account="live"
+        account="paper"
         tradeDate="2026-12-10"
         releaseId={5}
         versionTag="v5"
@@ -80,11 +80,7 @@ describe("Critical Red-Line: Trade Confirmation", () => {
     );
 
     const submitBtn = screen.getByTestId("submit-confirm-btn");
-    // Live confirmation checkbox is required before submission
-    expect(submitBtn).toBeDisabled();
-    expect(screen.getByTestId("confirm-validation-error")).toHaveTextContent(
-      "请先勾选确认本次记账归属 LIVE 实盘账本"
-    );
+    expect(submitBtn).not.toBeDisabled();
 
     // Non-100 lot size must be blocked for A-share buy orders
     fireEvent.change(screen.getByTestId("confirm-shares-input"), {
@@ -95,14 +91,13 @@ describe("Critical Red-Line: Trade Confirmation", () => {
     );
     expect(submitBtn).toBeDisabled();
 
-    // Restore valid lot size, tweak execution price, and unlock live confirmation
+    // Restore valid lot size and tweak execution price
     fireEvent.change(screen.getByTestId("confirm-shares-input"), {
       target: { value: "200" },
     });
     fireEvent.change(screen.getByTestId("confirm-price-input"), {
       target: { value: "48.12" },
     });
-    fireEvent.click(screen.getByTestId("live-lock-checkbox"));
 
     expect(submitBtn).not.toBeDisabled();
     fireEvent.click(submitBtn);
@@ -112,7 +107,7 @@ describe("Critical Red-Line: Trade Confirmation", () => {
     });
 
     expect(submittedBody).toMatchObject({
-      account: "live",
+      account: "paper",
       trade_date: "2026-12-10",
       expected_active_release_id: 5,
     });

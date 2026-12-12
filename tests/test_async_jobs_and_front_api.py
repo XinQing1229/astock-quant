@@ -235,7 +235,14 @@ def test_front_decision_dto_symbol_detail_and_refresh_single_flight(front_env) -
     assert d1["release_id"] == 1
     assert d1["dedupe_key"] == f"preclose:paper:{today_cn_str()}:1"
 
-    # Active refresh endpoint restores the in-flight job for paper, while live remains idle
+    # Create a second paper account to verify account-level refresh isolation
+    r_mk = client.post(
+        "/api/admin/accounts",
+        json={"account": "paper_alt", "label": "模拟盘2", "initial_capital": 100000.0},
+    )
+    assert r_mk.status_code == 200, r_mk.text
+
+    # Active refresh endpoint restores the in-flight job for paper, while paper_alt remains idle
     r_act_paper = client.get(
         "/api/front/decision/refresh/active",
         params={"account": "paper", "mode": "preclose"},
@@ -244,12 +251,12 @@ def test_front_decision_dto_symbol_detail_and_refresh_single_flight(front_env) -
     assert r_act_paper.json() is not None
     assert r_act_paper.json()["job_id"] == d1["job_id"]
 
-    r_act_live_idle = client.get(
+    r_act_alt_idle = client.get(
         "/api/front/decision/refresh/active",
-        params={"account": "live", "mode": "preclose"},
+        params={"account": "paper_alt", "mode": "preclose"},
     )
-    assert r_act_live_idle.status_code == 200
-    assert r_act_live_idle.json() is None
+    assert r_act_alt_idle.status_code == 200
+    assert r_act_alt_idle.json() is None
 
     r2 = client.post("/api/front/decision/refresh", json={"account": "paper", "mode": "preclose"})
     assert r2.status_code == 200
@@ -257,13 +264,13 @@ def test_front_decision_dto_symbol_detail_and_refresh_single_flight(front_env) -
     assert d2["reused"] is True
     assert d2["job_id"] == d1["job_id"]
 
-    # Switching account (live vs paper) must NOT reuse the other account's refresh job
-    r_live = client.post("/api/front/decision/refresh", json={"account": "live", "mode": "preclose"})
-    assert r_live.status_code == 200
-    d_live = r_live.json()
-    assert d_live["reused"] is False
-    assert d_live["job_id"] != d1["job_id"]
-    assert d_live["dedupe_key"] == f"preclose:live:{today_cn_str()}:1"
+    # Switching account (paper_alt vs paper) must NOT reuse the other account's refresh job
+    r_alt = client.post("/api/front/decision/refresh", json={"account": "paper_alt", "mode": "preclose"})
+    assert r_alt.status_code == 200
+    d_alt = r_alt.json()
+    assert d_alt["reused"] is False
+    assert d_alt["job_id"] != d1["job_id"]
+    assert d_alt["dedupe_key"] == f"preclose:paper_alt:{today_cn_str()}:1"
 
     # Poll job endpoint
     jr = client.get(f"/api/front/jobs/{d1['job_id']}")

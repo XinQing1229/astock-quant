@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   cancelAdminJob,
@@ -33,7 +33,7 @@ export const OpsJobsPage: React.FC = () => {
 
   const auditQuery = useQuery({
     queryKey: queryKeys.admin.dataAudit(auditMode),
-    queryFn: () => fetchAdminDataAudit(auditMode),
+    queryFn: ({ signal }) => fetchAdminDataAudit(auditMode, signal),
   });
 
   const backupsQuery = useQuery({
@@ -43,7 +43,7 @@ export const OpsJobsPage: React.FC = () => {
 
   const jobsQuery = useQuery({
     queryKey: queryKeys.admin.jobs,
-    queryFn: () => fetchAdminJobs(50),
+    queryFn: ({ signal }) => fetchAdminJobs(50, signal),
     refetchInterval: (query) => {
       const list = query.state.data ?? [];
       const hasActive = list.some((j) => j.status === "queued" || j.status === "running");
@@ -51,9 +51,9 @@ export const OpsJobsPage: React.FC = () => {
     },
   });
 
-  const refreshAll = () => {
+  const refreshAll = useCallback(() => {
     void invalidateOpsQueries(qc);
-  };
+  }, [qc]);
 
   const backupMut = useMutation({
     mutationFn: createAdminBackup,
@@ -100,13 +100,24 @@ export const OpsJobsPage: React.FC = () => {
     },
   });
 
-  const dh = healthQuery.data;
+  const { mutate: cancelJob } = cancelMut;
 
-  const handleRequestRestore = (targetPath: string) => {
+  const handleCancelJob = useCallback(
+    (jobId: string) => {
+      cancelJob(jobId);
+    },
+    [cancelJob]
+  );
+
+  const handleRequestRestore = useCallback((targetPath: string) => {
     const trimmed = targetPath.trim();
     if (!trimmed) return;
     setPendingRestorePath(trimmed);
-  };
+  }, []);
+
+  const backups = useMemo(() => backupsQuery.data ?? [], [backupsQuery.data]);
+  const jobs = useMemo(() => jobsQuery.data ?? [], [jobsQuery.data]);
+  const dh = healthQuery.data;
 
   return (
     <div className="space-y-6">
@@ -218,7 +229,7 @@ export const OpsJobsPage: React.FC = () => {
         />
 
         <BackupsAndRestoreCard
-          backups={backupsQuery.data ?? []}
+          backups={backups}
           customRestorePath={customRestorePath}
           onCustomRestorePathChange={setCustomRestorePath}
           restorePending={restoreMut.isPending}
@@ -226,10 +237,7 @@ export const OpsJobsPage: React.FC = () => {
         />
       </div>
 
-      <OpsJobMonitorCard
-        jobs={jobsQuery.data ?? []}
-        onCancelJob={(jobId) => cancelMut.mutate(jobId)}
-      />
+      <OpsJobMonitorCard jobs={jobs} onCancelJob={handleCancelJob} />
     </div>
   );
 };

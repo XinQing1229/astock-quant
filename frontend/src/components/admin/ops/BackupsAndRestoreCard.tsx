@@ -10,7 +10,7 @@ export interface BackupsAndRestoreCardProps {
   onRequestRestore: (path: string) => void;
 }
 
-export const BackupsAndRestoreCard: React.FC<BackupsAndRestoreCardProps> = ({
+export const BackupsAndRestoreCard: React.FC<BackupsAndRestoreCardProps> = React.memo(({
   backups,
   customRestorePath,
   onCustomRestorePathChange,
@@ -79,4 +79,4 @@ export const BackupsAndRestoreCard: React.FC<BackupsAndRestoreCardProps> = ({
       </table>
     </div>
   </section>
-);
+));

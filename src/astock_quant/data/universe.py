@@ -106,7 +106,7 @@ def fetch_index_constituents(index_preset_or_code: str) -> list[dict[str, str]]:
             code_col = _pick_col(cols, ("成分券代码", "品种代码", "股票代码", "code"))
             name_col = _pick_col(cols, ("成分券名称", "品种名称", "股票名称", "名称", "name"))
             if code_col is not None:
-                for _, r in df.iterrows():
+                for r in df.to_dict(orient="records"):
                     raw_c = str(r.get(code_col, "") or "").strip()
                     if not raw_c:
                         continue
@@ -231,7 +231,7 @@ def fetch_stock_metadata_map(
             if fn_info is not None and (wanted is None or any(c not in meta_map for c in wanted)):
                 df_info = fn_info()
                 if df_info is not None and not df_info.empty:
-                    for _, r in df_info.iterrows():
+                    for r in df_info.to_dict(orient="records"):
                         try:
                             norm = normalize_code(str(r.get("code") or ""))
                         except ValueError:
@@ -284,7 +284,7 @@ def _collect_float_mv(
 ) -> dict[str, float]:
     """Extract {normalized_code: float_mv_RMB} from a bulk spot frame."""
     out: dict[str, float] = {}
-    for _, r in df.iterrows():
+    for r in df.to_dict(orient="records"):
         raw_c = str(r.get(code_col, "") or "").strip()
         if not raw_c:
             continue
@@ -994,7 +994,7 @@ def fetch_sw_industry_map(codes: list[str] | None = None) -> dict[str, str]:
             logger.warning("Unexpected SW industry list columns %s; keeping existing labels", cols)
             return out
 
-        for _, row in df_info.iterrows():
+        for row in df_info.to_dict(orient="records"):
             raw_idx = str(row.get(idx_col, "") or "").strip()
             sw_name = normalize_sw_industry(str(row.get(nm_col, "") or "").strip())
             if not raw_idx or not sw_name:
@@ -1181,7 +1181,7 @@ def fetch_fundamental_risk_map(
             if c_col is None:
                 return []
             res: list[tuple[str, float | None, float | None, str]] = []
-            for _, r in df.iterrows():
+            for r in df.to_dict(orient="records"):
                 try:
                     norm = normalize_code(str(r.get(c_col, "") or "").strip(), is_index=False)
                 except ValueError:
@@ -1997,7 +1997,7 @@ def fetch_delisted_a_shares(
                 l_col = _pick_col(cols, ("上市日期", "list_date"))
                 d_col = _pick_col(cols, ("暂停上市日期", "终止上市日期", "退市日期", "delist_date"))
                 if c_col is not None and d_col is not None:
-                    for _, r in df_sh.iterrows():
+                    for r in df_sh.to_dict(orient="records"):
                         bare = str(r.get(c_col, "") or "").strip().zfill(6)
                         if not _is_valid_a_share(bare, "SSE"):
                             continue
@@ -2051,7 +2051,7 @@ def fetch_delisted_a_shares(
                 l_col = _pick_col(cols, ("上市日期", "list_date"))
                 d_col = _pick_col(cols, ("终止上市日期", "退市日期", "暂停上市日期", "delist_date"))
                 if c_col is not None and d_col is not None:
-                    for _, r in df_sz.iterrows():
+                    for r in df_sz.to_dict(orient="records"):
                         bare = str(r.get(c_col, "") or "").strip().split(".")[0].zfill(6)
                         if not _is_valid_a_share(bare, "SZSE"):
                             continue

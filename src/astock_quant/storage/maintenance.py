@@ -283,6 +283,13 @@ def restore_database_from_backup(
         # Restore directly into target using SQLite online backup API
         _sqlite_online_backup(backup, target)
         clear_verified_schema_cache(target)
+        from astock_quant.storage.bars_repo import cleanup_bars_sidecars
+        from astock_quant.strategy.alpha_engine import clear_factor_matrix_cache
+        from astock_quant.services.diagnostics_service import clear_report_index_cache
+
+        cleanup_bars_sidecars(target)
+        clear_factor_matrix_cache(clear_disk=False)
+        clear_report_index_cache()
 
     post_ok, post_msg = verify_sqlite_file(target, full_check=False)
     if not post_ok:

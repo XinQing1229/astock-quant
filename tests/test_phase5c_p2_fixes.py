@@ -541,7 +541,7 @@ def test_r2_4_web_write_flows_end_to_end(tmp_path: Path, monkeypatch: pytest.Mon
 
     # 2. Import position (Web ledger import path)
     pos = svc.ledger.import_position(
-        account="live",
+        account="paper",
         code=norm_code,
         name="贵州茅台",
         asset_type=AssetType.STOCK,
@@ -554,7 +554,7 @@ def test_r2_4_web_write_flows_end_to_end(tmp_path: Path, monkeypatch: pytest.Mon
 
     # 3. Record trade (Web ledger trade entry path)
     sell_rec = svc.record_trade(
-        account="live",
+        account="paper",
         trade_date="2025-03-03",
         code=norm_code,
         side=OrderSide.SELL,
@@ -563,11 +563,11 @@ def test_r2_4_web_write_flows_end_to_end(tmp_path: Path, monkeypatch: pytest.Mon
         name="贵州茅台",
     )
     assert sell_rec.shares == 100
-    assert svc.db.get_position("live", norm_code).total_shares == 100
+    assert svc.db.get_position("paper", norm_code).total_shares == 100
 
     # 4. Record cash flow (Web ledger deposit/withdraw path)
     cf = svc.record_cash_flow(
-        account="live",
+        account="paper",
         flow_date="2025-03-04",
         amount=10_000.0,
         note="web_test_deposit",
@@ -576,7 +576,7 @@ def test_r2_4_web_write_flows_end_to_end(tmp_path: Path, monkeypatch: pytest.Mon
 
     # 5. Apply manual corporate action (Web corporate action sync path)
     updated_pos = svc.apply_manual_corporate_action(
-        account="live",
+        account="paper",
         code=norm_code,
         trade_date="2025-03-05",
         cash_dividend_per_share=25.0,

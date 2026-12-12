@@ -41,15 +41,15 @@ def _normalize_price_map(latest_prices: dict[str, float] | None) -> dict[str, fl
 
 
 class LedgerManager:
-    """Dual-account (paper/live) portfolio ledger with T+1 tracking, fees, and corporate actions."""
+    """Paper-account portfolio ledger with T+1 tracking, fees, and corporate actions."""
 
     def __init__(self, db: QuantDB, config: AppConfig) -> None:
         self.db = db
         self.config = config
 
     def init_default_accounts(self) -> None:
-        """Ensure default paper (200k) and live (100k) accounts exist with isolated fee configs."""
-        account_names = list(dict.fromkeys(["paper", "live", *self.config.accounts.keys()]))
+        """Ensure default paper (200k) and configured paper accounts exist with isolated fee configs."""
+        account_names = list(dict.fromkeys(["paper", *(k for k in self.config.accounts.keys() if k.lower() != "live")]))
         for acct_name in account_names:
             acct_cfg = self.config.get_account_config(acct_name)
             self.db.ensure_account(
@@ -60,16 +60,19 @@ class LedgerManager:
             )
 
     def _require_account(self, account: str) -> dict:
-        acct = self.db.get_account(account)
-        if acct is None and (account in ("paper", "live") or account in self.config.accounts):
-            acct_cfg = self.config.get_account_config(account)
+        clean = str(account or "").strip().lower()
+        if clean == "live":
+            raise ValueError("实盘账户已移除，仅支持模拟盘账户")
+        acct = self.db.get_account(clean)
+        if acct is None and (clean == "paper" or clean in self.config.accounts):
+            acct_cfg = self.config.get_account_config(clean)
             self.db.ensure_account(
-                account=account,
+                account=clean,
                 label=acct_cfg.label,
                 initial_capital=acct_cfg.initial_capital,
                 fees=acct_cfg.fees,
             )
-            acct = self.db.get_account(account)
+            acct = self.db.get_account(clean)
         if acct is None:
             raise ValueError(f"Unknown account: {account!r}")
         return acct
@@ -231,6 +234,12 @@ class LedgerManager:
             total_shares=total_shares,
             unit_nav=unit_nav,
             net_cash_flow=net_cash_flow,
+            account_type=acct.get("account_type", "paper"),
+            strategy_key=acct.get("strategy_key"),
+            release_id=acct.get("release_id"),
+            profile_name=acct.get("profile_name"),
+            auto_fill_mode=acct.get("auto_fill_mode", "manual"),
+            status=acct.get("status", "active"),
             positions=positions,
         )
 

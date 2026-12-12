@@ -18,7 +18,7 @@ export interface LedgerActionFormsProps {
   onRequestReset: (initialCapital: string) => void;
 }
 
-export const LedgerActionForms: React.FC<LedgerActionFormsProps> = ({
+export const LedgerActionForms: React.FC<LedgerActionFormsProps> = React.memo(({
   account,
   fees,
   pendingCa,
@@ -28,13 +28,10 @@ export const LedgerActionForms: React.FC<LedgerActionFormsProps> = ({
   onRequestReset,
 }) => {
   const [tab, setTab] = useState<ActionTab>("trade");
-  const isLive = account === "live";
-  const accountSuffix = isLive ? "（实盘）" : "";
+  const accountSuffix = "";
 
   return (
-    <section
-      className={`rounded-lg border bg-white p-5 ${isLive ? "border-red-200" : "border-slate-200"}`}
-    >
+    <section className="rounded-lg border border-slate-200 bg-white p-5">
       <div className="mb-4 flex flex-wrap gap-1.5 border-b border-slate-200 pb-2.5">
         {(
           [
@@ -119,4 +116,4 @@ export const LedgerActionForms: React.FC<LedgerActionFormsProps> = ({
       )}
     </section>
   );
-};
+});

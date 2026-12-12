@@ -1,8 +1,10 @@
 import type { components } from "./types";
 import { requestJson } from "./http";
 import type {
+  AccountMeta,
   AccountType,
   ActionableOrderView,
+  AutoFillMode,
   DecisionMode,
   HoldingView,
   TopCandidateView,
@@ -13,6 +15,9 @@ export type FrontDecisionDTO = Omit<
   RawFrontDecisionDTO,
   "actionable_orders" | "holdings" | "top_candidates"
 > & {
+  account_type?: "paper";
+  account_label?: string;
+  auto_fill_mode?: AutoFillMode;
   actionable_orders?: ActionableOrderView[];
   holdings?: HoldingView[];
   top_candidates?: TopCandidateView[];
@@ -26,9 +31,16 @@ type ConfirmTradesRequest = components["schemas"]["ConfirmTradesRequest"];
 type ConfirmTradesResponse = components["schemas"]["ConfirmTradesResponse"];
 type SkipOrderRequest = components["schemas"]["SkipOrderRequest"];
 type OrderConfirmationRecord = components["schemas"]["OrderConfirmationRecord"];
-type RefreshDecisionRequest = components["schemas"]["RefreshDecisionRequest"];
 type RefreshDecisionResponse = components["schemas"]["RefreshDecisionResponse"];
 type AsyncJobRecord = components["schemas"]["AsyncJobRecord"];
+
+export function fetchFrontAccounts(
+  includeArchived = false,
+  signal?: AbortSignal
+): Promise<AccountMeta[]> {
+  const qs = includeArchived ? "?include_archived=true" : "";
+  return requestJson<AccountMeta[]>(`/api/front/accounts${qs}`, { signal });
+}
 
 export function fetchFrontDecision(
   account: AccountType,
@@ -77,7 +89,7 @@ export async function fetchFrontSymbolDetail(
 }
 
 export function triggerPrecloseRefresh(account: AccountType): Promise<RefreshDecisionResponse> {
-  const body: RefreshDecisionRequest = {
+  const body = {
     account,
     mode: "preclose",
     auto_sync_stale: true,

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -27,9 +27,16 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onCancel,
 }) => {
   const isDanger = tone === "danger";
+  const titleId = useId();
 
   return (
-    <Dialog open={open} onClose={onCancel} closeDisabled={pending} testId="confirm-dialog">
+    <Dialog
+      open={open}
+      onClose={onCancel}
+      closeDisabled={pending}
+      testId="confirm-dialog"
+      ariaLabelledBy={titleId}
+    >
       <div
         className={`flex items-center justify-between px-5 py-3.5 text-white ${
           isDanger ? "bg-red-600" : "bg-slate-800"
@@ -37,7 +44,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       >
         <div className="flex items-center gap-2">
           {isDanger && <AlertTriangle className="h-4 w-4 shrink-0" />}
-          <h3 className="text-sm font-bold">{title}</h3>
+          <h3 id={titleId} className="text-sm font-bold">
+            {title}
+          </h3>
         </div>
         <button
           type="button"

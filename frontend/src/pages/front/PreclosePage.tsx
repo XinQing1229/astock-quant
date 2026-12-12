@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from "react";
-import { formatMoney } from "@/lib/format";
+import React, { Suspense, lazy, useCallback, useMemo, useState } from "react";
+import { formatAgeSeconds, formatMoney, formatPct, normalizeAccountParam } from "@/lib/format";
 import { MARKET_REGIME_LABELS } from "@/constants/labels";
-import { formatAgeSeconds, formatPct } from "@/lib/format";
 import { useSearchParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, AlertCircle } from "lucide-react";
 import {
   confirmFrontTrades,
@@ -16,7 +15,6 @@ import { invalidateAccountQueries, queryKeys } from "@/api/queryKeys";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { FeedbackBanner } from "@/components/common/FeedbackBanner";
 import { FrontLayout } from "@/components/front/FrontLayout";
-import { OrderConfirmModal } from "@/components/front/OrderConfirmModal";
 import {
   ActionableOrdersCard,
   CurrentHoldingsCard,
@@ -24,14 +22,22 @@ import {
   TopCandidatesCard,
 } from "@/components/front/PrecloseSections";
 import { getBatchEligibleOrders } from "@/lib/orders";
-import { SymbolDetailDrawer } from "@/components/front/SymbolDetailDrawer";
 import { useFeedback } from "@/hooks/useFeedback";
 import { usePrecloseRefreshJob } from "@/hooks/usePrecloseRefreshJob";
 import { JOB_STAGE_LABELS } from "@/constants/labels";
 
+const OrderConfirmModal = lazy(() =>
+  import("@/components/front/OrderConfirmModal").then((m) => ({ default: m.OrderConfirmModal }))
+);
+const SymbolDetailDrawer = lazy(() =>
+  import("@/components/front/SymbolDetailDrawer").then((m) => ({ default: m.SymbolDetailDrawer }))
+);
+
+const EMPTY_SUMMARY: Record<string, number | string> = {};
+
 export const PreclosePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType = searchParams.get("account") === "live" ? "live" : "paper";
+  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
 
   const queryClient = useQueryClient();
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
@@ -46,20 +52,21 @@ export const PreclosePage: React.FC = () => {
 
   const { activeJob, isRefreshing, refreshError, triggerRefresh } = usePrecloseRefreshJob(account);
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isPlaceholderData, error } = useQuery({
     queryKey: queryKeys.front.decision(account, "preclose"),
     queryFn: ({ signal }) => fetchFrontDecision(account, "preclose", signal),
+    placeholderData: keepPreviousData,
     retry: 1,
   });
 
-  const summary = (data?.account_summary ?? {}) as Record<string, number | string>;
-  const regime = (data?.market_regime ?? {}) as Record<string, number | string>;
+  const summary = (data?.account_summary ?? EMPTY_SUMMARY) as Record<string, number | string>;
+  const regime = (data?.market_regime ?? EMPTY_SUMMARY) as Record<string, number | string>;
   const ddGuard = (data?.dd_guard ?? null) as Record<string, string | number> | null;
+  const orders = useMemo(() => data?.actionable_orders ?? [], [data?.actionable_orders]);
+  const holdings = useMemo(() => data?.holdings ?? [], [data?.holdings]);
+  const topCandidates = useMemo(() => data?.top_candidates ?? [], [data?.top_candidates]);
 
-  const batchEligibleOrders = useMemo(
-    () => getBatchEligibleOrders(data?.actionable_orders ?? []),
-    [data?.actionable_orders]
-  );
+  const batchEligibleOrders = useMemo(() => getBatchEligibleOrders(orders), [orders]);
 
   const batchDialogDescription = useMemo(() => {
     const sells = batchEligibleOrders.filter((o) => o.side === "SELL");
@@ -85,14 +92,27 @@ export const PreclosePage: React.FC = () => {
     return lines.join("\n");
   }, [batchEligibleOrders]);
 
-  const handleOpenBatchDialog = () => {
-    if (account !== "paper" || batchEligibleOrders.length === 0 || batchSubmitting) return;
+  const handleOpenBatchDialog = useCallback(() => {
+    if (batchEligibleOrders.length === 0 || batchSubmitting) return;
     setBatchUuid(createBatchUuid());
     setBatchDialogOpen(true);
-  };
+  }, [batchEligibleOrders.length, batchSubmitting]);
+
+  const handleOpenModal = useCallback(
+    (order: ActionableOrderView, mode: "confirm" | "skip") => {
+      setModalState({ order, mode });
+    },
+    []
+  );
+
+  const handleCloseDrawer = useCallback(() => setSelectedSymbol(null), []);
+  const handleCloseModal = useCallback(() => setModalState(null), []);
+  const handleOrderSuccess = useCallback(() => {
+    void invalidateAccountQueries(queryClient, account);
+  }, [queryClient, account]);
 
   const handleConfirmBatchAll = async () => {
-    if (account !== "paper" || !data || batchEligibleOrders.length === 0 || batchSubmitting) {
+    if (!data || batchEligibleOrders.length === 0 || batchSubmitting) {
       return;
     }
     setBatchSubmitting(true);
@@ -101,7 +121,7 @@ export const PreclosePage: React.FC = () => {
     const buysCount = batchEligibleOrders.filter((o) => o.side === "BUY").length;
     try {
       await confirmFrontTrades({
-        account: "paper",
+        account,
         trade_date: data.as_of_date,
         expected_active_release_id: data.release_id ?? 1,
         submission_batch_uuid: batchUuid || createBatchUuid(),
@@ -116,7 +136,7 @@ export const PreclosePage: React.FC = () => {
         })),
       });
       setBatchDialogOpen(false);
-      await invalidateAccountQueries(queryClient, "paper");
+      await invalidateAccountQueries(queryClient, account);
       showSuccess(
         `模拟盘已一键入账 ${batchEligibleOrders.length} 笔建议单（卖 ${sellsCount} 笔 / 买 ${buysCount} 笔）。`
       );
@@ -135,6 +155,8 @@ export const PreclosePage: React.FC = () => {
         setBatchDialogOpen(false);
         setSearchParams({ account: next });
       }}
+      accountLabel={data?.account_label}
+      autoFillMode={data?.auto_fill_mode}
       versionTag={data?.version_tag}
       asOfDate={data?.as_of_date}
       generatedAt={data?.generated_at}
@@ -257,7 +279,7 @@ export const PreclosePage: React.FC = () => {
 
       {isLoading && !data && (
         <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
-          正在加载 {account === "live" ? "实盘" : "模拟盘"} 14:30 持仓建议...
+          正在加载模拟盘 14:30 持仓建议...
         </div>
       )}
 
@@ -268,62 +290,73 @@ export const PreclosePage: React.FC = () => {
       )}
 
       {data && (
-        <>
+        <div
+          className={`space-y-4 transition-opacity ${
+            isPlaceholderData ? "opacity-65" : "opacity-100"
+          }`}
+        >
           <PrecloseKpiStrip summary={summary} />
 
           <ActionableOrdersCard
             account={account}
-            orders={data.actionable_orders ?? []}
+            orders={orders}
             selectedSymbol={selectedSymbol}
             isIntradayPreview={Boolean(data.is_intraday_preview)}
             hasNewerRelease={Boolean(data.has_newer_release)}
             batchPending={batchSubmitting}
+            batchEligibleCount={batchEligibleOrders.length}
             onRefreshForNewRelease={triggerRefresh}
             onBatchConfirm={handleOpenBatchDialog}
             onSelectSymbol={setSelectedSymbol}
-            onOpenModal={(order, mode) => setModalState({ order, mode })}
+            onOpenModal={handleOpenModal}
           />
 
           <CurrentHoldingsCard
-            holdings={data.holdings ?? []}
+            holdings={holdings}
             selectedSymbol={selectedSymbol}
             onSelectSymbol={setSelectedSymbol}
           />
 
           <TopCandidatesCard
-            candidates={data.top_candidates ?? []}
+            candidates={topCandidates}
             selectedSymbol={selectedSymbol}
             onSelectSymbol={setSelectedSymbol}
           />
-        </>
+        </div>
       )}
 
-      <SymbolDetailDrawer
-        code={selectedSymbol}
-        account={account}
-        mode="preclose"
-        onClose={() => setSelectedSymbol(null)}
-      />
+      {selectedSymbol && (
+        <Suspense fallback={null}>
+          <SymbolDetailDrawer
+            code={selectedSymbol}
+            account={account}
+            mode="preclose"
+            onClose={handleCloseDrawer}
+          />
+        </Suspense>
+      )}
 
-      <OrderConfirmModal
-        open={Boolean(modalState)}
-        mode={modalState?.mode ?? "confirm"}
-        account={account}
-        tradeDate={data?.as_of_date || ""}
-        releaseId={data?.release_id ?? 1}
-        versionTag={data?.version_tag || "v1"}
-        isIntradayPreview={Boolean(data?.is_intraday_preview)}
-        hasNewerRelease={Boolean(data?.has_newer_release)}
-        onRefreshForNewRelease={triggerRefresh}
-        order={modalState?.order ?? null}
-        onClose={() => setModalState(null)}
-        onSuccess={() => {
-          void invalidateAccountQueries(queryClient, account);
-        }}
-      />
+      {modalState && (
+        <Suspense fallback={null}>
+          <OrderConfirmModal
+            open
+            mode={modalState.mode}
+            account={account}
+            tradeDate={data?.as_of_date || ""}
+            releaseId={data?.release_id ?? 1}
+            versionTag={data?.version_tag || "v1"}
+            isIntradayPreview={Boolean(data?.is_intraday_preview)}
+            hasNewerRelease={Boolean(data?.has_newer_release)}
+            onRefreshForNewRelease={triggerRefresh}
+            order={modalState.order}
+            onClose={handleCloseModal}
+            onSuccess={handleOrderSuccess}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
-        open={batchDialogOpen && account === "paper"}
+        open={batchDialogOpen}
         title={`模拟盘一键全部入账（${batchEligibleOrders.length} 笔）`}
         description={batchDialogDescription}
         confirmLabel={`确认入账 (${batchEligibleOrders.length} 笔)`}

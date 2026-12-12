@@ -214,8 +214,9 @@ def get_admin_draft_diff(
     removed = sorted(active_codes - draft_codes)
 
     held_codes: set[str] = set()
-    for acct in ("paper", "live"):
-        for pos in db.list_positions(acct):
+    for acct_row in db.list_accounts(active_only=True):
+        acct_name = str(acct_row["account"])
+        for pos in db.list_positions(acct_name):
             if pos.total_shares > 0:
                 held_codes.add(pos.code)
     protected_warning = sorted(held_codes - draft_codes)

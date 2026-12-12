@@ -294,7 +294,7 @@ def ops_premarket_check(
 @ops_app.command("unfilled-reminder")
 def ops_unfilled_reminder(
     run_date: Optional[str] = typer.Option(None, "--date", help="检查日期 YYYY-MM-DD（默认今日）"),
-    accounts: Optional[str] = typer.Option(None, "--accounts", help="逗号分隔账本，默认 paper,live"),
+    accounts: Optional[str] = typer.Option(None, "--accounts", help="逗号分隔模拟盘账本，留空默认全部活跃模拟盘"),
     notify: bool = typer.Option(False, "--notify", help="存在未确认建议单时推送 Webhook 提醒"),
 ) -> None:
     """14:30 后检查未确认入账的尾盘建议单并提醒（严格 fail-closed，P2-2）。"""

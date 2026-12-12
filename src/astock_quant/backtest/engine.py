@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import inspect
 import math
+import multiprocessing
 import os
+import sys
 import threading
 from bisect import bisect_left, bisect_right
 from collections import deque
@@ -105,6 +107,57 @@ from astock_quant.core.utils import (
 )
 
 _LIMIT_TOLERANCE = 0.002
+
+_FORK_RUNNER: Any = None
+_FORK_TASKS: list[tuple[Any, ...]] | None = None
+
+
+def _fork_dispatch(task_idx: int) -> Any:
+    assert _FORK_RUNNER is not None and _FORK_TASKS is not None
+    return _FORK_RUNNER(*_FORK_TASKS[task_idx])
+
+
+def _run_parallel_backtests(
+    fn: Any,
+    tasks: list[tuple[Any, ...]],
+    max_workers: int,
+) -> list[Any]:
+    """Run independent backtest variants in parallel.
+
+    Uses POSIX fork copy-on-write ProcessPoolExecutor (bypassing GIL with zero
+    serialization of _PreparedBacktestData) when single-threaded and LightGBM
+    is not loaded; falls back cleanly to ThreadPoolExecutor otherwise.
+    """
+    if not tasks:
+        return []
+    eff_workers = max(1, min(len(tasks), int(max_workers)))
+    if eff_workers == 1 or len(tasks) == 1:
+        return [fn(*t) for t in tasks]
+
+    global _FORK_RUNNER, _FORK_TASKS
+    can_fork = (
+        os.name == "posix"
+        and threading.active_count() == 1
+        and "lightgbm" not in sys.modules
+        and _FORK_RUNNER is None
+    )
+    if can_fork:
+        _FORK_RUNNER = fn
+        _FORK_TASKS = tasks
+        try:
+            ctx = multiprocessing.get_context("fork")
+            with ProcessPoolExecutor(max_workers=eff_workers, mp_context=ctx) as pool:
+                futs = [pool.submit(_fork_dispatch, i) for i in range(len(tasks))]
+                return [f.result() for f in futs]
+        except Exception:
+            pass
+        finally:
+            _FORK_RUNNER = None
+            _FORK_TASKS = None
+
+    with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+        futs = [pool.submit(fn, *t) for t in tasks]
+        return [f.result() for f in futs]
 
 
 def _prepare_indicator_df(df: pd.DataFrame | None) -> pd.DataFrame:
@@ -1352,13 +1405,26 @@ class BacktestEngine:
         breadth_b60_map: dict[str, float] = {}
         breadth_b20_chg5_map: dict[str, float] = {}
         if not prepared.breadth_df.empty:
-            for b_dt, b_row in prepared.breadth_df.iterrows():
-                if pd.notna(b_row["breadth_ma20"]):
-                    breadth_b20_map[str(b_dt)] = float(b_row["breadth_ma20"])
-                if pd.notna(b_row["breadth_ma60"]):
-                    breadth_b60_map[str(b_dt)] = float(b_row["breadth_ma60"])
-                if "breadth_ma20_chg5" in b_row and pd.notna(b_row["breadth_ma20_chg5"]):
-                    breadth_b20_chg5_map[str(b_dt)] = float(b_row["breadth_ma20_chg5"])
+            bdf = prepared.breadth_df
+            b_dates = [str(d) for d in bdf.index]
+            b20_vals = bdf["breadth_ma20"].to_numpy(dtype=float, copy=False)
+            b60_vals = bdf["breadth_ma60"].to_numpy(dtype=float, copy=False)
+            chg5_vals = (
+                bdf["breadth_ma20_chg5"].to_numpy(dtype=float, copy=False)
+                if "breadth_ma20_chg5" in bdf.columns
+                else None
+            )
+            for idx_b, dt_s in enumerate(b_dates):
+                v20 = b20_vals[idx_b]
+                if math.isfinite(v20):
+                    breadth_b20_map[dt_s] = float(v20)
+                v60 = b60_vals[idx_b]
+                if math.isfinite(v60):
+                    breadth_b60_map[dt_s] = float(v60)
+                if chg5_vals is not None:
+                    vc5 = chg5_vals[idx_b]
+                    if math.isfinite(vc5):
+                        breadth_b20_chg5_map[dt_s] = float(vc5)
 
         is_st_arr: list[bool] = []
         delist_arr: list[str] = []
@@ -1938,6 +2004,8 @@ class BacktestEngine:
 
         pit_dates = sorted(pit_snapshots.keys()) if pit_snapshots else []
         pit_ptr = -1
+        cached_pit_ptr = -2
+        cached_pit_industries: dict[str, str] | None = industries or None
         enable_fund_filter = bool(
             getattr(getattr(self.config, "universe", None), "enable_fundamental_filter", True)
         )
@@ -2085,6 +2153,16 @@ class BacktestEngine:
                 if (pit_snapshots and pit_ptr >= 0)
                 else None
             )
+            if pit_ptr != cached_pit_ptr:
+                cached_pit_ptr = pit_ptr
+                if active_pit_map is not None:
+                    merged_ind = dict(industries)
+                    for c_pit, r_pit in active_pit_map.items():
+                        if r_pit.industry:
+                            merged_ind[c_pit] = r_pit.industry
+                    cached_pit_industries = merged_ind or None
+                else:
+                    cached_pit_industries = industries or None
             # 1. Unlock T+1 at start of day t
             for pos in positions.values():
                 if pos.available_shares < pos.total_shares:
@@ -3061,15 +3139,7 @@ class BacktestEngine:
                 corr_matrix=corr_df,
                 drawdown_guard=dd_state,
                 cov_matrix=cov_df,
-                industries=(
-                    {
-                        **industries,
-                        **{c: r.industry for c, r in active_pit_map.items() if r.industry},
-                    }
-                    if active_pit_map is not None
-                    else industries
-                )
-                or None,
+                industries=cached_pit_industries,
                 max_order_notionals=max_order_notionals or None,
                 risk_events=risk_events,
                 executable_only=True,
@@ -3482,11 +3552,11 @@ class BacktestEngine:
                 earnings_forecasts=earnings_forecasts,
             )
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_pit = pool.submit(_run_mode, "alpha_static_pit")
-            fut_static = pool.submit(_run_mode, "alpha_static")
-            res_pit = fut_pit.result()
-            res_static = fut_static.result()
+        res_pit, res_static = _run_parallel_backtests(
+            _run_mode,
+            [("alpha_static_pit",), ("alpha_static",)],
+            max_workers=2,
+        )
         return res_pit, res_static
 
     def compare_fill_modes(
@@ -3557,11 +3627,11 @@ class BacktestEngine:
                 earnings_forecasts=earnings_forecasts,
             )
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_close = pool.submit(_run_fill, "close")
-            fut_open = pool.submit(_run_fill, "next_open")
-            res_close = fut_close.result()
-            res_open = fut_open.result()
+        res_close, res_open = _run_parallel_backtests(
+            _run_fill,
+            [("close",), ("next_open",)],
+            max_workers=2,
+        )
         return res_close, res_open
 
     def compare_execution_modes(
@@ -3636,9 +3706,11 @@ class BacktestEngine:
                 earnings_forecasts=earnings_forecasts,
             )
 
-        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 4)) as pool:
-            futs = [pool.submit(_run_variant, f_mode, intra_stop) for _, f_mode, intra_stop in variants]
-            variant_results = [f.result() for f in futs]
+        variant_results = _run_parallel_backtests(
+            _run_variant,
+            [(f_mode, intra_stop) for _, f_mode, intra_stop in variants],
+            max_workers=min(4, os.cpu_count() or 4),
+        )
 
         rows: list[ExecutionGapRow] = []
         results_by_key: dict[tuple[str, bool], BacktestResult] = {}
@@ -3791,12 +3863,15 @@ class BacktestEngine:
                 config_override=cfg_ov,
             )
 
-        with ThreadPoolExecutor(max_workers=min(len(grid_specs), os.cpu_count() or 4)) as pool:
-            futs = [pool.submit(_run_grid_point, prof, cfg_ov) for _, _, prof, cfg_ov in grid_specs]
-            raw_runs: list[tuple[float, float, BacktestResult]] = [
-                (buy_offset, new_stop_pct, fut.result())
-                for (buy_offset, new_stop_pct, _, _), fut in zip(grid_specs, futs)
-            ]
+        grid_results = _run_parallel_backtests(
+            _run_grid_point,
+            [(prof, cfg_ov) for _, _, prof, cfg_ov in grid_specs],
+            max_workers=min(len(grid_specs), os.cpu_count() or 4),
+        )
+        raw_runs: list[tuple[float, float, BacktestResult]] = [
+            (buy_offset, new_stop_pct, res)
+            for (buy_offset, new_stop_pct, _, _), res in zip(grid_specs, grid_results)
+        ]
 
         trial_count = max(1, len(raw_runs))
         sharpe_vals = [
@@ -4138,9 +4213,11 @@ class BacktestEngine:
             )
 
         mult_list = sorted({round(float(x), 4) for x in multipliers if float(x) >= 0.0})
-        with ThreadPoolExecutor(max_workers=min(max(1, len(mult_list)), os.cpu_count() or 4)) as pool:
-            futs = [pool.submit(_run_mult, m) for m in mult_list]
-            return [f.result() for f in futs]
+        return _run_parallel_backtests(
+            _run_mult,
+            [(m,) for m in mult_list],
+            max_workers=min(max(1, len(mult_list)), os.cpu_count() or 4),
+        )
 
     def run_l3_robustness_audit(
         self,
@@ -4266,23 +4343,23 @@ class BacktestEngine:
                 config_override=cfg_ov,
             )
 
-        max_workers = min(len(variants) + len(extra_mults) + len(grid_specs), os.cpu_count() or 4)
-        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
-            var_futs = [
-                pool.submit(_run_one, f_mode, intra_stop, base_profile, None)
-                for _, f_mode, intra_stop in variants
-            ]
-            slip_futs = [
-                (m, pool.submit(_run_one, fill_mode, False, base_profile, self._scale_backtest_slippage_config(m)))
-                for m in extra_mults
-            ]
-            grid_futs = [
-                (buy_off, stop_pct, pool.submit(_run_one, fill_mode, False, prof_copy, cfg_ov))
-                for buy_off, stop_pct, prof_copy, cfg_ov in grid_specs
-            ]
-            variant_results = [f.result() for f in var_futs]
-            slip_results_map: dict[float, BacktestResult] = {m: f.result() for m, f in slip_futs}
-            raw_grid_runs = [(buy_off, stop_pct, f.result()) for buy_off, stop_pct, f in grid_futs]
+        all_tasks: list[tuple[str, bool, RiskProfile, AppConfig | None]] = (
+            [(f_mode, intra_stop, base_profile, None) for _, f_mode, intra_stop in variants]
+            + [(fill_mode, False, base_profile, self._scale_backtest_slippage_config(m)) for m in extra_mults]
+            + [(fill_mode, False, prof_copy, cfg_ov) for _, _, prof_copy, cfg_ov in grid_specs]
+        )
+        max_workers = min(len(all_tasks), os.cpu_count() or 4)
+        all_results = _run_parallel_backtests(_run_one, all_tasks, max_workers=max(1, max_workers))
+        n_var = len(variants)
+        n_slip = len(extra_mults)
+        variant_results = all_results[:n_var]
+        slip_results_map: dict[float, BacktestResult] = {
+            m: res for m, res in zip(extra_mults, all_results[n_var : n_var + n_slip])
+        }
+        raw_grid_runs = [
+            (buy_off, stop_pct, res)
+            for (buy_off, stop_pct, _, _), res in zip(grid_specs, all_results[n_var + n_slip :])
+        ]
 
         gap_rows: list[ExecutionGapRow] = []
         results_by_key: dict[tuple[str, bool], BacktestResult] = {}

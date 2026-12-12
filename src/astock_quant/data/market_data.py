@@ -170,7 +170,7 @@ def _has_pathological_adj_drop(
     last_cached = cached_tail.iloc[-1]
     last_cached_dt = str(last_cached["trade_date"])
     last_cached_af = float(last_cached["adj_factor"])
-    cached_map = {str(r["trade_date"]): float(r["adj_factor"]) for _, r in cached_tail.iterrows()}
+    cached_map = dict(zip(cached_tail["trade_date"].astype(str), cached_tail["adj_factor"].astype(float)))
 
     for bar in sorted(fetched_bars, key=lambda b: b.trade_date):
         ref_af = cached_map.get(bar.trade_date)
@@ -195,7 +195,7 @@ def _has_adjustment_drift(
         return False
 
     fetched_map = {b.trade_date: b for b in fetched_bars}
-    for _, row in cached_tail.iterrows():
+    for row in cached_tail.to_dict(orient="records"):
         td = str(row["trade_date"])
         fresh = fetched_map.get(td)
         if fresh is None:
@@ -417,7 +417,7 @@ class MarketDataService:
         max_close_diff = 0.0
         max_vol_diff = 0.0
         discrepancies: list[dict[str, object]] = []
-        for _, row in tail_df.iterrows():
+        for row in tail_df.to_dict(orient="records"):
             td = str(row["trade_date"])
             sb = sec_map.get(td)
             if sb is None:
@@ -1163,6 +1163,9 @@ class MarketDataService:
         if self.db.get_latest_trading_date() is None:
             self.sync_trading_calendar(online=False)
 
+        if sum(results.values()) > 0 and hasattr(self.db, "warm_bars_sidecar_async"):
+            self.db.warm_bars_sidecar_async()
+
         elapsed_sec = round(time.perf_counter() - started_t, 3)
         with self._source_health_lock:
             src_health = dict(self._source_failure_counts)
@@ -1409,7 +1412,7 @@ class MarketDataService:
 
             rebuilt_df = compute_multiplicative_adj_bars(df, use_ca)
             bars: list[DailyBar] = []
-            for _, r in rebuilt_df.iterrows():
+            for r in rebuilt_df.to_dict(orient="records"):
                 bars.append(
                     DailyBar(
                         code=code,
@@ -1440,6 +1443,8 @@ class MarketDataService:
                 rebuilt_symbols += 1
 
         self.db.set_meta("adj_method", "multiplicative_ca")
+        if rebuilt_rows > 0 and hasattr(self.db, "warm_bars_sidecar_async"):
+            self.db.warm_bars_sidecar_async()
         return {
             "symbols_rebuilt": rebuilt_symbols,
             "rows_rebuilt": rebuilt_rows,
@@ -1475,7 +1480,7 @@ class MarketDataService:
         for code, df in bars_map.items():
             if df.empty:
                 continue
-            for _, row in df.iterrows():
+            for row in df.to_dict(orient="records"):
                 vol = float(row.get("volume") or 0.0)
                 if vol > 0.0:
                     actual_vol[(code, str(row["trade_date"]))] = vol
@@ -1619,7 +1624,7 @@ class MarketDataService:
             if not bars_df.empty:
                 full_vol_map = {
                     str(r["trade_date"]): float(r["volume"])
-                    for _, r in bars_df.iterrows()
+                    for r in bars_df.to_dict(orient="records")
                     if float(r.get("volume") or 0.0) > 0.0
                 }
                 for dt in recent_dates:

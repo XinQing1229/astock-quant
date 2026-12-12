@@ -460,7 +460,7 @@ class ReviewAndOrderServiceMixin:
 
     def get_unconfirmed_preclose_orders(
         self,
-        account: str = "live",
+        account: str = "paper",
         trade_date: str | None = None,
     ) -> tuple[str, list[OrderPlan]]:
         """Return (report_date, unconfirmed executable preclose OrderPlans sorted sells-first)."""
@@ -647,9 +647,13 @@ class ReviewAndOrderServiceMixin:
     ) -> ConfirmTradesResponse:
         """Structured P0 batch trade confirmation with release guard, idempotency, and confirmation sync."""
         if expected_active_release_id is not None:
-            from astock_quant.storage.releases import ReleaseRepository
+            from astock_quant.service import QuantService
+            from astock_quant.storage.releases import MissingActiveReleaseError, ReleaseRepository
 
-            actual = ReleaseRepository(self.db).get_active_release_id()
+            try:
+                actual: int | None = QuantService.resolve_account_release(self.db, account).release_id
+            except MissingActiveReleaseError:
+                actual = ReleaseRepository(self.db).get_active_release_id()
             if actual is None or int(actual) != int(expected_active_release_id):
                 raise ValueError(
                     f"活跃发布版本已变更（期望 release #{expected_active_release_id}，当前 #{actual}），请刷新后重试。"
@@ -729,7 +733,13 @@ class ReviewAndOrderServiceMixin:
         from astock_quant.storage.releases import ReleaseRepository, RevisionConflictError
 
         if expected_active_release_id is not None:
-            actual = ReleaseRepository(self.db).get_active_release_id()
+            from astock_quant.service import QuantService
+            from astock_quant.storage.releases import MissingActiveReleaseError
+
+            try:
+                actual: int | None = QuantService.resolve_account_release(self.db, account).release_id
+            except MissingActiveReleaseError:
+                actual = ReleaseRepository(self.db).get_active_release_id()
             if actual is None or int(actual) != int(expected_active_release_id):
                 raise RevisionConflictError(
                     f"活跃发布版本已变更（期望 release #{expected_active_release_id}，当前 #{actual}），请刷新后重试。"

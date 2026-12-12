@@ -79,7 +79,7 @@ def cmd_backtest(
     capital: Optional[float] = typer.Option(None, "--capital", help="初始资金（元）"),
     fill: str = typer.Option("close", "--fill", help="撮合模式：close / next_open / next_vwap"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风险档位"),
-    account_fees: str = typer.Option("paper", "--account-fees", help="费率模板所属账本 (paper / live)"),
+    account_fees: str = typer.Option("paper", "--account-fees", help="费率模板所属模拟盘账本（默认 paper）"),
     scoring_mode: str = typer.Option(
         "alpha_static",
         "--scoring-mode",

@@ -467,13 +467,18 @@ def test_r3_4_dual_decisions_score_once_and_record_real_snapshot_scales(
 
     monkeypatch.setattr(AlphaEngine, "score_cross_section", _counted_score)
 
+    svc.create_paper_account(
+        account="paper_alt",
+        label="模拟盘2",
+        initial_capital=100000.0,
+    )
     reports = svc.generate_dual_decisions(
-        accounts=["paper", "live"],
+        accounts=["paper", "paper_alt"],
         mode="preclose",
         save_report=True,
         auto_sync=False,
     )
-    assert set(reports.keys()) == {"paper", "live"}
+    assert set(reports.keys()) == {"paper", "paper_alt"}
     assert score_calls == 1
 
     with svc.db._conn() as conn:

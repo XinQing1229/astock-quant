@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -93,7 +94,6 @@ class JobQueue:
         conn.row_factory = sqlite3.Row
         try:
             conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
-            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -108,6 +108,17 @@ class JobQueue:
             conn.close()
 
     def _init_schema(self) -> None:
+        init_conn = sqlite3.connect(
+            str(self.ops_db_path),
+            timeout=self.busy_timeout_ms / 1000.0,
+            isolation_level=None,
+        )
+        try:
+            init_conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
+            init_conn.execute("PRAGMA journal_mode = WAL")
+            init_conn.execute("PRAGMA synchronous = NORMAL")
+        finally:
+            init_conn.close()
         with self._connect(write=True) as conn:
             for stmt in _OPS_SCHEMA_SQL.strip().split(";"):
                 s = stmt.strip()
@@ -575,6 +586,7 @@ class JobQueue:
             return int(cur.rowcount)
 
     def set_maintenance_mode(self, enabled: bool, reason: str = "") -> None:
+        now_iso = now_cn_iso()
         with self._connect(write=True) as conn:
             conn.execute(
                 """
@@ -585,7 +597,7 @@ class JobQueue:
                     reason = excluded.reason,
                     updated_at = excluded.updated_at
                 """,
-                (1 if enabled else 0, str(reason), now_cn_iso()),
+                (1 if enabled else 0, str(reason), now_iso),
             )
 
     def get_maintenance_state(self) -> dict[str, Any]:

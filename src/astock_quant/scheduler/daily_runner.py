@@ -153,7 +153,12 @@ def run_daily_workflow(
         raise ValueError(f"Unsupported daily workflow slot: {slot!r} (expected 'preclose' or 'review')")
 
     eff_date = (run_date or today_cn_str())[:10]
-    eff_accounts = list(dict.fromkeys(accounts or ["paper", "live"]))
+    if accounts is None:
+        service.ledger.init_default_accounts()
+        active_rows = service.db.list_accounts(active_only=True)
+        eff_accounts = [r["account"] for r in active_rows] or ["paper"]
+    else:
+        eff_accounts = list(dict.fromkeys(accounts))
     started_at = now_cn_iso()
     t_total = time.perf_counter()
     stage_timings_ms: dict[str, float] = {}
@@ -593,7 +598,12 @@ def run_unfilled_reminder(
 ) -> dict[str, Any]:
     """Fail-closed 15:10 unfilled preclose-order reminder check (P2-2)."""
     eff_date = (run_date or today_cn_str())[:10]
-    eff_accounts = list(dict.fromkeys(accounts or ["paper", "live"]))
+    if accounts is None:
+        service.ledger.init_default_accounts()
+        active_rows = service.db.list_accounts(active_only=True)
+        eff_accounts = [r["account"] for r in active_rows] or ["paper"]
+    else:
+        eff_accounts = list(dict.fromkeys(accounts))
 
     is_open = service.db.is_trading_day(eff_date)
     if is_open is None:

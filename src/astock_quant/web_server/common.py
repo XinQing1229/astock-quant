@@ -9,6 +9,7 @@ from typing import Literal
 
 from fastapi import HTTPException, Request
 from sse_starlette.sse import EventSourceResponse
+from starlette.concurrency import run_in_threadpool
 
 from astock_quant.jobs.queue import JobQueue
 from astock_quant.models import AsyncJobRecord, JobStatus
@@ -18,16 +19,22 @@ from astock_quant.storage.maintenance import validate_backup_file
 from astock_quant.storage.releases import MissingActiveReleaseError
 
 TERMINAL_JOB_STATUSES = {JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}
-VALID_ACCOUNTS = {"paper", "live"}
+VALID_ACCOUNTS = {"paper"}
 
 
 def open_db(request: Request) -> QuantDB:
+    target_path = Path(request.app.state.db_path)
+    existing = getattr(request.app.state, "db", None)
+    if isinstance(existing, QuantDB) and existing.db_path == target_path:
+        return existing
     infra = request.app.state.infra_config
-    return QuantDB(
-        request.app.state.db_path,
+    db = QuantDB(
+        target_path,
         busy_timeout_ms=infra.database.busy_timeout_ms,
         synchronous=infra.database.synchronous,
     )
+    request.app.state.db = db
+    return db
 
 
 def open_queue(request: Request) -> JobQueue:
@@ -45,6 +52,18 @@ def open_release_service(request: Request, db: QuantDB | None = None) -> QuantSe
     eff_db = db or open_db(request)
     try:
         return QuantService.for_release(eff_db, request.app.state.infra_config)
+    except MissingActiveReleaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def open_account_release_service(
+    request: Request,
+    account: str,
+    db: QuantDB | None = None,
+) -> QuantService:
+    eff_db = db or open_db(request)
+    try:
+        return QuantService.for_account(eff_db, request.app.state.infra_config, account)
     except MissingActiveReleaseError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -67,14 +86,20 @@ def open_admin_service(
         return QuantService(config=infra, db=eff_db)
 
 
-def validate_account(account: str) -> str:
+def validate_account(account: str, db: QuantDB | None = None) -> str:
     clean = str(account or "").strip().lower()
-    if clean not in VALID_ACCOUNTS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"不支持的账户类型: {account!r}（仅支持 paper / live）",
-        )
-    return clean
+    if not clean:
+        raise HTTPException(status_code=400, detail="账户名称不能为空")
+    if clean == "live":
+        raise HTTPException(status_code=400, detail="实盘账户已移除，仅支持模拟盘账户")
+    if clean in VALID_ACCOUNTS:
+        return clean
+    if db is not None and db.get_account(clean) is not None:
+        return clean
+    raise HTTPException(
+        status_code=404 if db is not None else 400,
+        detail=f"账户不存在或不支持: {account!r}",
+    )
 
 
 def resolve_backup_dir(request: Request) -> Path:
@@ -116,9 +141,9 @@ def make_job_event_id(job: AsyncJobRecord) -> str:
     return f"{job.status.value}:{int(job.progress_pct)}:{digest}"
 
 
-def stream_job_events_response(request: Request, job_id: str) -> EventSourceResponse:
+async def stream_job_events_response(request: Request, job_id: str) -> EventSourceResponse:
     queue = open_queue(request)
-    initial = queue.get_job(job_id)
+    initial = await run_in_threadpool(queue.get_job, job_id)
     if initial is None:
         raise HTTPException(status_code=404, detail=f"任务不存在: {job_id}")
 
@@ -133,7 +158,7 @@ def stream_job_events_response(request: Request, job_id: str) -> EventSourceResp
         while True:
             if await request.is_disconnected():
                 break
-            cur = queue.get_job(job_id)
+            cur = await run_in_threadpool(queue.get_job, job_id)
             if cur is None:
                 break
             event_id = make_job_event_id(cur)

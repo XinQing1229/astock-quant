@@ -6,58 +6,59 @@ interface StatChartProps {
   option: EChartsCoreOption;
   height?: number;
   testId?: string;
+  notMerge?: boolean;
 }
 
-export const StatChart: React.FC<StatChartProps> = ({
-  option,
-  height = 260,
-  testId = "stat-chart",
-}) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const instanceRef = useRef<echarts.ECharts | null>(null);
+export const StatChart: React.FC<StatChartProps> = React.memo(
+  ({ option, height = 260, testId = "stat-chart", notMerge = true }) => {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const instanceRef = useRef<echarts.ECharts | null>(null);
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || !canRenderCanvas()) return;
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el || !canRenderCanvas()) return;
 
-    const chart = echarts.init(el);
-    instanceRef.current = chart;
+      const chart = echarts.init(el);
+      instanceRef.current = chart;
 
-    let rafId: number | null = null;
-    const ro =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            if (rafId !== null) return;
-            rafId = window.requestAnimationFrame(() => {
-              rafId = null;
-              chart.resize();
-            });
-          })
-        : null;
-    ro?.observe(el);
+      let rafId: number | null = null;
+      const ro =
+        typeof ResizeObserver !== "undefined"
+          ? new ResizeObserver(() => {
+              if (rafId !== null) return;
+              rafId = window.requestAnimationFrame(() => {
+                rafId = null;
+                chart.resize();
+              });
+            })
+          : null;
+      ro?.observe(el);
 
-    return () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
+      return () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+        }
+        ro?.disconnect();
+        chart.dispose();
+        instanceRef.current = null;
+      };
+    }, []);
+
+    useEffect(() => {
+      if (instanceRef.current) {
+        instanceRef.current.setOption(option, { notMerge });
       }
-      ro?.disconnect();
-      chart.dispose();
-      instanceRef.current = null;
-    };
-  }, []);
+    }, [option, notMerge]);
 
-  useEffect(() => {
-    if (instanceRef.current) {
-      instanceRef.current.setOption(option, { notMerge: true });
-    }
-  }, [option]);
+    return (
+      <div
+        ref={containerRef}
+        data-testid={testId}
+        className="w-full rounded-lg border border-slate-200 bg-white"
+        style={{ height }}
+      />
+    );
+  }
+);
 
-  return (
-    <div
-      ref={containerRef}
-      data-testid={testId}
-      className="w-full rounded-lg border border-slate-200 bg-white"
-      style={{ height }}
-    />
-  );
-};
+StatChart.displayName = "StatChart";

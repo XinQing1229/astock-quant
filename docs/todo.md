@@ -38,6 +38,14 @@
 - [x] **多策略参数与版本线完全隔离（Schema v12）**（2026-12-11 完成）
   - **已完成**：升级 SQLite Schema v11 → v12（无损原子迁移并保留原 `v1`/`v2`/`v3` 与 `alpha_static_pit@r12` 草稿），为每个已注册策略（`alpha_static_pit`、`alpha_static`、`alpha_ml`）建立完全独立的配置草稿（`config_drafts`）、发布版本线（`UNIQUE(strategy_key, version_tag)`）、审计日志与生效指针（`active_release_id:<strategy_key>` + 全局 `active_strategy_key`）；同步打通 `ReleaseRepository`、`QuantService`、异步任务、CLI 研究命令、FastAPI `/api/admin/strategies` 及 React 后台「策略版本线切换栏 + 一键设为线上生产策略」与分策略草稿股票池管理。
 
+- [x] **多模拟盘独立策略验证与可选自动入账（Schema v13）**（2026-12-12 完成）
+  - **已完成**：升级 SQLite Schema v12 → v13（无损原子迁移并保留 `v3` 与 `alpha_static_pit@r12` 草稿），在 `accounts` 新增 `account_type`、`strategy_key`、`release_id`、`profile_name`、`auto_fill_mode`（`manual` / `preclose_ref` / `review_close`）与 `status`（`active` / `archived`），并强制锁定 `live` 实盘仅限人工确认与活跃状态；后端打通多模拟盘 CRUD、按绑定策略分组生成决策（跨组共享一次实时报价）、幂等自动入账（`preclose_ref` 盘中预览不触发、`review_close` 自动刷新净值）与跨盘横向对比接口；前端在前台增加多模拟盘动态切换与自动入账标识，在后台「账本运维」落地多模拟盘策略验证、自动入账模式切换与净值/回撤/浸泡天数对比面板。后端全量 `331 passed`，前端 `25 passed` 且 `vite build` 通过。
+
+- [x] **独立 `alpha_ml` 策略线研究升级与 `v2` 发布（绑定 `paper_ml`，不触碰生产 `alpha_static_pit@v3`）**（2026-12-12 完成）
+  - **已完成**：在 `ml_alpha.py` 与 `ml_alpha_model.py` 新增严格因果 20 日波动率标准化标签（`ml_vol_adjust_label=True`）、按训练样本量缩放的 Ridge 正则化（`ml_ridge_alpha_per_row=0.5`）、统一 `reg_sample_w` 均值归一化（确保 `sklearn.Ridge` 与 `_NumpyRidge` 数值等价）、纯 Ridge 特征权重输出及 `ml_feature_subset="core_active_pit"`（10 active 量价 + 7 PIT 基本面）；同时修复 `research_service.py` 回测链路未像 `decision_service.py` 那样为 `alpha_ml` 自动加载 `pit_financials` 的实盘-回测口径差异。
+  - **实测验证（2016–2026 含 258 只退市股 PIT 实库，零 monkeypatch）**：`alpha_ml@v2`（`h=20`, `win=1000`, `hl=500`, `lgbm_weight=0.0`, `core_active_pit`, `vol_adj`, `alpha_per_row=0.5`）在 4 组执行与风控配置下全部转正且 `next_open >= close`：`close/agg` 年化 `+2.98%`（MDD `28.7%`、OOS22–26 `+5.81%`、4Y23–26 `+12.13%` / Sharpe `0.91`）、`next_open/agg` `+3.14%`（4Y `+5.55%`）、`close/bal` `+1.85%`（MDD `26.3%`）、`next_open/bal` `+5.53%`（Sharpe `0.35`、MDD `26.6%`、Calmar `0.21`、4Y `+10.15%` / Sharpe `0.98`）；复合风格择时（`COMP_40_30_30`）在 3/4 组合劣化，按 Fail-Closed 拒收。
+  - **发布与模拟盘绑定**：已在独立 `alpha_ml` 策略线发布为 `alpha_ml@v2`（`active_release_id:alpha_ml=5`），`paper_ml` 模拟盘（`strategy_key='alpha_ml'`, `auto_fill_mode='preclose_ref'`, 初始资金 20 万）自动切换至 `alpha_ml@v2` 进入 L5 浸泡观察；全局生产策略 `alpha_static_pit@v3`（`live`/`paper`）与 `alpha_static@v1`（`paper_static`）保持原样未改动。
+
 - [x] **研究证据包与配置发布版本关联**（已落地并核验完成）
   - **已完成**：`research/evidence_pack.py`（`ReleaseEvidencePack`、`build_release_evidence_pack`、`evaluate_l5_gate`、`collect_paper_soak_summary`、`compute_release_content_hash`）与 `storage/releases.py`、`astock release-l5` 已打通候选配置 `content_hash`、实验 ID、`dataset_hash`、Walk-Forward/DSR、纸面账本浸泡诊断与逐项发布门禁阻断，支持 JSON/Markdown 导出且全流程只读不改生产配置。
 

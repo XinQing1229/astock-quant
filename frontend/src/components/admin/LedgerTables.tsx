@@ -6,7 +6,7 @@ interface LedgerPositionsTableProps {
   hardStops: Record<string, number | null | undefined>;
 }
 
-export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = ({
+export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = React.memo(({
   positions,
   hardStops,
 }) => (
@@ -61,14 +61,14 @@ export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = ({
       </table>
     </div>
   </section>
-);
+));
 
 interface LedgerHistoryTablesProps {
   trades: TradeRecord[];
   cashflows: CashFlowRecord[];
 }
 
-export const LedgerHistoryTables: React.FC<LedgerHistoryTablesProps> = ({ trades, cashflows }) => (
+export const LedgerHistoryTables: React.FC<LedgerHistoryTablesProps> = React.memo(({ trades, cashflows }) => (
   <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
     <section className="rounded-lg border border-slate-200 bg-white p-5">
       <h3 className="mb-3 text-sm font-bold text-slate-900">最近成交流水</h3>
@@ -150,4 +150,4 @@ export const LedgerHistoryTables: React.FC<LedgerHistoryTablesProps> = ({ trades
       </div>
     </section>
   </div>
-);
+));

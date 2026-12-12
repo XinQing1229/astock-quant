@@ -1,4 +1,4 @@
-"""双账本（账户、持仓、成交、净值、资金流水、止损冷却）仓储。"""
+"""模拟盘账本（账户、持仓、成交、净值、资金流水、止损冷却）仓储。"""
 
 from __future__ import annotations
 
@@ -22,8 +22,40 @@ def _now_iso() -> str:
     return now_cn_iso()
 
 
+VALID_ACCOUNT_TYPES = {"paper"}
+VALID_AUTO_FILL_MODES = {"manual", "preclose_ref", "review_close"}
+VALID_ACCOUNT_STATUSES = {"active", "archived"}
+
+
+def _row_to_account_dict(r: sqlite3.Row) -> dict:
+    keys = set(r.keys())
+    acct_name = str(r["account"])
+    acct_type = "paper"
+    raw_sk = r["strategy_key"] if "strategy_key" in keys else None
+    raw_rid = r["release_id"] if "release_id" in keys else None
+    raw_prof = r["profile_name"] if "profile_name" in keys else None
+    raw_af = str(r["auto_fill_mode"]) if "auto_fill_mode" in keys and r["auto_fill_mode"] else "manual"
+    raw_status = str(r["status"]) if "status" in keys and r["status"] else "active"
+    return {
+        "account": acct_name,
+        "label": r["label"],
+        "account_type": acct_type,
+        "strategy_key": (str(raw_sk).strip() or None) if raw_sk is not None else None,
+        "release_id": int(raw_rid) if raw_rid is not None else None,
+        "profile_name": (str(raw_prof).strip() or None) if raw_prof is not None else None,
+        "auto_fill_mode": raw_af,
+        "status": raw_status,
+        "initial_capital": float(r["initial_capital"]),
+        "cash": float(r["cash"]),
+        "total_shares": float(r["total_shares"]),
+        "fees": FeeConfig.model_validate_json(r["fees_json"]),
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
+
+
 class LedgerRepoMixin:
-    """Dual ledger persistence: accounts, positions, trades, NAV, cash flows, and cooldowns."""
+    """Multi-account ledger persistence: accounts, positions, trades, NAV, cash flows, and cooldowns."""
 
     def ensure_account(
         self,
@@ -31,19 +63,45 @@ class LedgerRepoMixin:
         label: str,
         initial_capital: float,
         fees: FeeConfig,
+        *,
+        account_type: str | None = None,
+        strategy_key: str | None = None,
+        release_id: int | None = None,
+        profile_name: str | None = None,
+        auto_fill_mode: str = "manual",
+        status: str = "active",
     ) -> None:
         if self.get_account(account) is not None:
             return
+        eff_type = (account_type or "paper").strip().lower()
+        if eff_type not in VALID_ACCOUNT_TYPES:
+            raise ValueError(f"Unsupported account_type: {account_type!r}")
+        eff_af = str(auto_fill_mode or "manual").strip().lower()
+        if eff_af not in VALID_AUTO_FILL_MODES:
+            raise ValueError(f"Unsupported auto_fill_mode: {auto_fill_mode!r}")
+        eff_status = str(status or "active").strip().lower()
+        if eff_status not in VALID_ACCOUNT_STATUSES:
+            raise ValueError(f"Unsupported account status: {status!r}")
         now = _now_iso()
         with self.transaction() as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO accounts (account, label, initial_capital, cash, total_shares, fees_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR IGNORE INTO accounts (
+                    account, label, account_type, strategy_key, release_id, profile_name,
+                    auto_fill_mode, status, initial_capital, cash, total_shares, fees_json,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     account,
                     label,
+                    eff_type,
+                    (strategy_key.strip() or None) if strategy_key else None,
+                    int(release_id) if release_id is not None else None,
+                    (profile_name.strip() or None) if profile_name else None,
+                    eff_af,
+                    eff_status,
                     float(initial_capital),
                     float(initial_capital),
                     float(initial_capital),
@@ -53,38 +111,159 @@ class LedgerRepoMixin:
                 ),
             )
 
+    def create_paper_account(
+        self,
+        account: str,
+        label: str,
+        initial_capital: float,
+        fees: FeeConfig,
+        *,
+        strategy_key: str | None = None,
+        release_id: int | None = None,
+        profile_name: str | None = None,
+        auto_fill_mode: str = "manual",
+    ) -> dict:
+        clean = str(account or "").strip().lower()
+        if not clean or clean == "live":
+            raise ValueError(f"非法模拟盘账户标识: {account!r}")
+        if self.get_account(clean) is not None:
+            raise ValueError(f"账户已存在: {clean!r}")
+        if initial_capital <= 0:
+            raise ValueError(f"初始资金必须大于 0: {initial_capital}")
+        eff_af = str(auto_fill_mode or "manual").strip().lower()
+        if eff_af not in VALID_AUTO_FILL_MODES:
+            raise ValueError(f"不支持的自动入账模式: {auto_fill_mode!r}")
+        self.ensure_account(
+            account=clean,
+            label=label.strip() or clean,
+            initial_capital=float(initial_capital),
+            fees=fees,
+            account_type="paper",
+            strategy_key=strategy_key,
+            release_id=release_id,
+            profile_name=profile_name,
+            auto_fill_mode=eff_af,
+            status="active",
+        )
+        created = self.get_account(clean)
+        assert created is not None
+        return created
+
+    def update_account_config(
+        self,
+        account: str,
+        *,
+        label: str | None = None,
+        strategy_key: str | None = None,
+        clear_strategy_key: bool = False,
+        release_id: int | None = None,
+        clear_release_id: bool = False,
+        profile_name: str | None = None,
+        clear_profile_name: bool = False,
+        auto_fill_mode: str | None = None,
+        status: str | None = None,
+    ) -> dict:
+        existing = self.get_account(account)
+        if existing is None:
+            raise ValueError(f"账户不存在: {account!r}")
+
+        new_label = label.strip() if (label is not None and label.strip()) else existing["label"]
+        if clear_strategy_key:
+            new_sk = None
+        elif strategy_key is not None:
+            new_sk = strategy_key.strip() or None
+        else:
+            new_sk = existing["strategy_key"]
+
+        if clear_release_id:
+            new_rid = None
+        elif release_id is not None:
+            new_rid = int(release_id)
+        else:
+            new_rid = existing["release_id"]
+
+        if clear_profile_name:
+            new_prof = None
+        elif profile_name is not None:
+            new_prof = profile_name.strip() or None
+        else:
+            new_prof = existing["profile_name"]
+
+        if auto_fill_mode is not None:
+            cand_af = str(auto_fill_mode).strip().lower()
+            if cand_af not in VALID_AUTO_FILL_MODES:
+                raise ValueError(f"不支持的自动入账模式: {auto_fill_mode!r}")
+            new_af = cand_af
+        else:
+            new_af = existing["auto_fill_mode"]
+
+        if status is not None:
+            cand_st = str(status).strip().lower()
+            if cand_st not in VALID_ACCOUNT_STATUSES:
+                raise ValueError(f"不支持的账户状态: {status!r}")
+            new_status = cand_st
+        else:
+            new_status = existing["status"]
+
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE accounts
+                SET label = ?, strategy_key = ?, release_id = ?, profile_name = ?,
+                    auto_fill_mode = ?, status = ?, updated_at = ?
+                WHERE account = ?
+                """,
+                (new_label, new_sk, new_rid, new_prof, new_af, new_status, _now_iso(), account),
+            )
+        updated = self.get_account(account)
+        assert updated is not None
+        return updated
+
+    def delete_paper_account(self, account: str) -> bool:
+        clean = str(account or "").strip().lower()
+        if clean == "paper":
+            raise ValueError(f"内置默认账户 {clean!r} 不可删除，请使用重置或归档操作")
+        existing = self.get_account(clean)
+        if existing is None:
+            return False
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM daily_signals WHERE account = ?", (clean,))
+            conn.execute("DELETE FROM order_confirmations WHERE account = ?", (clean,))
+            conn.execute(
+                "DELETE FROM app_meta WHERE key LIKE ? OR key LIKE ? OR key LIKE ?",
+                (f"dd_guard_%:{clean}", f"drawdown_guard_level:{clean}", f"skipped_orders:{clean}:%"),
+            )
+            cur = conn.execute("DELETE FROM accounts WHERE account = ?", (clean,))
+            return int(cur.rowcount or 0) > 0
+
     def get_account(self, account: str) -> dict | None:
         with self._read_conn() as conn:
             r = conn.execute("SELECT * FROM accounts WHERE account = ?", (account,)).fetchone()
         if not r:
             return None
-        return {
-            "account": r["account"],
-            "label": r["label"],
-            "initial_capital": float(r["initial_capital"]),
-            "cash": float(r["cash"]),
-            "total_shares": float(r["total_shares"]),
-            "fees": FeeConfig.model_validate_json(r["fees_json"]),
-            "created_at": r["created_at"],
-            "updated_at": r["updated_at"],
-        }
+        return _row_to_account_dict(r)
 
-    def list_accounts(self) -> list[dict]:
+    def list_accounts(
+        self,
+        *,
+        active_only: bool = False,
+        account_type: str | None = None,
+    ) -> list[dict]:
+        clauses: list[str] = ["LOWER(account) != 'live'"]
+        params: list[object] = []
+        if active_only:
+            clauses.append("status = 'active'")
+        if account_type is not None:
+            clauses.append("account_type = ?")
+            params.append(str(account_type).strip().lower())
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            f"SELECT * FROM accounts {where_sql} "
+            "ORDER BY CASE WHEN account = 'paper' THEN 0 ELSE 1 END, account ASC"
+        )
         with self._read_conn() as conn:
-            rows = conn.execute("SELECT * FROM accounts ORDER BY account ASC").fetchall()
-        return [
-            {
-                "account": r["account"],
-                "label": r["label"],
-                "initial_capital": float(r["initial_capital"]),
-                "cash": float(r["cash"]),
-                "total_shares": float(r["total_shares"]),
-                "fees": FeeConfig.model_validate_json(r["fees_json"]),
-                "created_at": r["created_at"],
-                "updated_at": r["updated_at"],
-            }
-            for r in rows
-        ]
+            rows = conn.execute(sql, params).fetchall()
+        return [_row_to_account_dict(r) for r in rows]
 
     def update_account_cash_and_shares(
         self,

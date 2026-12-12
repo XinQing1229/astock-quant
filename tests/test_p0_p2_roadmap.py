@@ -687,18 +687,18 @@ def test_p2_2_filter_funnel_fail_closed_ops_and_broker_csv(tmp_path: Path) -> No
     )
     csv_path.write_bytes(csv_text.encode("gbk"))
 
-    dry = svc.import_broker_trades_csv("live", csv_path, dry_run=True)
+    dry = svc.import_broker_trades_csv("paper", csv_path, dry_run=True)
     assert dry.dry_run is True
     assert dry.imported_count == 2
-    assert len(svc.list_trades("live")) == 0
+    assert len(svc.list_trades("paper")) == 0
 
-    real = svc.import_broker_trades_csv("live", csv_path, dry_run=False)
+    real = svc.import_broker_trades_csv("paper", csv_path, dry_run=False)
     assert real.imported_count == 2
     assert real.skipped_duplicate_count == 0
-    assert len(svc.list_trades("live")) == 2
+    assert len(svc.list_trades("paper")) == 2
 
     # Second import is idempotent via dedup
-    dup = svc.import_broker_trades_csv("live", csv_path, dry_run=False)
+    dup = svc.import_broker_trades_csv("paper", csv_path, dry_run=False)
     assert dup.imported_count == 0
     assert dup.skipped_duplicate_count == 2
 

@@ -411,7 +411,7 @@ def format_dual_decision_markdown(
     *,
     max_watch_items: int = 8,
 ) -> str:
-    """Combine paper & live DecisionReports into a single concise daily notification card."""
+    """Combine multi-paper-account DecisionReports into a single concise daily notification card."""
     if not reports:
         return "# AStock Quant 每日简报\n\n- 暂无账本报告。\n"
     if len(reports) == 1:

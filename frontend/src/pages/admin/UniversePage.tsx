@@ -1,5 +1,6 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
+import React, { useDeferredValue, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import {
   addDraftUniverseSymbol,
   decoupleDraftUniverseEtfs,
@@ -8,24 +9,162 @@ import {
   removeDraftUniverseSymbol,
   submitAdminJob,
   toggleDraftUniverseRegime,
+  type AdminHealthResponse,
   type DraftSymbolItem,
 } from "@/api/client";
 import { invalidateDraftUniverseQueries, queryKeys } from "@/api/queryKeys";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
-import { FeedbackBanner, type FeedbackMessage } from "@/components/common/FeedbackBanner";
+import { FeedbackBanner } from "@/components/common/FeedbackBanner";
+import { useFeedback } from "@/hooks/useFeedback";
 
-const PAGE_SIZE = 100;
+const safeObserveElementRect: typeof observeElementRect = (instance, cb) =>
+  observeElementRect(instance, (rect) => {
+    if (rect.height > 0 || rect.width > 0) {
+      cb(rect);
+    }
+  });
+
+interface UniverseVirtualTableProps {
+  items: DraftSymbolItem[];
+  isLoading: boolean;
+  togglePending: boolean;
+  removePending: boolean;
+  onToggleRegime: (code: string, nextVal: boolean) => void;
+  onRequestRemove: (code: string, name?: string) => void;
+}
+
+const UniverseVirtualTable: React.FC<UniverseVirtualTableProps> = ({
+  items,
+  isLoading,
+  togglePending,
+  removePending,
+  onToggleRegime,
+  onRequestRemove,
+}) => {
+  "use no memo";
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const rowVirtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 36,
+    overscan: 8,
+    initialRect: { width: 1000, height: 460 },
+    observeElementRect: safeObserveElementRect,
+  });
+
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const totalSize = rowVirtualizer.getTotalSize();
+  const paddingTop = virtualRows.length > 0 ? virtualRows[0].start : 0;
+  const paddingBottom =
+    virtualRows.length > 0 ? Math.max(0, totalSize - virtualRows[virtualRows.length - 1].end) : 0;
+
+  return (
+    <div ref={scrollContainerRef} className="max-h-[460px] overflow-auto">
+      <table className="w-full text-left text-xs">
+        <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-slate-600">
+          <tr>
+            <th className="px-3 py-2">代码</th>
+            <th className="px-3 py-2">名称</th>
+            <th className="px-3 py-2">类型</th>
+            <th className="px-3 py-2">涨跌停</th>
+            <th className="px-3 py-2">大盘择时</th>
+            <th className="px-3 py-2 text-right">操作</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {isLoading && items.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                正在加载草稿股票池...
+              </td>
+            </tr>
+          ) : items.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
+                暂无匹配的标的
+              </td>
+            </tr>
+          ) : (
+            <>
+              {paddingTop > 0 && (
+                <tr aria-hidden="true" role="presentation">
+                  <td colSpan={6} style={{ height: `${paddingTop}px`, padding: 0, border: 0 }} />
+                </tr>
+              )}
+              {virtualRows.map((virtualRow) => {
+                const it = items[virtualRow.index];
+                if (!it) return null;
+                return (
+                  <tr
+                    key={it.code}
+                    data-index={virtualRow.index}
+                    ref={rowVirtualizer.measureElement}
+                    className="hover:bg-slate-50/70"
+                  >
+                    <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">
+                      {it.code}
+                    </td>
+                    <td className="px-3 py-1.5 text-slate-700">{it.name || "-"}</td>
+                    <td className="px-3 py-1.5 font-mono text-slate-500">{it.asset_type || "-"}</td>
+                    <td className="px-3 py-1.5 font-mono">
+                      {it.limit_pct ? `${(it.limit_pct * 100).toFixed(0)}%` : "-"}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <button
+                        type="button"
+                        disabled={togglePending}
+                        onClick={() => onToggleRegime(it.code, !it.use_market_regime)}
+                        className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                          it.use_market_regime
+                            ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200/80"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        {it.use_market_regime ? "已开启" : "已关闭"}
+                      </button>
+                    </td>
+                    <td className="px-3 py-1.5 text-right">
+                      <button
+                        type="button"
+                        disabled={removePending}
+                        onClick={() => onRequestRemove(it.code, it.name || undefined)}
+                        className="text-xs text-red-600 hover:underline"
+                      >
+                        移除
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {paddingBottom > 0 && (
+                <tr aria-hidden="true" role="presentation">
+                  <td
+                    colSpan={6}
+                    style={{ height: `${paddingBottom}px`, padding: 0, border: 0 }}
+                  />
+                </tr>
+              )}
+            </>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+};
 
 export const UniversePage: React.FC = () => {
   const qc = useQueryClient();
-  const [selectedStrategyKey, setSelectedStrategyKey] = useState<string>("");
+  const cachedActiveStrategyKey =
+    qc.getQueryData<AdminHealthResponse>(queryKeys.admin.health)?.active_strategy_key ?? "";
+  const [selectedStrategyKey, setSelectedStrategyKey] = useState<string>(cachedActiveStrategyKey);
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
   const [newCode, setNewCode] = useState("");
   const [newName, setNewName] = useState("");
   const [newRegime, setNewRegime] = useState(true);
   const [presetInput, setPresetInput] = useState("hs300,zz500");
-  const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
+  const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
   const [confirmAction, setConfirmAction] = useState<
     { kind: "decouple" } | { kind: "remove"; code: string; name?: string } | null
   >(null);
@@ -39,17 +178,13 @@ export const UniversePage: React.FC = () => {
     [strategiesQuery.data]
   );
   const activeStrategyKey = useMemo(
-    () => strategies.find((s) => s.is_active_strategy)?.strategy_key ?? "",
-    [strategies]
+    () =>
+      strategies.find((s) => s.is_active_strategy)?.strategy_key ?? cachedActiveStrategyKey ?? "",
+    [strategies, cachedActiveStrategyKey]
   );
 
-  useEffect(() => {
-    if (!selectedStrategyKey && strategies.length > 0) {
-      setSelectedStrategyKey(activeStrategyKey || strategies[0].strategy_key);
-    }
-  }, [selectedStrategyKey, activeStrategyKey, strategies]);
-
-  const effectiveStrategyKey = selectedStrategyKey || activeStrategyKey || undefined;
+  const effectiveStrategyKey =
+    selectedStrategyKey || activeStrategyKey || strategies[0]?.strategy_key || undefined;
   const strategyReady = Boolean(effectiveStrategyKey) || strategiesQuery.isFetched;
 
   const draftQuery = useQuery({
@@ -78,15 +213,12 @@ export const UniversePage: React.FC = () => {
     onSuccess: (saved) => {
       setNewCode("");
       setNewName("");
-      setFeedback({
-        kind: "ok",
-        text: `已加入策略 ${effectiveStrategyKey ?? ""} 草稿股票池（当前修订号 r${saved.revision}，需在发布中心发布后生效）。`,
-      });
+      showSuccess(
+        `已加入策略 ${effectiveStrategyKey ?? ""} 草稿股票池（当前修订号 r${saved.revision}，需在发布中心发布后生效）。`
+      );
       refreshAll();
     },
-    onError: (err) => {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "添加失败" });
-    },
+    onError: (err) => showError(err, "添加失败"),
   });
 
   const removeMut = useMutation({
@@ -99,12 +231,10 @@ export const UniversePage: React.FC = () => {
         effectiveStrategyKey
       ),
     onSuccess: (saved) => {
-      setFeedback({ kind: "ok", text: `已从草稿股票池移除（r${saved.revision}）。` });
+      showSuccess(`已从草稿股票池移除（r${saved.revision}）。`);
       refreshAll();
     },
-    onError: (err) => {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "移除失败" });
-    },
+    onError: (err) => showError(err, "移除失败"),
   });
 
   const toggleMut = useMutation({
@@ -118,12 +248,10 @@ export const UniversePage: React.FC = () => {
         effectiveStrategyKey
       ),
     onSuccess: (saved) => {
-      setFeedback({ kind: "ok", text: `已切换大盘择时标记（r${saved.revision}）。` });
+      showSuccess(`已切换大盘择时标记（r${saved.revision}）。`);
       refreshAll();
     },
-    onError: (err) => {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "更新失败" });
-    },
+    onError: (err) => showError(err, "更新失败"),
   });
 
   const decoupleMut = useMutation({
@@ -136,15 +264,12 @@ export const UniversePage: React.FC = () => {
         effectiveStrategyKey
       ),
     onSuccess: (res) => {
-      setFeedback({
-        kind: "ok",
-        text: `ETF 解耦完成：移除 ${res.removed_count} 只权益 ETF，保留 ${res.kept_defensive_count} 只防御型 ETF（r${res.draft.revision}）。`,
-      });
+      showSuccess(
+        `ETF 解耦完成：移除 ${res.removed_count} 只权益 ETF，保留 ${res.kept_defensive_count} 只防御型 ETF（r${res.draft.revision}）。`
+      );
       refreshAll();
     },
-    onError: (err) => {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "解耦失败" });
-    },
+    onError: (err) => showError(err, "解耦失败"),
   });
 
   const jobMut = useMutation({
@@ -158,15 +283,12 @@ export const UniversePage: React.FC = () => {
         cooldown_sec: 0,
       }),
     onSuccess: (res) => {
-      setFeedback({
-        kind: "ok",
-        text: `已提交后台任务 ${res.job.job_type}（${res.job.job_id}），可在「数据运维与任务」页查看进度。`,
-      });
+      showSuccess(
+        `已提交后台任务 ${res.job.job_type}（${res.job.job_id}），可在「数据运维与任务」页查看进度。`
+      );
       refreshAll();
     },
-    onError: (err) => {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "任务提交失败" });
-    },
+    onError: (err) => showError(err, "任务提交失败"),
   });
 
   const items: DraftSymbolItem[] = useMemo(
@@ -186,14 +308,9 @@ export const UniversePage: React.FC = () => {
     );
   }, [items, deferredSearch]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const safePage = Math.min(page, totalPages);
-  const pageStart = (safePage - 1) * PAGE_SIZE;
-  const pageItems = filtered.slice(pageStart, pageStart + PAGE_SIZE);
-
   return (
     <div className="space-y-5">
-      <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />
+      <FeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
       <ConfirmDialog
         open={Boolean(confirmAction)}
         title={
@@ -251,10 +368,7 @@ export const UniversePage: React.FC = () => {
                   <button
                     key={s.strategy_key}
                     type="button"
-                    onClick={() => {
-                      setSelectedStrategyKey(s.strategy_key);
-                      setPage(1);
-                    }}
+                    onClick={() => setSelectedStrategyKey(s.strategy_key)}
                     className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
                       selected
                         ? "border-slate-900 bg-slate-900 text-white"
@@ -353,7 +467,7 @@ export const UniversePage: React.FC = () => {
                 onClick={() =>
                   jobMut.mutate({
                     job_type: "screen_fundamentals",
-                    payload: { draft_id: "default" },
+                    payload: { draft_id: effectiveStrategyKey || "default" },
                   })
                 }
                 className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
@@ -378,127 +492,29 @@ export const UniversePage: React.FC = () => {
         </div>
       </section>
 
-      {/* Symbol List */}
+      {/* Symbol List (Virtualized) */}
       <section className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-slate-800">
-            当前草稿标的明细（共 {filtered.length} / {items.length} 只，第 {safePage}/{totalPages}{" "}
-            页）
+            当前草稿标的明细（共 {filtered.length} / {items.length} 只）
           </h3>
           <input
             type="search"
             placeholder="按代码或名称过滤..."
             value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
+            onChange={(e) => setSearch(e.target.value)}
             className="w-56 rounded-md border border-slate-200 px-3 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
           />
         </div>
 
-        <div className="max-h-[460px] overflow-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-3 py-2">代码</th>
-                <th className="px-3 py-2">名称</th>
-                <th className="px-3 py-2">类型</th>
-                <th className="px-3 py-2">涨跌停</th>
-                <th className="px-3 py-2">大盘择时</th>
-                <th className="px-3 py-2 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {draftQuery.isLoading && items.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
-                    正在加载草稿股票池...
-                  </td>
-                </tr>
-              ) : (
-                pageItems.map((it) => (
-                  <tr key={it.code} className="hover:bg-slate-50/70">
-                    <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">
-                      {it.code}
-                    </td>
-                    <td className="px-3 py-1.5 text-slate-700">{it.name || "-"}</td>
-                    <td className="px-3 py-1.5 font-mono text-slate-500">{it.asset_type || "-"}</td>
-                    <td className="px-3 py-1.5 font-mono">
-                      {it.limit_pct ? `${(it.limit_pct * 100).toFixed(0)}%` : "-"}
-                    </td>
-                    <td className="px-3 py-1.5">
-                      <button
-                        type="button"
-                        disabled={toggleMut.isPending}
-                        onClick={() =>
-                          toggleMut.mutate({ code: it.code, nextVal: !it.use_market_regime })
-                        }
-                        className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
-                          it.use_market_regime
-                            ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200/80"
-                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                        }`}
-                      >
-                        {it.use_market_regime ? "已开启" : "已关闭"}
-                      </button>
-                    </td>
-                    <td className="px-3 py-1.5 text-right">
-                      <button
-                        type="button"
-                        disabled={removeMut.isPending}
-                        onClick={() =>
-                          setConfirmAction({
-                            kind: "remove",
-                            code: it.code,
-                            name: it.name || undefined,
-                          })
-                        }
-                        className="text-xs text-red-600 hover:underline"
-                      >
-                        移除
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-              {!draftQuery.isLoading && filtered.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
-                    暂无匹配的标的
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {totalPages > 1 && (
-          <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-600">
-            <span>
-              当前展示第 {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filtered.length)} 条，共{" "}
-              {filtered.length} 条
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-              >
-                下一页
-              </button>
-            </div>
-          </div>
-        )}
+        <UniverseVirtualTable
+          items={filtered}
+          isLoading={draftQuery.isLoading}
+          togglePending={toggleMut.isPending}
+          removePending={removeMut.isPending}
+          onToggleRegime={(code, nextVal) => toggleMut.mutate({ code, nextVal })}
+          onRequestRemove={(code, name) => setConfirmAction({ kind: "remove", code, name })}
+        />
       </section>
     </div>
   );

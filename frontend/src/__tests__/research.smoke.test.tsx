@@ -306,7 +306,7 @@ describe("P3 Diagnostics & Research Lab smoke tests", () => {
     await user.click(quickBtn);
 
     expect(await screen.findByText(/贵州茅台 \(SH600519\)/)).toBeInTheDocument();
-    expect(screen.getByTestId("candlestick-chart")).toBeInTheDocument();
+    expect(await screen.findByTestId("candlestick-chart")).toBeInTheDocument();
     expect(screen.getByTestId("diag-macd-rsi-chart")).toBeInTheDocument();
     expect(screen.getByTestId("diag-factor-chart")).toBeInTheDocument();
     expect(screen.getByText("多头均线发散且量价配合良好")).toBeInTheDocument();

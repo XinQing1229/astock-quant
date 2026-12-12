@@ -19,23 +19,31 @@ def ledger(tmp_path: Path) -> LedgerManager:
 
 class TestDualAccountIsolation:
     def test_default_accounts_and_fee_isolation(self, ledger: LedgerManager) -> None:
+        assert ledger.db.get_account("live") is None
+        ledger.db.ensure_account(
+            account="paper_alt",
+            label="模拟盘2",
+            initial_capital=100000.0,
+            fees=FeeConfig(),
+            account_type="paper",
+        )
         paper_sum = ledger.get_account_summary("paper", {})
-        live_sum = ledger.get_account_summary("live", {})
+        alt_sum = ledger.get_account_summary("paper_alt", {})
 
         assert paper_sum.initial_capital == 200000.0
         assert paper_sum.cash == 200000.0
-        assert live_sum.initial_capital == 100000.0
-        assert live_sum.cash == 100000.0
+        assert alt_sum.initial_capital == 100000.0
+        assert alt_sum.cash == 100000.0
 
-        # Updating live fee config must not affect paper
-        live_fees = FeeConfig(etf_commission_rate=0.00005, etf_exempt_min5=True)
-        ledger.update_account_fees("live", live_fees)
+        # Updating paper_alt fee config must not affect paper
+        alt_fees = FeeConfig(etf_commission_rate=0.00005, etf_exempt_min5=True)
+        ledger.update_account_fees("paper_alt", alt_fees)
 
-        assert ledger.get_account_fees("live").etf_exempt_min5 is True
-        assert ledger.get_account_fees("live").etf_commission_rate == 0.00005
+        assert ledger.get_account_fees("paper_alt").etf_exempt_min5 is True
+        assert ledger.get_account_fees("paper_alt").etf_commission_rate == 0.00005
         assert ledger.get_account_fees("paper").etf_exempt_min5 is False
 
-        # Trading in paper must not touch live
+        # Trading in paper must not touch paper_alt
         ledger.record_trade(
             account="paper",
             trade_date="2026-03-02",
@@ -47,8 +55,8 @@ class TestDualAccountIsolation:
             price=4.0,
         )
         assert len(ledger.get_account_summary("paper", {"SH510300": 4.0}).positions) == 1
-        assert len(ledger.get_account_summary("live", {"SH510300": 4.0}).positions) == 0
-        assert ledger.get_account_summary("live", {}).cash == 100000.0
+        assert len(ledger.get_account_summary("paper_alt", {"SH510300": 4.0}).positions) == 0
+        assert ledger.get_account_summary("paper_alt", {}).cash == 100000.0
 
 
 class TestTPlusOneAndTrades:
@@ -154,7 +162,7 @@ class TestTPlusOneAndTrades:
     def test_buy_validations_and_override_t1(self, ledger: LedgerManager) -> None:
         with pytest.raises(ValueError, match="multiple of 100"):
             ledger.record_trade(
-                account="live",
+                account="paper",
                 trade_date="2026-03-02",
                 code="510300",
                 name="沪深300ETF",
@@ -166,18 +174,18 @@ class TestTPlusOneAndTrades:
 
         with pytest.raises(ValueError, match="Insufficient cash"):
             ledger.record_trade(
-                account="live",
+                account="paper",
                 trade_date="2026-03-02",
                 code="600519",
                 name="贵州茅台",
                 asset_type=AssetType.STOCK,
                 side=OrderSide.BUY,
-                shares=100,
-                price=1500.0,  # 150k > 100k live capital
+                shares=200,
+                price=1500.0,  # 300k > 200k paper capital
             )
 
         ledger.record_trade(
-            account="live",
+            account="paper",
             trade_date="2026-03-02",
             code="510300",
             name="沪深300ETF",
@@ -188,7 +196,7 @@ class TestTPlusOneAndTrades:
         )
         # override_t1 allows manual correction on same date
         ledger.record_trade(
-            account="live",
+            account="paper",
             trade_date="2026-03-02",
             code="510300",
             name="沪深300ETF",
@@ -198,7 +206,7 @@ class TestTPlusOneAndTrades:
             price=4.0,
             override_t1=True,
         )
-        assert ledger.db.get_position("live", "SH510300") is None
+        assert ledger.db.get_position("paper", "SH510300") is None
 
 
 class TestImportCorporateActionAndNav:
@@ -241,7 +249,7 @@ class TestImportCorporateActionAndNav:
 
     def test_corporate_action_ex_dividend_and_bonus_shares(self, ledger: LedgerManager) -> None:
         ledger.import_position(
-            account="live",
+            account="paper",
             code="600519",
             name="贵州茅台",
             asset_type=AssetType.STOCK,
@@ -254,7 +262,7 @@ class TestImportCorporateActionAndNav:
         )
         # 10派10元 (cash_dividend=1.0? Here ¥10/share) + 10送10股 (bonus_shares_ratio=1.0)
         updated = ledger.apply_corporate_action(
-            account="live",
+            account="paper",
             code="600519",
             cash_dividend_per_share=10.0,
             bonus_shares_ratio=1.0,
@@ -268,7 +276,7 @@ class TestImportCorporateActionAndNav:
         assert updated.entry_atr == pytest.approx(1.5)
 
         # Cash credited with 100 * 10 = 1000
-        summary = ledger.get_account_summary("live", {"SH600519": 45.0})
+        summary = ledger.get_account_summary("paper", {"SH600519": 45.0})
         assert summary.cash == 91000.0
         assert summary.market_value == 9000.0
         assert summary.total_equity == 100000.0

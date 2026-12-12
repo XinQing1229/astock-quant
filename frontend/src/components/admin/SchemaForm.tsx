@@ -142,7 +142,7 @@ function resolveFieldMeta(prop?: SchemaProperty): {
   return { kind: "string" };
 }
 
-export const SchemaForm: React.FC<SchemaFormProps> = ({
+export const SchemaForm: React.FC<SchemaFormProps> = React.memo(({
   jsonSchema,
   groups,
   value,
@@ -152,11 +152,9 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
   baselineValues,
 }) => {
   const properties = jsonSchema?.properties ?? {};
-  const [numericDrafts, setNumericDrafts] = React.useState<Record<string, string>>({});
-
-  React.useEffect(() => {
-    setNumericDrafts({});
-  }, [value]);
+  const [numericDrafts, setNumericDrafts] = React.useState<
+    Record<string, { raw: string; committed: unknown }>
+  >({});
 
   const updateField = (field: string, nextVal: unknown) => {
     onChange({
@@ -294,9 +292,10 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
               }
 
               if (meta.kind === "integer" || meta.kind === "number") {
+                const draftEntry = numericDrafts[field];
                 const displayVal =
-                  field in numericDrafts
-                    ? numericDrafts[field]
+                  draftEntry && Object.is(draftEntry.committed, cur)
+                    ? draftEntry.raw
                     : cur === undefined || cur === null
                       ? ""
                       : String(cur);
@@ -320,13 +319,25 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                         value={displayVal}
                         onChange={(e) => {
                           const raw = e.target.value;
-                          setNumericDrafts((prev) => ({ ...prev, [field]: raw }));
                           if (raw === "" || raw === "-" || raw === "." || raw === "-.") {
+                            setNumericDrafts((prev) => ({
+                              ...prev,
+                              [field]: { raw, committed: cur },
+                            }));
                             return;
                           }
                           const num = meta.kind === "integer" ? parseInt(raw, 10) : parseFloat(raw);
                           if (!Number.isNaN(num)) {
+                            setNumericDrafts((prev) => ({
+                              ...prev,
+                              [field]: { raw, committed: num },
+                            }));
                             updateField(field, num);
+                          } else {
+                            setNumericDrafts((prev) => ({
+                              ...prev,
+                              [field]: { raw, committed: cur },
+                            }));
                           }
                         }}
                         onBlur={() => {
@@ -368,4 +379,4 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
       ))}
     </div>
   );
-};
+});

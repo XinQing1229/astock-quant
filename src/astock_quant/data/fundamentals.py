@@ -107,7 +107,7 @@ def fetch_quarter_pit_financials(
             gm_col = _pick_col(cols, ("销售毛利率",))
             ann_col = _pick_col(cols, ("最新公告日期", "公告日期"))
             if c_col is not None:
-                for _, r in df.iterrows():
+                for r in df.to_dict(orient="records"):
                     raw_c = str(r.get(c_col, "") or "").strip()
                     if not raw_c:
                         continue
@@ -153,7 +153,7 @@ def fetch_quarter_pit_financials(
                 cfo_col = _pick_col(cols, ("经营性现金流-现金流量净额", "经营活动产生的现金流量净额"))
                 ann_col = _pick_col(cols, ("公告日期", "最新公告日期"))
                 if c_col is not None and cfo_col is not None:
-                    for _, r in df_cf.iterrows():
+                    for r in df_cf.to_dict(orient="records"):
                         raw_c = str(r.get(c_col, "") or "").strip()
                         if not raw_c:
                             continue
@@ -194,7 +194,7 @@ def fetch_quarter_pit_financials(
                 eq_col = _pick_col(cols, ("股东权益合计", "所有者权益合计"))
                 ann_col = _pick_col(cols, ("公告日期", "最新公告日期"))
                 if c_col is not None:
-                    for _, r in df_bs.iterrows():
+                    for r in df_bs.to_dict(orient="records"):
                         raw_c = str(r.get(c_col, "") or "").strip()
                         if not raw_c:
                             continue

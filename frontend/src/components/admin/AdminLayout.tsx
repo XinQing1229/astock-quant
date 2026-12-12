@@ -6,12 +6,36 @@ import { queryKeys } from "@/api/queryKeys";
 import { AppHeader } from "@/components/common/AppHeader";
 
 const NAV_ITEMS = [
-  { to: "/admin/releases", label: "发布治理中心" },
-  { to: "/admin/universe", label: "草稿股票池" },
-  { to: "/admin/ops", label: "数据运维与任务" },
-  { to: "/admin/ledger", label: "双账本管理" },
-  { to: "/admin/diagnostics", label: "个股诊断" },
-  { to: "/admin/studio", label: "研究实验室" },
+  {
+    to: "/admin/releases",
+    label: "发布治理中心",
+    preload: () => void import("@/pages/admin/ReleaseCenterPage"),
+  },
+  {
+    to: "/admin/universe",
+    label: "草稿股票池",
+    preload: () => void import("@/pages/admin/UniversePage"),
+  },
+  {
+    to: "/admin/ops",
+    label: "数据运维与任务",
+    preload: () => void import("@/pages/admin/OpsJobsPage"),
+  },
+  {
+    to: "/admin/ledger",
+    label: "模拟盘账本",
+    preload: () => void import("@/pages/admin/LedgerPage"),
+  },
+  {
+    to: "/admin/diagnostics",
+    label: "个股诊断",
+    preload: () => void import("@/pages/admin/DiagnosticsPage"),
+  },
+  {
+    to: "/admin/studio",
+    label: "研究实验室",
+    preload: () => void import("@/pages/admin/ResearchLabPage"),
+  },
 ];
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -21,16 +45,24 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     refetchInterval: 30_000,
   });
 
+  const healthStrategyLines = healthQuery.data?.strategy_lines;
+  const hasHealthStrategyLines =
+    Array.isArray(healthStrategyLines) && healthStrategyLines.length > 0;
+
+  // Stop polling draft diff separately once /api/admin/health embeds strategy_lines
   const diffQuery = useQuery({
     queryKey: queryKeys.admin.draftDiff,
     queryFn: ({ signal }) => fetchAdminDraftDiff(signal),
-    refetchInterval: 60_000,
+    enabled: !hasHealthStrategyLines,
+    refetchInterval: hasHealthStrategyLines ? false : 60_000,
   });
 
   const activeRelease = healthQuery.data?.active_release;
   const activeStrategyKey = healthQuery.data?.active_strategy_key;
   const maint = healthQuery.data?.maintenance;
-  const totalChanges = diffQuery.data?.total_changes ?? 0;
+  const totalChanges = hasHealthStrategyLines
+    ? (healthStrategyLines.find((s) => s.is_active_strategy)?.draft_changes_count ?? 0)
+    : (diffQuery.data?.total_changes ?? 0);
   const activeJobsCount =
     (healthQuery.data?.running_jobs ?? 0) + (healthQuery.data?.queued_jobs ?? 0);
 
@@ -86,6 +118,8 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           <NavLink
             key={item.to}
             to={item.to}
+            onMouseEnter={item.preload}
+            onFocus={item.preload}
             className={({ isActive }) =>
               `inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
                 isActive

@@ -64,8 +64,75 @@ export type ExperimentDatasetGroupDTO = components["schemas"]["ExperimentDataset
 export type ExperimentListResponse = components["schemas"]["ExperimentListResponse"];
 export type DeleteExperimentResponse = components["schemas"]["DeleteExperimentResponse"];
 
-export type AccountType = "paper" | "live";
+export type AccountType = string;
+export type AutoFillMode = "manual" | "preclose_ref" | "review_close";
 export type DecisionMode = "preclose" | "review";
+
+export interface AccountMeta {
+  account: string;
+  label: string;
+  account_type: "paper";
+  strategy_key?: string | null;
+  release_id?: number | null;
+  profile_name?: string | null;
+  auto_fill_mode: AutoFillMode;
+  status: "active" | "archived";
+  initial_capital: number;
+  cash: number;
+  total_shares: number;
+  resolved_strategy_key?: string;
+  resolved_release_id?: number | null;
+  resolved_version_tag?: string;
+  updated_at?: string;
+}
+
+export interface PaperAccountComparisonRow {
+  account: string;
+  label: string;
+  account_type: "paper";
+  status: "active" | "archived";
+  auto_fill_mode: AutoFillMode;
+  strategy_key?: string | null;
+  resolved_strategy_key: string;
+  release_id?: number | null;
+  resolved_release_id?: number | null;
+  resolved_version_tag: string;
+  profile_name?: string | null;
+  initial_capital: number;
+  total_equity: number;
+  cash: number;
+  market_value: number;
+  position_ratio: number;
+  unit_nav: number;
+  cum_return: number;
+  max_drawdown: number;
+  soak_days: number;
+  trade_count: number;
+  holding_count: number;
+  latest_nav_date?: string;
+}
+
+export interface CreatePaperAccountRequest {
+  account: string;
+  label?: string;
+  initial_capital?: number;
+  strategy_key?: string | null;
+  release_id?: number | null;
+  profile_name?: string | null;
+  auto_fill_mode?: AutoFillMode;
+}
+
+export interface UpdateAccountConfigRequest {
+  label?: string | null;
+  strategy_key?: string | null;
+  release_id?: number | null;
+  profile_name?: string | null;
+  auto_fill_mode?: AutoFillMode | null;
+  status?: "active" | "archived" | null;
+  clear_strategy_key?: boolean;
+  clear_release_id?: boolean;
+  clear_profile_name?: boolean;
+}
 
 export interface ConfigSchemaBundle {
   schema_version: string;

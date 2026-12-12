@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/front/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Front Accounts
+         * @description List accounts visible on the front desk (active accounts by default).
+         */
+        get: operations["list_front_accounts_api_front_accounts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/front/decision": {
         parameters: {
             query?: never;
@@ -13,7 +33,7 @@ export interface paths {
         };
         /**
          * Get Front Decision
-         * @description Return slim FrontDecisionDTO (< 100 KB) for the active release.
+         * @description Return slim FrontDecisionDTO (< 100 KB) for the account's bound release.
          */
         get: operations["get_front_decision_api_front_decision_get"];
         put?: never;
@@ -75,7 +95,7 @@ export interface paths {
         put?: never;
         /**
          * Refresh Front Decision
-         * @description Trigger single-flight async 14:30 preclose refresh bound to active_release_id.
+         * @description Trigger single-flight async 14:30 preclose refresh bound to the account's resolved release.
          */
         post: operations["refresh_front_decision_api_front_decision_refresh_post"];
         delete?: never;
@@ -193,11 +213,51 @@ export interface paths {
         };
         /**
          * Get Admin Health
-         * @description Return SQLite health, active release metadata, maintenance state, and job counts.
+         * @description Return SQLite health, active release metadata, per-strategy lines, maintenance state, and job counts.
          */
         get: operations["get_admin_health_api_admin_health_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/strategies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Admin Strategies
+         * @description List all isolated strategy lines with their independent active release & draft status.
+         */
+        get: operations["list_admin_strategies_api_admin_strategies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/strategies/{strategy_key}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate Admin Strategy
+         * @description Atomically switch the global active production strategy to `strategy_key`.
+         */
+        post: operations["activate_admin_strategy_api_admin_strategies__strategy_key__activate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -285,7 +345,7 @@ export interface paths {
         };
         /**
          * List Admin Releases
-         * @description List immutable configuration releases ordered newest-first.
+         * @description List immutable configuration releases ordered newest-first (per-strategy by default).
          */
         get: operations["list_admin_releases_api_admin_releases_get"];
         put?: never;
@@ -615,6 +675,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Admin Accounts */
+        get: operations["list_admin_accounts_api_admin_accounts_get"];
+        put?: never;
+        /** Create Admin Paper Account */
+        post: operations["create_admin_paper_account_api_admin_accounts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/accounts/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare Admin Accounts */
+        get: operations["compare_admin_accounts_api_admin_accounts_compare_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/accounts/{account}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Admin Paper Account */
+        delete: operations["delete_admin_paper_account_api_admin_accounts__account__delete"];
+        options?: never;
+        head?: never;
+        /** Update Admin Account Config */
+        patch: operations["update_admin_account_config_api_admin_accounts__account__patch"];
+        trace?: never;
+    };
     "/api/admin/accounts/{account}/summary": {
         parameters: {
             query?: never;
@@ -937,6 +1050,71 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AccountMeta */
+        AccountMeta: {
+            /** Account */
+            account: string;
+            /** Label */
+            label: string;
+            /**
+             * Account Type
+             * @default paper
+             */
+            account_type: string;
+            /** Strategy Key */
+            strategy_key?: string | null;
+            /** Release Id */
+            release_id?: number | null;
+            /** Profile Name */
+            profile_name?: string | null;
+            /**
+             * Auto Fill Mode
+             * @default manual
+             */
+            auto_fill_mode: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
+            /**
+             * Initial Capital
+             * @default 200000
+             */
+            initial_capital: number;
+            /**
+             * Cash
+             * @default 200000
+             */
+            cash: number;
+            /**
+             * Total Shares
+             * @default 200000
+             */
+            total_shares: number;
+            /**
+             * Resolved Strategy Key
+             * @default
+             */
+            resolved_strategy_key: string;
+            /** Resolved Release Id */
+            resolved_release_id?: number | null;
+            /**
+             * Resolved Version Tag
+             * @default
+             */
+            resolved_version_tag: string;
+            /**
+             * Created At
+             * @default
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+        };
         /** AccountSummary */
         AccountSummary: {
             /** Account */
@@ -972,8 +1150,37 @@ export interface components {
              * @default 0
              */
             net_cash_flow: number;
+            /**
+             * Account Type
+             * @default paper
+             */
+            account_type: string;
+            /** Strategy Key */
+            strategy_key?: string | null;
+            /** Release Id */
+            release_id?: number | null;
+            /** Profile Name */
+            profile_name?: string | null;
+            /**
+             * Auto Fill Mode
+             * @default manual
+             */
+            auto_fill_mode: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
             /** Positions */
             positions?: components["schemas"]["Position"][];
+        };
+        /** ActivateStrategyRequest */
+        ActivateStrategyRequest: {
+            /**
+             * Note
+             * @default
+             */
+            note: string;
         };
         /** AdjustCashRequest */
         AdjustCashRequest: {
@@ -1003,7 +1210,14 @@ export interface components {
             quick_check_ok: boolean;
             /** Schema Version */
             schema_version: number;
+            /**
+             * Active Strategy Key
+             * @default
+             */
+            active_strategy_key: string;
             active_release?: components["schemas"]["ReleaseMeta"] | null;
+            /** Strategy Lines */
+            strategy_lines?: components["schemas"]["StrategyLineSummary"][];
             maintenance: components["schemas"]["MaintenanceStateDTO"];
             /**
              * Queued Jobs
@@ -1213,6 +1427,11 @@ export interface components {
              * @default default
              */
             draft_id: string;
+            /**
+             * Strategy Key
+             * @default alpha_static_pit
+             */
+            strategy_key: string;
             /** Base Release Id */
             base_release_id: number;
             /**
@@ -1246,6 +1465,11 @@ export interface components {
         ConfigRelease: {
             /** Release Id */
             release_id: number;
+            /**
+             * Strategy Key
+             * @default alpha_static_pit
+             */
+            strategy_key: string;
             /** Version Tag */
             version_tag: string;
             /** Parent Release Id */
@@ -1366,6 +1590,33 @@ export interface components {
              * @default
              */
             note: string;
+        };
+        /** CreatePaperAccountRequest */
+        CreatePaperAccountRequest: {
+            /** Account */
+            account: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Initial Capital
+             * @default 100000
+             */
+            initial_capital: number;
+            /** Strategy Key */
+            strategy_key?: string | null;
+            /** Release Id */
+            release_id?: number | null;
+            /** Profile Name */
+            profile_name?: string | null;
+            /**
+             * Auto Fill Mode
+             * @default manual
+             * @enum {string}
+             */
+            auto_fill_mode: "manual" | "preclose_ref" | "review_close";
         };
         /** DataHealthResponse */
         DataHealthResponse: {
@@ -1600,6 +1851,11 @@ export interface components {
              * @default default
              */
             draft_id: string;
+            /**
+             * Strategy Key
+             * @default
+             */
+            strategy_key: string;
             /** Draft Revision */
             draft_revision: number;
             /** Base Release Id */
@@ -1873,8 +2129,28 @@ export interface components {
         FrontDecisionDTO: {
             /** Account */
             account: string;
+            /**
+             * Account Type
+             * @default paper
+             */
+            account_type: string;
+            /**
+             * Account Label
+             * @default
+             */
+            account_label: string;
+            /**
+             * Auto Fill Mode
+             * @default manual
+             */
+            auto_fill_mode: string;
             /** Mode */
             mode: string;
+            /**
+             * Strategy Key
+             * @default
+             */
+            strategy_key: string;
             /**
              * Profile Name
              * @default
@@ -2310,6 +2586,98 @@ export interface components {
          * @enum {string}
          */
         OrderSide: "BUY" | "SELL";
+        /** PaperAccountComparisonRow */
+        PaperAccountComparisonRow: {
+            /** Account */
+            account: string;
+            /** Label */
+            label: string;
+            /**
+             * Account Type
+             * @default paper
+             */
+            account_type: string;
+            /**
+             * Strategy Key
+             * @default
+             */
+            strategy_key: string;
+            /**
+             * Version Tag
+             * @default
+             */
+            version_tag: string;
+            /**
+             * Profile Name
+             * @default
+             */
+            profile_name: string;
+            /**
+             * Auto Fill Mode
+             * @default manual
+             */
+            auto_fill_mode: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
+            /**
+             * Initial Capital
+             * @default 0
+             */
+            initial_capital: number;
+            /**
+             * Total Equity
+             * @default 0
+             */
+            total_equity: number;
+            /**
+             * Unit Nav
+             * @default 1
+             */
+            unit_nav: number;
+            /**
+             * Total Pnl
+             * @default 0
+             */
+            total_pnl: number;
+            /**
+             * Total Pnl Pct
+             * @default 0
+             */
+            total_pnl_pct: number;
+            /**
+             * Max Drawdown
+             * @default 0
+             */
+            max_drawdown: number;
+            /**
+             * Position Ratio
+             * @default 0
+             */
+            position_ratio: number;
+            /**
+             * Position Count
+             * @default 0
+             */
+            position_count: number;
+            /**
+             * Trade Count
+             * @default 0
+             */
+            trade_count: number;
+            /**
+             * Soak Days
+             * @default 0
+             */
+            soak_days: number;
+            /**
+             * Latest Nav Date
+             * @default
+             */
+            latest_nav_date: string;
+        };
         /**
          * PaperSoakSummary
          * @description Aggregated paper-trading soak metrics for L5 release readiness.
@@ -2463,6 +2831,11 @@ export interface components {
             /** Expected Active Release Id */
             expected_active_release_id?: number | null;
             /**
+             * Activate Strategy
+             * @default false
+             */
+            activate_strategy: boolean;
+            /**
              * Enforce L5
              * @default false
              */
@@ -2526,9 +2899,8 @@ export interface components {
             /**
              * Account
              * @default paper
-             * @enum {string}
              */
-            account: "paper" | "live";
+            account: string;
             /**
              * Mode
              * @default preclose
@@ -2564,6 +2936,11 @@ export interface components {
         ReleaseAuditEntry: {
             /** Audit Id */
             audit_id?: number | null;
+            /**
+             * Strategy Key
+             * @default
+             */
+            strategy_key: string;
             /** Action */
             action: string;
             /** From Release Id */
@@ -2677,6 +3054,11 @@ export interface components {
         ReleaseMeta: {
             /** Release Id */
             release_id: number;
+            /**
+             * Strategy Key
+             * @default alpha_static_pit
+             */
+            strategy_key: string;
             /** Version Tag */
             version_tag: string;
             /** Parent Release Id */
@@ -2698,6 +3080,11 @@ export interface components {
              * @default false
              */
             is_active: boolean;
+            /**
+             * Is Global Active
+             * @default false
+             */
+            is_global_active: boolean;
             /**
              * Universe Count
              * @default 0
@@ -2850,6 +3237,63 @@ export interface components {
              */
             reason: string;
         };
+        /** StrategyLineSummary */
+        StrategyLineSummary: {
+            /** Strategy Key */
+            strategy_key: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Is Active Strategy
+             * @default false
+             */
+            is_active_strategy: boolean;
+            /** Active Release Id */
+            active_release_id?: number | null;
+            /**
+             * Active Version Tag
+             * @default
+             */
+            active_version_tag: string;
+            /**
+             * Active Content Hash
+             * @default
+             */
+            active_content_hash: string;
+            /**
+             * Draft Id
+             * @default
+             */
+            draft_id: string;
+            /**
+             * Draft Revision
+             * @default 1
+             */
+            draft_revision: number;
+            /**
+             * Draft Changes Count
+             * @default 0
+             */
+            draft_changes_count: number;
+            /**
+             * Release Count
+             * @default 0
+             */
+            release_count: number;
+            /**
+             * Universe Count
+             * @default 0
+             */
+            universe_count: number;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+        };
         /** TradeRecord */
         TradeRecord: {
             /** Id */
@@ -2895,6 +3339,36 @@ export interface components {
             /** Release Id */
             release_id?: number | null;
         };
+        /** UpdateAccountConfigRequest */
+        UpdateAccountConfigRequest: {
+            /** Label */
+            label?: string | null;
+            /** Strategy Key */
+            strategy_key?: string | null;
+            /** Release Id */
+            release_id?: number | null;
+            /** Profile Name */
+            profile_name?: string | null;
+            /** Auto Fill Mode */
+            auto_fill_mode?: ("manual" | "preclose_ref" | "review_close") | null;
+            /** Status */
+            status?: ("active" | "archived") | null;
+            /**
+             * Clear Strategy Key
+             * @default false
+             */
+            clear_strategy_key: boolean;
+            /**
+             * Clear Release Id
+             * @default false
+             */
+            clear_release_id: boolean;
+            /**
+             * Clear Profile Name
+             * @default false
+             */
+            clear_profile_name: boolean;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -2917,10 +3391,41 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_front_accounts_api_front_accounts_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountMeta"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_front_decision_api_front_decision_get: {
         parameters: {
             query?: {
-                account?: "paper" | "live";
+                account?: string;
                 mode?: "preclose" | "review";
                 strict_release?: boolean;
             };
@@ -2954,7 +3459,7 @@ export interface operations {
         parameters: {
             query?: {
                 q?: string;
-                account?: "paper" | "live";
+                account?: string;
                 mode?: "preclose" | "review";
                 limit?: number;
             };
@@ -2987,7 +3492,7 @@ export interface operations {
     get_front_symbol_detail_api_front_decision_symbol__code__get: {
         parameters: {
             query?: {
-                account?: "paper" | "live";
+                account?: string;
                 mode?: "preclose" | "review";
                 live_quote?: boolean;
             };
@@ -3055,7 +3560,7 @@ export interface operations {
     get_active_front_refresh_api_front_decision_refresh_active_get: {
         parameters: {
             query?: {
-                account?: "paper" | "live";
+                account?: string;
                 mode?: "preclose" | "review";
             };
             header?: never;
@@ -3232,6 +3737,61 @@ export interface operations {
             };
         };
     };
+    list_admin_strategies_api_admin_strategies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrategyLineSummary"][];
+                };
+            };
+        };
+    };
+    activate_admin_strategy_api_admin_strategies__strategy_key__activate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                strategy_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ActivateStrategyRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigRelease"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_admin_config_schema_api_admin_config_schema_get: {
         parameters: {
             query?: never;
@@ -3258,6 +3818,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3289,6 +3850,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3324,6 +3886,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3355,6 +3918,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3386,6 +3950,8 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                strategy_key?: string | null;
+                all_strategies?: boolean;
             };
             header?: never;
             path?: never;
@@ -3417,6 +3983,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3449,6 +4016,7 @@ export interface operations {
             query?: {
                 source?: "draft" | "release";
                 draft_id?: string;
+                strategy_key?: string | null;
                 release_id?: number | null;
                 experiment_id?: number | null;
                 account?: string;
@@ -3486,6 +4054,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3587,6 +4156,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3622,6 +4192,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3657,6 +4228,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3692,6 +4264,7 @@ export interface operations {
         parameters: {
             query?: {
                 draft_id?: string;
+                strategy_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -3994,6 +4567,170 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminJobCancelResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_admin_accounts_api_admin_accounts_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+                account_type?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountMeta"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_admin_paper_account_api_admin_accounts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePaperAccountRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountMeta"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compare_admin_accounts_api_admin_accounts_compare_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaperAccountComparisonRow"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_admin_paper_account_api_admin_accounts__account__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_admin_account_config_api_admin_accounts__account__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAccountConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountMeta"];
                 };
             };
             /** @description Validation Error */

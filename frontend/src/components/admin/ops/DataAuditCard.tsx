@@ -7,7 +7,7 @@ export interface DataAuditCardProps {
   audit?: DataQualityReport;
 }
 
-export const DataAuditCard: React.FC<DataAuditCardProps> = ({
+export const DataAuditCard: React.FC<DataAuditCardProps> = React.memo(({
   auditMode,
   onAuditModeChange,
   audit,
@@ -159,4 +159,4 @@ export const DataAuditCard: React.FC<DataAuditCardProps> = ({
       )}
     </section>
   );
-};
+});

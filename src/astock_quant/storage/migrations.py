@@ -8,7 +8,7 @@ from pathlib import Path
 
 from astock_quant.core.time_utils import now_cn, now_cn_iso
 
-LATEST_SCHEMA_VERSION = 12
+LATEST_SCHEMA_VERSION = 13
 
 logger = logging.getLogger(__name__)
 
@@ -1281,6 +1281,50 @@ def _migrate_to_v12(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_to_v13(conn: sqlite3.Connection) -> None:
+    """Multi-paper-account support: per-account type, strategy/release/profile binding, auto_fill_mode & status."""
+    if not _table_exists(conn, "accounts"):
+        return
+    acct_cols = _table_columns(conn, "accounts")
+    if "account_type" not in acct_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN account_type TEXT NOT NULL DEFAULT 'paper'"
+        )
+    if "strategy_key" not in acct_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN strategy_key TEXT"
+        )
+    if "release_id" not in acct_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN release_id INTEGER"
+        )
+    if "profile_name" not in acct_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN profile_name TEXT"
+        )
+    if "auto_fill_mode" not in acct_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN auto_fill_mode TEXT NOT NULL DEFAULT 'manual'"
+        )
+    if "status" not in acct_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"
+        )
+    conn.execute(
+        """
+        UPDATE accounts
+        SET account_type = 'live', auto_fill_mode = 'manual'
+        WHERE LOWER(account) = 'live'
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_accounts_type_status
+        ON accounts (account_type, status, account)
+        """
+    )
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     db_path: Path | str | None = None,
@@ -1306,6 +1350,7 @@ def apply_migrations(
         (10, _migrate_to_v10),
         (11, _migrate_to_v11),
         (12, _migrate_to_v12),
+        (13, _migrate_to_v13),
     )
     migrated = False
     for target_ver, fn in steps:

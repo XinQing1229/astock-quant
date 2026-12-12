@@ -1,4 +1,4 @@
-"""CLI 双账本管理、持仓校准、除权处理与成交流水命令。"""
+"""CLI 模拟盘账本管理、持仓校准、除权处理与成交流水命令。"""
 
 from __future__ import annotations
 
@@ -383,7 +383,7 @@ def account_slippage(
 @account_app.command("import-csv")
 def account_import_csv(
     csv_path: str = typer.Argument(..., help="券商导出交割单 CSV 文件路径（支持 UTF-8 / GBK）"),
-    account: str = typer.Option("live", "--account", "-a", help="目标账本名称 (live / paper)"),
+    account: str = typer.Option("paper", "--account", "-a", help="目标模拟盘账本名称（默认 paper）"),
     dry_run: bool = typer.Option(False, "--dry-run", help="仅预览解析结果，不写入账本"),
     override_t1: bool = typer.Option(False, "--override-t1", help="补录历史交割单时跳过 T+1 校验"),
 ) -> None:
@@ -520,7 +520,7 @@ def trade_list(
 
 @trade_app.command("confirm")
 def trade_confirm(
-    account: str = typer.Option("live", "--account", "-a", help="账本名称 (live / paper)"),
+    account: str = typer.Option("paper", "--account", "-a", help="模拟盘账本名称（默认 paper）"),
     trade_date: Optional[str] = typer.Option(None, "--date", help="对应 14:30 建议单日期 YYYY-MM-DD（默认最新）"),
     confirm_all: bool = typer.Option(False, "--all", help="一键按建议限价/参考价与股数全量确认入账"),
     skip_all: bool = typer.Option(False, "--skip-all", help="将当日未确认建议单全部标记为跳过"),

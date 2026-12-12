@@ -8,6 +8,8 @@ export interface DialogProps {
   onClose: () => void;
   closeDisabled?: boolean;
   testId?: string;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
   contentClassName?: string;
   children: React.ReactNode;
 }
@@ -17,10 +19,13 @@ export const Dialog: React.FC<DialogProps> = ({
   onClose,
   closeDisabled = false,
   testId,
+  ariaLabel,
+  ariaLabelledBy,
   contentClassName,
   children,
 }) => {
-  useModalBehavior(open, onClose, closeDisabled);
+  const dialogRef = React.useRef<HTMLDivElement | null>(null);
+  useModalBehavior(open, onClose, closeDisabled, dialogRef);
 
   if (!open) return null;
 
@@ -34,10 +39,14 @@ export const Dialog: React.FC<DialogProps> = ({
         aria-hidden="true"
       />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        tabIndex={-1}
         className={cn(
-          "relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl",
+          "relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl focus:outline-none",
           contentClassName
         )}
       >

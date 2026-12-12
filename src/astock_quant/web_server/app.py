@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from astock_quant.config import PROJECT_ROOT, AppConfig, load_infra_config
 from astock_quant.jobs.queue import JobQueue
+from astock_quant.storage.db import QuantDB
 from astock_quant.web_server.routes_admin import router as admin_router
 from astock_quant.web_server.routes_front import router as front_router
 
@@ -36,15 +38,31 @@ def create_app(
         else (PROJECT_ROOT / "frontend" / "dist")
     )
 
+    @asynccontextmanager
+    async def _lifespan(application: FastAPI):
+        try:
+            yield
+        finally:
+            db_inst = getattr(application.state, "db", None)
+            if db_inst is not None and hasattr(db_inst, "close"):
+                db_inst.close()
+
     app = FastAPI(
         title="AStock Quant Local API",
         version="1.0.0",
         description="AStock Quant 本地前后台双端 REST + SSE API（仅限 127.0.0.1 本机访问）",
+        lifespan=_lifespan,
     )
     app.state.infra_config = cfg
     app.state.db_path = eff_db_path
     app.state.ops_db_path = eff_ops_path
     app.state.frontend_dist_dir = eff_dist
+    app.state.db = QuantDB(
+        eff_db_path,
+        busy_timeout_ms=cfg.database.busy_timeout_ms,
+        synchronous=cfg.database.synchronous,
+        pool_read_conns=True,
+    )
     app.state.job_queue = JobQueue(
         eff_ops_path,
         busy_timeout_ms=cfg.database.busy_timeout_ms,

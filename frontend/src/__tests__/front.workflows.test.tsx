@@ -12,7 +12,7 @@ function jsonResp(data: unknown, status = 200) {
   });
 }
 
-function makePrecloseDecision(account: "paper" | "live" = "paper") {
+function makePrecloseDecision(account: string = "paper") {
   return {
     account,
     mode: "preclose",
@@ -186,7 +186,7 @@ describe("Front-Desk Core Workflows", () => {
     expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument();
   });
 
-  it("hides batch confirm on live account and submits skip order payload", async () => {
+  it("normalizes legacy ?account=live to paper and submits skip order payload", async () => {
     let skipBody: Record<string, unknown> | null = null;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -195,7 +195,7 @@ describe("Front-Desk Core Workflows", () => {
         return jsonResp(null);
       }
       if (url.includes("/api/front/decision?")) {
-        return jsonResp(makePrecloseDecision("live"));
+        return jsonResp(makePrecloseDecision("paper"));
       }
       if (url.includes("/api/front/orders/skip")) {
         skipBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -207,7 +207,7 @@ describe("Front-Desk Core Workflows", () => {
     renderApp("/front?account=live");
 
     await screen.findByTestId("order-row-SH601318");
-    expect(screen.queryByTestId("batch-confirm-paper-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("batch-confirm-paper-btn")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("quick-skip-btn-SH601318"));
     const modal = await screen.findByTestId("order-confirm-modal");
@@ -219,7 +219,7 @@ describe("Front-Desk Core Workflows", () => {
       expect(skipBody).not.toBeNull();
     });
     expect(skipBody).toMatchObject({
-      account: "live",
+      account: "paper",
       trade_date: "2026-12-10",
       expected_active_release_id: 2,
       code: "SH601318",

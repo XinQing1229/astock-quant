@@ -65,6 +65,13 @@ class JobWorker:
             while True:
                 rc = proc.poll()
                 if rc is not None:
+                    if rc != 0:
+                        cur_after = self.queue.get_job(job.job_id)
+                        if cur_after is not None and cur_after.status.value == "running":
+                            self.queue.fail_job(
+                                job.job_id,
+                                f"子进程异常退出 (exit_code={rc})",
+                            )
                     break
                 self.queue.heartbeat(job.job_id)
                 cur = self.queue.get_job(job.job_id)

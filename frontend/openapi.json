@@ -6,13 +6,61 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/api/front/accounts": {
+      "get": {
+        "tags": [
+          "front"
+        ],
+        "summary": "List Front Accounts",
+        "description": "List accounts visible on the front desk (active accounts by default).",
+        "operationId": "list_front_accounts_api_front_accounts_get",
+        "parameters": [
+          {
+            "name": "include_archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Archived"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AccountMeta"
+                  },
+                  "title": "Response List Front Accounts Api Front Accounts Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/front/decision": {
       "get": {
         "tags": [
           "front"
         ],
         "summary": "Get Front Decision",
-        "description": "Return slim FrontDecisionDTO (< 100 KB) for the active release.",
+        "description": "Return slim FrontDecisionDTO (< 100 KB) for the account's bound release.",
         "operationId": "get_front_decision_api_front_decision_get",
         "parameters": [
           {
@@ -20,10 +68,6 @@
             "in": "query",
             "required": false,
             "schema": {
-              "enum": [
-                "paper",
-                "live"
-              ],
               "type": "string",
               "default": "paper",
               "title": "Account"
@@ -102,10 +146,6 @@
             "in": "query",
             "required": false,
             "schema": {
-              "enum": [
-                "paper",
-                "live"
-              ],
               "type": "string",
               "default": "paper",
               "title": "Account"
@@ -189,10 +229,6 @@
             "in": "query",
             "required": false,
             "schema": {
-              "enum": [
-                "paper",
-                "live"
-              ],
               "type": "string",
               "default": "paper",
               "title": "Account"
@@ -253,7 +289,7 @@
           "front"
         ],
         "summary": "Refresh Front Decision",
-        "description": "Trigger single-flight async 14:30 preclose refresh bound to active_release_id.",
+        "description": "Trigger single-flight async 14:30 preclose refresh bound to the account's resolved release.",
         "operationId": "refresh_front_decision_api_front_decision_refresh_post",
         "requestBody": {
           "content": {
@@ -303,10 +339,6 @@
             "in": "query",
             "required": false,
             "schema": {
-              "enum": [
-                "paper",
-                "live"
-              ],
               "type": "string",
               "default": "paper",
               "title": "Account"
@@ -533,7 +565,7 @@
           "admin"
         ],
         "summary": "Get Admin Health",
-        "description": "Return SQLite health, active release metadata, maintenance state, and job counts.",
+        "description": "Return SQLite health, active release metadata, per-strategy lines, maintenance state, and job counts.",
         "operationId": "get_admin_health_api_admin_health_get",
         "responses": {
           "200": {
@@ -542,6 +574,92 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminHealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/strategies": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Strategies",
+        "description": "List all isolated strategy lines with their independent active release & draft status.",
+        "operationId": "list_admin_strategies_api_admin_strategies_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StrategyLineSummary"
+                  },
+                  "type": "array",
+                  "title": "Response List Admin Strategies Api Admin Strategies Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/strategies/{strategy_key}/activate": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Activate Admin Strategy",
+        "description": "Atomically switch the global active production strategy to `strategy_key`.",
+        "operationId": "activate_admin_strategy_api_admin_strategies__strategy_key__activate_post",
+        "parameters": [
+          {
+            "name": "strategy_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Strategy Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ActivateStrategyRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigRelease"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -590,6 +708,22 @@
               "default": "default",
               "title": "Draft Id"
             }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
+            }
           }
         ],
         "responses": {
@@ -630,6 +764,22 @@
               "type": "string",
               "default": "default",
               "title": "Draft Id"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
             }
           }
         ],
@@ -684,6 +834,22 @@
               "default": "default",
               "title": "Draft Id"
             }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
+            }
           }
         ],
         "responses": {
@@ -727,6 +893,22 @@
               "default": "default",
               "title": "Draft Id"
             }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
+            }
           }
         ],
         "responses": {
@@ -759,7 +941,7 @@
           "admin"
         ],
         "summary": "List Admin Releases",
-        "description": "List immutable configuration releases ordered newest-first.",
+        "description": "List immutable configuration releases ordered newest-first (per-strategy by default).",
         "operationId": "list_admin_releases_api_admin_releases_get",
         "parameters": [
           {
@@ -772,6 +954,32 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
+            }
+          },
+          {
+            "name": "all_strategies",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "All Strategies"
             }
           }
         ],
@@ -821,6 +1029,22 @@
               "minimum": 1,
               "default": 100,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
             }
           }
         ],
@@ -883,6 +1107,22 @@
               "type": "string",
               "default": "default",
               "title": "Draft Id"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
             }
           },
           {
@@ -1012,6 +1252,22 @@
               "type": "string",
               "default": "default",
               "title": "Draft Id"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
             }
           }
         ],
@@ -1160,6 +1416,22 @@
               "default": "default",
               "title": "Draft Id"
             }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
+            }
           }
         ],
         "requestBody": {
@@ -1212,6 +1484,22 @@
               "type": "string",
               "default": "default",
               "title": "Draft Id"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
             }
           }
         ],
@@ -1266,6 +1554,22 @@
               "default": "default",
               "title": "Draft Id"
             }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
+            }
           }
         ],
         "requestBody": {
@@ -1318,6 +1622,22 @@
               "type": "string",
               "default": "default",
               "title": "Draft Id"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Key"
             }
           }
         ],
@@ -1756,6 +2076,249 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminJobCancelResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Admin Accounts",
+        "operationId": "list_admin_accounts_api_admin_accounts_get",
+        "parameters": [
+          {
+            "name": "include_archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Include Archived"
+            }
+          },
+          {
+            "name": "account_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Type"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AccountMeta"
+                  },
+                  "title": "Response List Admin Accounts Api Admin Accounts Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create Admin Paper Account",
+        "operationId": "create_admin_paper_account_api_admin_accounts_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaperAccountRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountMeta"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/compare": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Compare Admin Accounts",
+        "operationId": "compare_admin_accounts_api_admin_accounts_compare_get",
+        "parameters": [
+          {
+            "name": "include_archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Archived"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PaperAccountComparisonRow"
+                  },
+                  "title": "Response Compare Admin Accounts Api Admin Accounts Compare Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/accounts/{account}": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Update Admin Account Config",
+        "operationId": "update_admin_account_config_api_admin_accounts__account__patch",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAccountConfigRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountMeta"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete Admin Paper Account",
+        "operationId": "delete_admin_paper_account_api_admin_accounts__account__delete",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Account"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Admin Paper Account Api Admin Accounts  Account  Delete"
                 }
               }
             }
@@ -2725,6 +3288,118 @@
   },
   "components": {
     "schemas": {
+      "AccountMeta": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "account_type": {
+            "type": "string",
+            "title": "Account Type",
+            "default": "paper"
+          },
+          "strategy_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Key"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "profile_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Name"
+          },
+          "auto_fill_mode": {
+            "type": "string",
+            "title": "Auto Fill Mode",
+            "default": "manual"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "active"
+          },
+          "initial_capital": {
+            "type": "number",
+            "title": "Initial Capital",
+            "default": 200000.0
+          },
+          "cash": {
+            "type": "number",
+            "title": "Cash",
+            "default": 200000.0
+          },
+          "total_shares": {
+            "type": "number",
+            "title": "Total Shares",
+            "default": 200000.0
+          },
+          "resolved_strategy_key": {
+            "type": "string",
+            "title": "Resolved Strategy Key",
+            "default": ""
+          },
+          "resolved_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Release Id"
+          },
+          "resolved_version_tag": {
+            "type": "string",
+            "title": "Resolved Version Tag",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "default": ""
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "label"
+        ],
+        "title": "AccountMeta"
+      },
       "AccountSummary": {
         "properties": {
           "account": {
@@ -2778,6 +3453,54 @@
             "title": "Net Cash Flow",
             "default": 0.0
           },
+          "account_type": {
+            "type": "string",
+            "title": "Account Type",
+            "default": "paper"
+          },
+          "strategy_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Key"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "profile_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Name"
+          },
+          "auto_fill_mode": {
+            "type": "string",
+            "title": "Auto Fill Mode",
+            "default": "manual"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "active"
+          },
           "positions": {
             "items": {
               "$ref": "#/components/schemas/Position"
@@ -2799,6 +3522,17 @@
           "position_ratio"
         ],
         "title": "AccountSummary"
+      },
+      "ActivateStrategyRequest": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ActivateStrategyRequest"
       },
       "AdjustCashRequest": {
         "properties": {
@@ -2878,6 +3612,11 @@
             "type": "integer",
             "title": "Schema Version"
           },
+          "active_strategy_key": {
+            "type": "string",
+            "title": "Active Strategy Key",
+            "default": ""
+          },
           "active_release": {
             "anyOf": [
               {
@@ -2887,6 +3626,13 @@
                 "type": "null"
               }
             ]
+          },
+          "strategy_lines": {
+            "items": {
+              "$ref": "#/components/schemas/StrategyLineSummary"
+            },
+            "type": "array",
+            "title": "Strategy Lines"
           },
           "maintenance": {
             "$ref": "#/components/schemas/MaintenanceStateDTO"
@@ -3352,6 +4098,11 @@
             "title": "Draft Id",
             "default": "default"
           },
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key",
+            "default": "alpha_static_pit"
+          },
           "base_release_id": {
             "type": "integer",
             "title": "Base Release Id"
@@ -3401,6 +4152,11 @@
           "release_id": {
             "type": "integer",
             "title": "Release Id"
+          },
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key",
+            "default": "alpha_static_pit"
           },
           "version_tag": {
             "type": "string",
@@ -3659,6 +4415,76 @@
           "ex_date"
         ],
         "title": "CorporateAction"
+      },
+      "CreatePaperAccountRequest": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Account"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Label",
+            "default": ""
+          },
+          "initial_capital": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Initial Capital",
+            "default": 100000.0
+          },
+          "strategy_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Key"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "profile_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Name"
+          },
+          "auto_fill_mode": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "preclose_ref",
+              "review_close"
+            ],
+            "title": "Auto Fill Mode",
+            "default": "manual"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account"
+        ],
+        "title": "CreatePaperAccountRequest"
       },
       "DataHealthResponse": {
         "properties": {
@@ -4169,6 +4995,11 @@
             "type": "string",
             "title": "Draft Id",
             "default": "default"
+          },
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key",
+            "default": ""
           },
           "draft_revision": {
             "type": "integer",
@@ -4721,9 +5552,29 @@
             "type": "string",
             "title": "Account"
           },
+          "account_type": {
+            "type": "string",
+            "title": "Account Type",
+            "default": "paper"
+          },
+          "account_label": {
+            "type": "string",
+            "title": "Account Label",
+            "default": ""
+          },
+          "auto_fill_mode": {
+            "type": "string",
+            "title": "Auto Fill Mode",
+            "default": "manual"
+          },
           "mode": {
             "type": "string",
             "title": "Mode"
+          },
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key",
+            "default": ""
           },
           "profile_name": {
             "type": "string",
@@ -5639,6 +6490,109 @@
         ],
         "title": "OrderSide"
       },
+      "PaperAccountComparisonRow": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "account_type": {
+            "type": "string",
+            "title": "Account Type",
+            "default": "paper"
+          },
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key",
+            "default": ""
+          },
+          "version_tag": {
+            "type": "string",
+            "title": "Version Tag",
+            "default": ""
+          },
+          "profile_name": {
+            "type": "string",
+            "title": "Profile Name",
+            "default": ""
+          },
+          "auto_fill_mode": {
+            "type": "string",
+            "title": "Auto Fill Mode",
+            "default": "manual"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "active"
+          },
+          "initial_capital": {
+            "type": "number",
+            "title": "Initial Capital",
+            "default": 0.0
+          },
+          "total_equity": {
+            "type": "number",
+            "title": "Total Equity",
+            "default": 0.0
+          },
+          "unit_nav": {
+            "type": "number",
+            "title": "Unit Nav",
+            "default": 1.0
+          },
+          "total_pnl": {
+            "type": "number",
+            "title": "Total Pnl",
+            "default": 0.0
+          },
+          "total_pnl_pct": {
+            "type": "number",
+            "title": "Total Pnl Pct",
+            "default": 0.0
+          },
+          "max_drawdown": {
+            "type": "number",
+            "title": "Max Drawdown",
+            "default": 0.0
+          },
+          "position_ratio": {
+            "type": "number",
+            "title": "Position Ratio",
+            "default": 0.0
+          },
+          "position_count": {
+            "type": "integer",
+            "title": "Position Count",
+            "default": 0
+          },
+          "trade_count": {
+            "type": "integer",
+            "title": "Trade Count",
+            "default": 0
+          },
+          "soak_days": {
+            "type": "integer",
+            "title": "Soak Days",
+            "default": 0
+          },
+          "latest_nav_date": {
+            "type": "string",
+            "title": "Latest Nav Date",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "account",
+          "label"
+        ],
+        "title": "PaperAccountComparisonRow"
+      },
       "PaperSoakSummary": {
         "properties": {
           "account": {
@@ -5837,6 +6791,11 @@
             ],
             "title": "Expected Active Release Id"
           },
+          "activate_strategy": {
+            "type": "boolean",
+            "title": "Activate Strategy",
+            "default": false
+          },
           "enforce_l5": {
             "type": "boolean",
             "title": "Enforce L5",
@@ -5967,10 +6926,6 @@
         "properties": {
           "account": {
             "type": "string",
-            "enum": [
-              "paper",
-              "live"
-            ],
             "title": "Account",
             "default": "paper"
           },
@@ -6043,6 +6998,11 @@
               }
             ],
             "title": "Audit Id"
+          },
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key",
+            "default": ""
           },
           "action": {
             "type": "string",
@@ -6226,6 +7186,11 @@
             "type": "integer",
             "title": "Release Id"
           },
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key",
+            "default": "alpha_static_pit"
+          },
           "version_tag": {
             "type": "string",
             "title": "Version Tag"
@@ -6258,6 +7223,11 @@
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
+            "default": false
+          },
+          "is_global_active": {
+            "type": "boolean",
+            "title": "Is Global Active",
             "default": false
           },
           "universe_count": {
@@ -6575,6 +7545,80 @@
         ],
         "title": "SkipOrderRequest"
       },
+      "StrategyLineSummary": {
+        "properties": {
+          "strategy_key": {
+            "type": "string",
+            "title": "Strategy Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "default": ""
+          },
+          "is_active_strategy": {
+            "type": "boolean",
+            "title": "Is Active Strategy",
+            "default": false
+          },
+          "active_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Release Id"
+          },
+          "active_version_tag": {
+            "type": "string",
+            "title": "Active Version Tag",
+            "default": ""
+          },
+          "active_content_hash": {
+            "type": "string",
+            "title": "Active Content Hash",
+            "default": ""
+          },
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id",
+            "default": ""
+          },
+          "draft_revision": {
+            "type": "integer",
+            "title": "Draft Revision",
+            "default": 1
+          },
+          "draft_changes_count": {
+            "type": "integer",
+            "title": "Draft Changes Count",
+            "default": 0
+          },
+          "release_count": {
+            "type": "integer",
+            "title": "Release Count",
+            "default": 0
+          },
+          "universe_count": {
+            "type": "integer",
+            "title": "Universe Count",
+            "default": 0
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "strategy_key"
+        ],
+        "title": "StrategyLineSummary"
+      },
       "TradeRecord": {
         "properties": {
           "id": {
@@ -6693,6 +7737,103 @@
           "net_cash_flow"
         ],
         "title": "TradeRecord"
+      },
+      "UpdateAccountConfigRequest": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "strategy_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Key"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "profile_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Name"
+          },
+          "auto_fill_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "preclose_ref",
+                  "review_close"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Fill Mode"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "archived"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "clear_strategy_key": {
+            "type": "boolean",
+            "title": "Clear Strategy Key",
+            "default": false
+          },
+          "clear_release_id": {
+            "type": "boolean",
+            "title": "Clear Release Id",
+            "default": false
+          },
+          "clear_profile_name": {
+            "type": "boolean",
+            "title": "Clear Profile Name",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "UpdateAccountConfigRequest"
       },
       "ValidationError": {
         "properties": {

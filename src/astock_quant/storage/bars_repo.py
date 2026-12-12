@@ -23,6 +23,24 @@ _SIDECAR_MIN_DB_BYTES = 5_000_000
 _SIDECAR_MIN_CODES = 50
 
 
+def cleanup_bars_sidecars(db_path: Path | str) -> int:
+    """Remove all Parquet sidecar files associated with `db_path` (e.g. after DB restore)."""
+    target_db = Path(db_path)
+    cache_dir = target_db.parent / "cache"
+    if not cache_dir.is_dir():
+        return 0
+    prefix = f"{target_db.stem}_bars_rev_"
+    removed = 0
+    with _SIDECAR_BUILD_LOCK:
+        for old in cache_dir.glob(f"{prefix}*.parquet"):
+            try:
+                old.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _now_iso() -> str:
     return now_cn_iso()
 
@@ -413,7 +431,7 @@ class MarketBarsRepoMixin:
                 if "is_suspended" in full_df.columns:
                     full_df["is_suspended"] = full_df["is_suspended"].astype(bool)
                 full_df = full_df.sort_values(["trade_date", "code"], kind="mergesort")
-                tmp_path = target.parent / f".{target.name}.{os.getpid()}.tmp"
+                tmp_path = target.parent / f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp"
                 full_df.to_parquet(
                     tmp_path,
                     index=False,
@@ -589,13 +607,64 @@ class MarketBarsRepoMixin:
                         [*chunk, cutoff_date],
                     ).fetchall()
                     need_full.extend(str(r["code"]) for r in rows if r["code"])
-            for c in need_full:
-                raw_map[c] = self.get_tail_bars_df(c, limit=n, columns=columns)
+            if need_full:
+                if columns is None:
+                    sel_cols = list(self._PRUNED_BAR_COLUMNS)
+                else:
+                    allowed = set(self._ALL_BAR_COLUMNS)
+                    sel_cols = [c for c in columns if c in allowed]
+                    if "code" not in sel_cols:
+                        sel_cols.insert(0, "code")
+                    if "trade_date" not in sel_cols:
+                        sel_cols.insert(1, "trade_date")
+                col_sql = ", ".join(sel_cols)
+                frames: list[pd.DataFrame] = []
+                with self._read_conn() as conn:
+                    for i in range(0, len(need_full), chunk_size):
+                        chunk = need_full[i : i + chunk_size]
+                        placeholders = ",".join("?" for _ in chunk)
+                        sql = (
+                            f"SELECT {col_sql} FROM ("
+                            f"  SELECT {col_sql}, ROW_NUMBER() OVER (PARTITION BY code ORDER BY trade_date DESC) AS rn "
+                            f"  FROM daily_bars WHERE code IN ({placeholders})"
+                            f") sub WHERE rn <= ? ORDER BY code ASC, trade_date ASC"
+                        )
+                        part = pd.read_sql_query(sql, conn, params=[*chunk, n])
+                        if not part.empty:
+                            frames.append(part)
+                if frames:
+                    df_full = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+                    if "is_suspended" in df_full.columns:
+                        df_full["is_suspended"] = df_full["is_suspended"].astype(bool)
+                    for code_val, grp in df_full.groupby("code", sort=False):
+                        raw_map[str(code_val)] = grp.reset_index(drop=True)
 
         return {
             c: (df.tail(n).reset_index(drop=True) if len(df) > n else df)
             for c, df in raw_map.items()
         }
+
+    def warm_bars_sidecar_async(self) -> bool:
+        """Trigger background Parquet sidecar rebuild when DB qualifies, avoiding request-thread stalls."""
+        try:
+            if str(self.db_path) == ":memory:" or not self.db_path.exists():
+                return False
+            if self.db_path.stat().st_size < _SIDECAR_MIN_DB_BYTES:
+                return False
+            rev = self.get_bars_revision()
+            if self._sidecar_parquet_path(rev).exists():
+                return False
+        except OSError:
+            return False
+
+        def _bg_build() -> None:
+            try:
+                self._ensure_bars_sidecar(rev)
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_build, name="bars-sidecar-warm", daemon=True).start()
+        return True
 
     def get_latest_prices(self, codes: list[str] | None = None) -> dict[str, float]:
         """Fetch latest raw_close per symbol without loading full history into pandas."""

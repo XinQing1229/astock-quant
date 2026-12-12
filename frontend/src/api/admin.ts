@@ -1,6 +1,14 @@
 import type { components } from "./types";
 import { requestJson } from "./http";
-import type { AccountType, ConfigSchemaBundle, DraftSymbolItem } from "./client";
+import type {
+  AccountMeta,
+  AccountType,
+  ConfigSchemaBundle,
+  CreatePaperAccountRequest,
+  DraftSymbolItem,
+  PaperAccountComparisonRow,
+  UpdateAccountConfigRequest,
+} from "./client";
 
 type AsyncJobRecord = components["schemas"]["AsyncJobRecord"];
 type RawAdminHealthResponse = components["schemas"]["AdminHealthResponse"];
@@ -290,7 +298,58 @@ export function cancelAdminJob(jobId: string): Promise<{ job_id: string; cancell
   });
 }
 
-// ---------- Admin Dual-Ledger ----------
+// ---------- Admin Dual-Ledger & Multi-Paper Accounts ----------
+
+export function fetchAdminAccounts(
+  includeArchived = true,
+  accountType?: string,
+  signal?: AbortSignal
+): Promise<AccountMeta[]> {
+  const qs = new URLSearchParams();
+  qs.set("include_archived", includeArchived ? "true" : "false");
+  if (accountType) qs.set("account_type", accountType);
+  return requestJson<AccountMeta[]>(`/api/admin/accounts?${qs.toString()}`, { signal });
+}
+
+export function createAdminPaperAccount(
+  body: CreatePaperAccountRequest
+): Promise<AccountMeta> {
+  return requestJson<AccountMeta>("/api/admin/accounts", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateAdminAccountConfig(
+  account: AccountType,
+  body: UpdateAccountConfigRequest
+): Promise<AccountMeta> {
+  return requestJson<AccountMeta>(`/api/admin/accounts/${encodeURIComponent(account)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteAdminPaperAccount(
+  account: AccountType
+): Promise<{ account: string; deleted: boolean }> {
+  return requestJson<{ account: string; deleted: boolean }>(
+    `/api/admin/accounts/${encodeURIComponent(account)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function fetchAdminAccountsCompare(
+  includeArchived = false,
+  signal?: AbortSignal
+): Promise<PaperAccountComparisonRow[]> {
+  const qs = new URLSearchParams({
+    include_archived: includeArchived ? "true" : "false",
+  });
+  return requestJson<PaperAccountComparisonRow[]>(`/api/admin/accounts/compare?${qs.toString()}`, {
+    signal,
+  });
+}
 
 export function fetchAdminAccountSummary(
   account: AccountType,

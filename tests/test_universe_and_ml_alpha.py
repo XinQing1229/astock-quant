@@ -661,3 +661,130 @@ def test_pit_backtest_ignores_current_float_mv_for_size_neutrality() -> None:
         check_exact=False,
         atol=1e-9,
     )
+
+
+def test_ml_alpha_vol_adjust_label_causality_and_ridge_alpha_per_row() -> None:
+    n_syms = 14
+    close_cols = {}
+    feat_cols = {}
+    dates = pd.bdate_range("2024-01-02", periods=150).strftime("%Y-%m-%d").tolist()
+    rng = np.random.default_rng(19)
+    for i in range(n_syms):
+        code = f"SH6020{i:02d}"
+        # Vary volatility across stocks so vol_adjust_label materially changes cross-section ranks
+        sigma = 0.012 if i < 7 else 0.045
+        rets = rng.normal(0.0003 * (i - 6), sigma, size=150)
+        close_cols[code] = 10.0 * np.cumprod(1.0 + rets)
+        feat_cols[code] = rng.normal(0.0, 1.0, size=150)
+
+    close_df = pd.DataFrame(close_cols, index=dates)
+    feat_df = pd.DataFrame(feat_cols, index=dates)
+    mask_df = pd.DataFrame(True, index=dates, columns=close_df.columns)
+
+    lbl_raw = compute_excess_return_label(close_df, mask_df, horizon_days=5, vol_adjust_label=False)
+    lbl_vol = compute_excess_return_label(close_df, mask_df, horizon_days=5, vol_adjust_label=True)
+    # First 9 rows lack 10-day rolling volatility window; last H+1 rows lack forward return
+    assert lbl_vol.iloc[:10].isna().all().all()
+    assert lbl_vol.iloc[-6:].isna().all().all()
+    assert lbl_vol.iloc[25:120].notna().all().all()
+    assert not np.allclose(
+        lbl_raw.iloc[25:120].to_numpy(),
+        lbl_vol.iloc[25:120].to_numpy(),
+        equal_nan=True,
+    )
+
+    out_full = run_rolling_ml_alpha(
+        {"f1": feat_df, "f2": feat_df * 0.5 + 0.1},
+        close_df,
+        mask_df,
+        horizon_days=5,
+        retrain_interval_days=30,
+        train_window_days=80,
+        lgbm_weight=0.0,
+        min_train_rows=100,
+        vol_adjust_label=True,
+        ridge_alpha_per_row=0.5,
+    )
+    assert out_full.backend in {"sklearn_ridge", "numpy_ridge"}
+    assert set(out_full.feature_importance.keys()) == {"f1", "f2"}
+    assert abs(sum(out_full.feature_importance.values()) - 1.0) < 1e-2
+
+    # Mutating future closes strictly after day 110 must NOT alter predictions on day <= 110
+    close_mut = close_df.copy()
+    close_mut.iloc[111:] *= 5.0
+    out_mut = run_rolling_ml_alpha(
+        {"f1": feat_df, "f2": feat_df * 0.5 + 0.1},
+        close_mut,
+        mask_df,
+        horizon_days=5,
+        retrain_interval_days=30,
+        train_window_days=80,
+        lgbm_weight=0.0,
+        min_train_rows=100,
+        vol_adjust_label=True,
+        ridge_alpha_per_row=0.5,
+    )
+    pd.testing.assert_frame_equal(
+        out_full.pred_z.iloc[:111],
+        out_mut.pred_z.iloc[:111],
+        check_exact=False,
+        atol=1e-9,
+    )
+
+
+def test_ml_alpha_model_core_active_pit_subset_and_history_bars() -> None:
+    from astock_quant.strategy.factors import FACTOR_REGISTRY
+    from astock_quant.strategy.models.ml_alpha_model import MLAlphaModel
+
+    cfg = load_config()
+    cfg.strategy.model_overrides = {
+        "alpha_ml": {
+            "ml_horizon_days": 10,
+            "ml_retrain_interval_days": 30,
+            "ml_train_window_days": 100,
+            "ml_lgbm_weight": 0.0,
+            "ml_feature_subset": "core_active_pit",
+            "ml_vol_adjust_label": True,
+            "ml_ridge_alpha_per_row": 0.5,
+            "ml_head_sample_weight_mult": 1.0,
+            "ml_head_label_clip_lower": None,
+            "ml_head_focused_ranker": False,
+        }
+    }
+    model = MLAlphaModel()
+    assert model.required_history_bars(cfg) == max(cfg.strategy.min_history_bars + 60, 100 + 10 + 150)
+
+    n_syms = 12
+    items: list[WatchlistItem] = []
+    bars_by_code: dict[str, pd.DataFrame] = {}
+    inst_map: dict[str, InstrumentMeta] = {}
+    for i in range(n_syms):
+        code = f"SH6030{i:02d}"
+        items.append(
+            WatchlistItem(code=code, name=f"测试股{i}", asset_type=AssetType.STOCK, use_market_regime=True)
+        )
+        bars_by_code[code] = _make_synthetic_bars(n_days=180, seed=500 + i, drift=0.0002 * (i - 5))
+        inst_map[code] = InstrumentMeta(
+            code=code,
+            name=f"测试股{i}",
+            asset_type=AssetType.STOCK,
+            industry="电子" if i < 6 else "医药",
+            float_mv=1e10 * (i + 1),
+        )
+
+    engine = AlphaEngine(cfg)
+    panel = engine.compute_panel_scores(
+        items=items,
+        bars_by_code=bars_by_code,
+        instruments_by_code=inst_map,
+        scoring_mode="alpha_ml",
+    )
+    assert panel.scoring_mode == "alpha_ml"
+    # Verify feature subset excluded risk_style and earnings_surprise_pos
+    fi = panel.feature_importance
+    assert len(fi) > 0
+    for fname in fi:
+        assert fname != "earnings_surprise_pos"
+        spec = FACTOR_REGISTRY.get(fname)
+        assert spec.status == "active" or spec.family == "fundamental_quality"
+

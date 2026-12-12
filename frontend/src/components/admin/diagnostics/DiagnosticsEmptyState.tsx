@@ -19,7 +19,6 @@ interface DiagnosticsEmptyStateProps {
 }
 
 export const DiagnosticsEmptyState: React.FC<DiagnosticsEmptyStateProps> = ({
-  account,
   holdingOptions,
   quickUniverseOptions,
   isLoadingOptions,
@@ -41,7 +40,7 @@ export const DiagnosticsEmptyState: React.FC<DiagnosticsEmptyStateProps> = ({
     {holdingOptions.length > 0 && (
       <div className="space-y-2">
         <div className="text-[11px] font-medium text-slate-500">
-          {account === "live" ? "实盘" : "模拟盘"}当前持仓（{holdingOptions.length}）
+          模拟盘当前持仓（{holdingOptions.length}）
         </div>
         <div className="flex flex-wrap gap-2">
           {holdingOptions.map((item) => (

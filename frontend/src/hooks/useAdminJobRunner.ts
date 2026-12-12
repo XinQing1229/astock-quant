@@ -17,25 +17,32 @@ export interface UseAdminJobRunnerOptions {
   onSucceeded?: (kind: string, resultRef: Record<string, unknown>) => void;
   onFailed?: (job: AsyncJobRecord) => void;
   onCancelled?: (job: AsyncJobRecord) => void;
+  onError?: (err: Error) => void;
 }
 
 export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
   const [activeJob, setActiveJob] = useState<AsyncJobRecord | null>(null);
   const [resultsByKind, setResultsByKind] = useState<Record<string, Record<string, unknown>>>({});
   const unsubRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
   const onSucceededRef = useRef(options?.onSucceeded);
   const onFailedRef = useRef(options?.onFailed);
   const onCancelledRef = useRef(options?.onCancelled);
+  const onErrorRef = useRef(options?.onError);
 
   useEffect(() => {
     onSucceededRef.current = options?.onSucceeded;
     onFailedRef.current = options?.onFailed;
     onCancelledRef.current = options?.onCancelled;
-  }, [options?.onSucceeded, options?.onFailed, options?.onCancelled]);
+    onErrorRef.current = options?.onError;
+  }, [options?.onSucceeded, options?.onFailed, options?.onCancelled, options?.onError]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       unsubRef.current?.();
+      unsubRef.current = null;
     };
   }, []);
 
@@ -62,23 +69,36 @@ export function useAdminJobRunner(options?: UseAdminJobRunnerOptions) {
       return { resp, fallbackKind: input.fallbackKind };
     },
     onSuccess: ({ resp, fallbackKind }) => {
+      if (!mountedRef.current) return;
       const job = resp.job;
       setActiveJob(job);
       unsubRef.current?.();
+      unsubRef.current = null;
       if (job.status === "succeeded" || job.status === "failed" || job.status === "cancelled") {
         handleTerminalState(job, fallbackKind);
         return;
       }
-      unsubRef.current = subscribeAdminJobEvents(job.job_id, (updated) => {
-        setActiveJob(updated);
-        handleTerminalState(updated, fallbackKind);
-      });
+      unsubRef.current = subscribeAdminJobEvents(
+        job.job_id,
+        (updated) => {
+          if (!mountedRef.current) return;
+          setActiveJob(updated);
+          handleTerminalState(updated, fallbackKind);
+        },
+        (err) => {
+          if (!mountedRef.current) return;
+          onErrorRef.current?.(err);
+        }
+      );
     },
   });
 
   const cancelMutation = useMutation({
     mutationFn: (jobId: string) => cancelAdminJob(jobId),
     onSuccess: () => {
+      unsubRef.current?.();
+      unsubRef.current = null;
+      if (!mountedRef.current) return;
       setActiveJob((prev) => (prev ? { ...prev, status: "cancelled" } : prev));
     },
   });

@@ -1,4 +1,8 @@
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
+
+// Allow extra headroom for lazy-loaded routes compiled on-the-fly with React Compiler in parallel workers
+configure({ asyncUtilTimeout: 3000 });
 
 // Polyfills required by Radix UI primitives in jsdom
 if (typeof globalThis.ResizeObserver === "undefined") {

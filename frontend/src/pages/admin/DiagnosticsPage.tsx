@@ -1,18 +1,25 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
+  fetchAdminAccounts,
   fetchAdminAccountSummary,
   fetchAdminDiagnostics,
   fetchAdminDraft,
   type AccountType,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
+import { normalizeAccountParam } from "@/lib/format";
 import { fmtDiagPct, fmtDiagPrice } from "@/components/admin/diagnostics/diagnosticsChartOptions";
-import { DiagnosticsChartPanel } from "@/components/admin/diagnostics/DiagnosticsChartPanel";
 import { DiagnosticsEmptyState } from "@/components/admin/diagnostics/DiagnosticsEmptyState";
 import { DiagnosticsSidePanels } from "@/components/admin/diagnostics/DiagnosticsSidePanels";
 import { DiagnosticsSymbolCombobox } from "@/components/admin/diagnostics/DiagnosticsSymbolCombobox";
+
+const DiagnosticsChartPanel = lazy(() =>
+  import("@/components/admin/diagnostics/DiagnosticsChartPanel").then((m) => ({
+    default: m.DiagnosticsChartPanel,
+  }))
+);
 
 export const DiagnosticsPage: React.FC = () => {
   const draftQuery = useQuery({
@@ -32,27 +39,32 @@ export const DiagnosticsPage: React.FC = () => {
   }, [draftQuery.data]);
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const urlCode = searchParams.get("code")?.trim().toUpperCase() || "";
-  const urlAccount: AccountType = searchParams.get("account") === "live" ? "live" : "paper";
+  const effectiveCode = searchParams.get("code")?.trim().toUpperCase() || "";
+  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
 
-  const [selectedCode, setSelectedCode] = useState<string>(urlCode);
+  const accountsQuery = useQuery({
+    queryKey: queryKeys.admin.accounts,
+    queryFn: ({ signal }) => fetchAdminAccounts(false, undefined, signal),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const accountOptions = useMemo(() => {
+    const rows = Array.isArray(accountsQuery.data) ? accountsQuery.data : [];
+    if (rows.length === 0) {
+      return [{ account: "paper", label: "模拟盘", account_type: "paper" as const }];
+    }
+    return rows;
+  }, [accountsQuery.data]);
+
   const [range, setRange] = useState<"120d" | "250d" | "all">("120d");
   const [source, setSource] = useState<"release" | "draft">("release");
-  const [account, setAccount] = useState<AccountType>(urlAccount);
   const [showMA, setShowMA] = useState<boolean>(true);
   const [showBoll, setShowBoll] = useState<boolean>(false);
-
-  useEffect(() => {
-    setSelectedCode(urlCode);
-  }, [urlCode]);
-
-  useEffect(() => {
-    setAccount(urlAccount);
-  }, [urlAccount]);
 
   const accountSummaryQuery = useQuery({
     queryKey: queryKeys.admin.accountSummary(account),
     queryFn: ({ signal }) => fetchAdminAccountSummary(account, signal),
+    placeholderData: keepPreviousData,
     retry: false,
   });
 
@@ -75,17 +87,15 @@ export const DiagnosticsPage: React.FC = () => {
   const selectSymbol = (code: string) => {
     const cleaned = code.trim().toUpperCase();
     if (!cleaned) return;
-    setSelectedCode(cleaned);
     setSearchParams({ code: cleaned, account });
   };
-
-  const effectiveCode = selectedCode.trim().toUpperCase();
 
   const diagQuery = useQuery({
     queryKey: queryKeys.admin.diagnostics(effectiveCode, range, source, account),
     queryFn: ({ signal }) =>
       fetchAdminDiagnostics(effectiveCode, { range, source, account, signal }),
     enabled: Boolean(effectiveCode),
+    placeholderData: keepPreviousData,
     retry: false,
   });
 
@@ -130,28 +140,28 @@ export const DiagnosticsPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
-              {(["paper", "live"] as const).map((acct) => (
-                <button
-                  key={acct}
-                  type="button"
-                  onClick={() => {
-                    setAccount(acct);
-                    setSearchParams(
-                      effectiveCode ? { code: effectiveCode, account: acct } : { account: acct }
-                    );
-                  }}
-                  className={`rounded-md px-2.5 py-1 font-medium transition ${
-                    account === acct
-                      ? acct === "live"
-                        ? "bg-red-600 text-white"
-                        : "bg-white text-slate-900"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {acct === "paper" ? "模拟盘" : "实盘"}
-                </button>
-              ))}
+            <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+              {accountOptions.map((item) => {
+                const acct = item.account;
+                return (
+                  <button
+                    key={acct}
+                    type="button"
+                    onClick={() => {
+                      setSearchParams(
+                        effectiveCode ? { code: effectiveCode, account: acct } : { account: acct }
+                      );
+                    }}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      account === acct
+                        ? "bg-white text-slate-900"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {acct === "paper" ? "模拟盘" : item.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -224,7 +234,11 @@ export const DiagnosticsPage: React.FC = () => {
       )}
 
       {effectiveCode && data && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div
+          className={`grid grid-cols-1 gap-4 transition-opacity lg:grid-cols-12 ${
+            diagQuery.isPlaceholderData ? "opacity-60" : "opacity-100"
+          }`}
+        >
           <div className="space-y-4 lg:col-span-8">
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -266,13 +280,21 @@ export const DiagnosticsPage: React.FC = () => {
                 )}
               </div>
 
-              <DiagnosticsChartPanel
-                bars={allBars}
-                totalBars={data.total_bars}
-                signal={data.signal}
-                showMA={showMA}
-                showBoll={showBoll}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex h-[360px] items-center justify-center rounded-md border border-slate-100 bg-slate-50/70 text-xs text-slate-400">
+                    正在加载 K 线与技术指标图表组件...
+                  </div>
+                }
+              >
+                <DiagnosticsChartPanel
+                  bars={allBars}
+                  totalBars={data.total_bars}
+                  signal={data.signal}
+                  showMA={showMA}
+                  showBoll={showBoll}
+                />
+              </Suspense>
             </section>
           </div>
 

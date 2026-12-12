@@ -136,7 +136,11 @@ class ResearchServiceMixin:
             return None
         eff_cfg = self.config.resolve_effective_config(scoring_mode)
         fund_w = float(getattr(eff_cfg.strategy.weights, "fundamental_quality", 0.0))
-        need_pit = bool(eff_cfg.universe.use_float_mv_neutralize) or fund_w > 0.0
+        need_pit = (
+            bool(eff_cfg.universe.use_float_mv_neutralize)
+            or fund_w > 0.0
+            or eff_cfg.strategy.scoring_mode == "alpha_ml"
+        )
         if not need_pit:
             return None
         rows = self.db.list_pit_financials(codes=item_codes)

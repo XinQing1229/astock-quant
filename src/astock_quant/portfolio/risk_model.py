@@ -562,25 +562,49 @@ def build_portfolio_risk_snapshot(
         lookback=lookback,
     )
     weighted_beta = 0.0
-    for code, w_i in eq_weights.items():
-        beta_i = 1.0
-        if bars_by_code and code in bars_by_code and not bench_rets.empty:
-            sym_rets = _extract_causal_return_series(
-                bars_by_code.get(code),
-                as_of_date=as_of_date or None,
-                lookback=lookback,
+    if bars_by_code and not bench_rets.empty:
+        sym_ret_map: dict[str, pd.Series] = {}
+        for code in eq_weights:
+            if code in bars_by_code:
+                sr = _extract_causal_return_series(
+                    bars_by_code.get(code),
+                    as_of_date=as_of_date or None,
+                    lookback=lookback,
+                )
+                if not sr.empty:
+                    sym_ret_map[code] = sr
+        if sym_ret_map:
+            bench_aligned = bench_rets.tail(lookback)
+            bench_idx = bench_aligned.index
+            rm_full = bench_aligned.to_numpy(dtype=float)
+            codes_list = list(sym_ret_map.keys())
+            mat = np.column_stack(
+                [sym_ret_map[c].reindex(bench_idx).to_numpy(dtype=float) for c in codes_list]
             )
-            if not sym_rets.empty:
-                aligned = pd.concat([sym_rets, bench_rets], axis=1, join="inner").dropna().tail(lookback)
-                if len(aligned) >= 10:
-                    ri = aligned.iloc[:, 0].to_numpy(dtype=float)
-                    rm = aligned.iloc[:, 1].to_numpy(dtype=float)
-                    var_m = float(np.var(rm, ddof=1))
-                    if var_m > 1e-12:
-                        cov_im = float(np.cov(ri, rm, ddof=1)[0, 1])
-                        if math.isfinite(cov_im):
-                            beta_i = cov_im / var_m
-        weighted_beta += w_i * beta_i
+            valid = np.isfinite(mat) & np.isfinite(rm_full)[:, None]
+            counts = np.sum(valid, axis=0)
+            rm_mat = np.where(valid, rm_full[:, None], 0.0)
+            ri_mat = np.where(valid, mat, 0.0)
+            safe_cnt = np.maximum(counts, 1).astype(float)
+            mean_m = np.sum(rm_mat, axis=0) / safe_cnt
+            mean_i = np.sum(ri_mat, axis=0) / safe_cnt
+            dm = np.where(valid, rm_full[:, None] - mean_m[None, :], 0.0)
+            di = np.where(valid, mat - mean_i[None, :], 0.0)
+            ddof_den = np.maximum(counts - 1, 1).astype(float)
+            var_m_arr = np.sum(dm * dm, axis=0) / ddof_den
+            cov_im_arr = np.sum(di * dm, axis=0) / ddof_den
+            beta_by_code: dict[str, float] = {}
+            for idx_c, code in enumerate(codes_list):
+                if counts[idx_c] >= 10 and var_m_arr[idx_c] > 1e-12:
+                    b_val = float(cov_im_arr[idx_c] / var_m_arr[idx_c])
+                    if math.isfinite(b_val):
+                        beta_by_code[code] = b_val
+            for code, w_i in eq_weights.items():
+                weighted_beta += w_i * beta_by_code.get(code, 1.0)
+        else:
+            weighted_beta = sum(eq_weights.values())
+    else:
+        weighted_beta = sum(eq_weights.values())
 
     stress_pct = -0.05 * weighted_beta
     stress_amt = round(stress_pct * eff_equity, 2)

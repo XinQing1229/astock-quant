@@ -326,7 +326,7 @@ describe("P2 Admin Governance & Ops Smoke Tests", () => {
     mockAdminFetch();
     renderRoute("/admin/ledger");
 
-    expect(await screen.findByText("双账本运维中心")).toBeInTheDocument();
+    expect(await screen.findByText("模拟盘账本运维中心")).toBeInTheDocument();
     expect(await screen.findByText("SH600519")).toBeInTheDocument();
     expect(await screen.findByText("¥1380.000")).toBeInTheDocument();
   });

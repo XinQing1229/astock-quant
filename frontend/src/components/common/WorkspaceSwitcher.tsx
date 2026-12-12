@@ -9,6 +9,11 @@ interface WorkspaceSwitcherProps {
   adminTo?: string;
 }
 
+const preloadAdminEntry = () => {
+  void import("@/components/admin/AdminLayout");
+  void import("@/pages/admin/ReleaseCenterPage");
+};
+
 export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
   current,
   variant = "dark",
@@ -45,6 +50,8 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
         to={adminTo}
         data-testid="workspace-switch-admin"
         aria-current={current === "admin" ? "page" : undefined}
+        onMouseEnter={current === "front" ? preloadAdminEntry : undefined}
+        onFocus={current === "front" ? preloadAdminEntry : undefined}
         className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
           current === "admin" ? activeClass : inactiveClass
         }`}

@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { Suspense, lazy, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import {
   fetchFrontDecision,
@@ -9,8 +9,8 @@ import {
   type HoldingView,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
+import { normalizeAccountParam } from "@/lib/format";
 import { FrontLayout } from "@/components/front/FrontLayout";
-import { SymbolDetailDrawer } from "@/components/front/SymbolDetailDrawer";
 import {
   ReviewPnlSection,
   type DailyPnlBreakdownView,
@@ -21,17 +21,24 @@ import {
 } from "@/components/front/review/ReviewSignalDeltaSection";
 import { ReviewWatchlistSections } from "@/components/front/review/ReviewWatchlistSections";
 
+const SymbolDetailDrawer = lazy(() =>
+  import("@/components/front/SymbolDetailDrawer").then((m) => ({ default: m.SymbolDetailDrawer }))
+);
+
 export const ReviewPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType = searchParams.get("account") === "live" ? "live" : "paper";
+  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isPlaceholderData, error } = useQuery({
     queryKey: queryKeys.front.decision(account, "review"),
     queryFn: ({ signal }) => fetchFrontDecision(account, "review", signal),
+    placeholderData: keepPreviousData,
     retry: 1,
   });
+
+  const handleCloseDrawer = () => setSelectedSymbol(null);
 
   const precloseCached = queryClient.getQueryData<{ as_of_date?: string }>(
     queryKeys.front.decision(account, "preclose")
@@ -73,6 +80,8 @@ export const ReviewPage: React.FC = () => {
     <FrontLayout
       account={account}
       onAccountChange={(next) => setSearchParams({ account: next })}
+      accountLabel={data?.account_label}
+      autoFillMode={data?.auto_fill_mode}
       versionTag={data?.version_tag}
       asOfDate={data?.as_of_date}
       generatedAt={data?.generated_at}
@@ -133,7 +142,11 @@ export const ReviewPage: React.FC = () => {
       )}
 
       {data && (
-        <>
+        <div
+          className={`space-y-4 transition-opacity ${
+            isPlaceholderData ? "opacity-65" : "opacity-100"
+          }`}
+        >
           {pnl && (
             <ReviewPnlSection
               pnl={pnl}
@@ -156,15 +169,19 @@ export const ReviewPage: React.FC = () => {
             selectedSymbol={selectedSymbol}
             onSelectSymbol={setSelectedSymbol}
           />
-        </>
+        </div>
       )}
 
-      <SymbolDetailDrawer
-        code={selectedSymbol}
-        account={account}
-        mode="review"
-        onClose={() => setSelectedSymbol(null)}
-      />
+      {selectedSymbol && (
+        <Suspense fallback={null}>
+          <SymbolDetailDrawer
+            code={selectedSymbol}
+            account={account}
+            mode="review"
+            onClose={handleCloseDrawer}
+          />
+        </Suspense>
+      )}
     </FrontLayout>
   );
 };

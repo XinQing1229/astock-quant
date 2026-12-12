@@ -7,32 +7,119 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from astock_quant.config import FeeConfig
 from astock_quant.data.symbol import detect_asset_type, normalize_code
 from astock_quant.models import (
+    AccountMeta,
     AccountSummary,
     CashFlowRecord,
     CorporateAction,
+    PaperAccountComparisonRow,
     Position,
     TradeRecord,
 )
-from astock_quant.web_server.common import open_admin_service, validate_account
+from astock_quant.web_server.common import open_admin_service, open_db, validate_account
 from astock_quant.web_server.schemas import (
     AdjustCashRequest,
     AdminAccountSummaryResponse,
     ApplyPendingCARequest,
+    CreatePaperAccountRequest,
     ImportPositionRequest,
     ManualCARequest,
     NavPointDTO,
     RecordCashFlowRequest,
     RecordTradeRequest,
     ResetAccountRequest,
+    UpdateAccountConfigRequest,
 )
 
 router = APIRouter()
 
 
+@router.get("/accounts", response_model=list[AccountMeta])
+def list_admin_accounts(
+    request: Request,
+    include_archived: bool = Query(True),
+    account_type: Optional[str] = Query(None),
+) -> list[AccountMeta]:
+    svc = open_admin_service(request)
+    return svc.list_account_metas(
+        active_only=not include_archived,
+        account_type=account_type,
+    )
+
+
+@router.post("/accounts", response_model=AccountMeta)
+def create_admin_paper_account(
+    request: Request,
+    body: CreatePaperAccountRequest,
+) -> AccountMeta:
+    svc = open_admin_service(request)
+    try:
+        return svc.create_paper_account(
+            account=body.account,
+            label=body.label,
+            initial_capital=body.initial_capital,
+            strategy_key=body.strategy_key,
+            release_id=body.release_id,
+            profile_name=body.profile_name,
+            auto_fill_mode=body.auto_fill_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/accounts/compare", response_model=list[PaperAccountComparisonRow])
+def compare_admin_accounts(
+    request: Request,
+    include_archived: bool = Query(False),
+) -> list[PaperAccountComparisonRow]:
+    svc = open_admin_service(request)
+    return svc.compare_accounts(
+        include_archived=include_archived,
+    )
+
+
+@router.patch("/accounts/{account}", response_model=AccountMeta)
+def update_admin_account_config(
+    request: Request,
+    account: str,
+    body: UpdateAccountConfigRequest,
+) -> AccountMeta:
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
+    try:
+        return svc.update_account_config(
+            acct,
+            label=body.label,
+            strategy_key=body.strategy_key,
+            release_id=body.release_id,
+            profile_name=body.profile_name,
+            auto_fill_mode=body.auto_fill_mode,
+            status=body.status,
+            clear_strategy_key=body.clear_strategy_key,
+            clear_release_id=body.clear_release_id,
+            clear_profile_name=body.clear_profile_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/accounts/{account}")
+def delete_admin_paper_account(request: Request, account: str) -> dict[str, object]:
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
+    try:
+        deleted = svc.delete_paper_account(acct)
+        return {"account": acct, "deleted": deleted}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/accounts/{account}/summary", response_model=AdminAccountSummaryResponse)
 def get_admin_account_summary(request: Request, account: str) -> AdminAccountSummaryResponse:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     summary = svc.get_account_summary(acct)
     fees = svc.get_account_fees(acct)
     hard_stops = svc.compute_positions_hard_stops(summary.positions)
@@ -49,20 +136,22 @@ def list_admin_account_trades(
     account: str,
     limit: int = Query(200, ge=1, le=1000),
 ) -> list[TradeRecord]:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     return svc.list_trades(acct, limit=limit)
 
 
 @router.get("/accounts/{account}/nav", response_model=list[NavPointDTO])
 def list_admin_account_nav(request: Request, account: str) -> list[NavPointDTO]:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     df = svc.list_nav(acct)
     if df is None or df.empty:
         return []
     out: list[NavPointDTO] = []
-    for _, row in df.iterrows():
+    for row in df.to_dict(orient="records"):
         out.append(
             NavPointDTO(
                 trade_date=str(row.get("trade_date", "")),
@@ -84,15 +173,17 @@ def list_admin_account_cashflows(
     account: str,
     limit: int = Query(200, ge=1, le=1000),
 ) -> list[CashFlowRecord]:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     return svc.list_cash_flows(acct, limit=limit)
 
 
 @router.get("/accounts/{account}/pending-ca", response_model=list[CorporateAction])
 def list_admin_account_pending_ca(request: Request, account: str) -> list[CorporateAction]:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     return svc.list_pending_corporate_actions(acct)
 
 
@@ -102,8 +193,9 @@ def import_admin_account_position(
     account: str,
     body: ImportPositionRequest,
 ) -> Position:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         norm = normalize_code(body.code.strip())
         atype = body.asset_type or detect_asset_type(norm)
@@ -132,8 +224,9 @@ def adjust_admin_account_cash(
     account: str,
     body: AdjustCashRequest,
 ) -> AccountSummary:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         svc.adjust_cash(
             account=acct,
@@ -151,8 +244,9 @@ def record_admin_account_cashflow(
     account: str,
     body: RecordCashFlowRequest,
 ) -> CashFlowRecord:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         return svc.record_cash_flow(
             account=acct,
@@ -170,8 +264,9 @@ def record_admin_account_trade(
     account: str,
     body: RecordTradeRequest,
 ) -> TradeRecord:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         return svc.record_trade(
             account=acct,
@@ -196,8 +291,9 @@ def apply_admin_pending_ca(
     account: str,
     body: ApplyPendingCARequest,
 ) -> Position | None:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         return svc.apply_pending_corporate_action(
             account=acct,
@@ -214,8 +310,9 @@ def apply_admin_manual_ca(
     account: str,
     body: ManualCARequest,
 ) -> Position | None:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         return svc.apply_manual_corporate_action(
             account=acct,
@@ -235,8 +332,9 @@ def update_admin_account_fees(
     account: str,
     body: FeeConfig,
 ) -> FeeConfig:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         svc.update_account_fees(acct, body)
         return svc.get_account_fees(acct)
@@ -250,8 +348,9 @@ def reset_admin_account(
     account: str,
     body: ResetAccountRequest,
 ) -> AccountSummary:
-    acct = validate_account(account)
-    svc = open_admin_service(request)
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db)
     try:
         svc.reset_account(acct, initial_capital=body.initial_capital)
         return svc.get_account_summary(acct)

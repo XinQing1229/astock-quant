@@ -56,6 +56,12 @@ _REPORT_INDEX_CACHE: dict[tuple[str, str, str, int | None], _DecisionLookupIndex
 _REPORT_INDEX_MAX_ENTRIES = 16
 
 
+def clear_report_index_cache() -> None:
+    """Clear in-process decision report lookup cache (e.g. after DB restore)."""
+    with _REPORT_INDEX_LOCK:
+        _REPORT_INDEX_CACHE.clear()
+
+
 class DiagnosticsAndDtoServiceMixin:
     """Symbol diagnostics, hard-stop calculations, and front-desk DTO projections."""
 
@@ -201,9 +207,14 @@ class DiagnosticsAndDtoServiceMixin:
         top_n: int = 15,
     ) -> FrontDecisionDTO:
         """Project a full DecisionReport into a slim FrontDecisionDTO for front-desk consumption."""
-        from astock_quant.storage.releases import ReleaseRepository
+        from astock_quant.service import QuantService
+        from astock_quant.storage.releases import MissingActiveReleaseError, ReleaseRepository
 
-        active_rel_id = ReleaseRepository(self.db).get_active_release_id()
+        try:
+            expected_rel = QuantService.resolve_account_release(self.db, report.account)
+            active_rel_id: int | None = expected_rel.release_id
+        except MissingActiveReleaseError:
+            active_rel_id = ReleaseRepository(self.db).get_active_release_id()
         has_newer = bool(
             active_rel_id is not None
             and report.release_id is not None
@@ -339,6 +350,9 @@ class DiagnosticsAndDtoServiceMixin:
 
         return FrontDecisionDTO(
             account=report.account,
+            account_type=live_summary.account_type,
+            account_label=live_summary.label,
+            auto_fill_mode=live_summary.auto_fill_mode,
             mode=report.mode,
             strategy_key=self.strategy_key or self.config.strategy.scoring_mode,
             profile_name=report.profile_name,
@@ -819,7 +833,7 @@ class DiagnosticsAndDtoServiceMixin:
 
         scale = last_adj_factor
         bars: list[dict[str, Any]] = []
-        for _, row in sliced.iterrows():
+        for row in sliced.to_dict(orient="records"):
             o = self._safe_opt_float(float(row["adj_open"]) / scale, 4)
             h = self._safe_opt_float(float(row["adj_high"]) / scale, 4)
             l = self._safe_opt_float(float(row["adj_low"]) / scale, 4)

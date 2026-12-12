@@ -8,6 +8,7 @@ import type { AccountType, DecisionMode } from "./client";
  */
 export const queryKeys = {
   front: {
+    accounts: ["front-accounts"] as const,
     allDecisions: ["front-decision"] as const,
     decisionByAccount: (account: AccountType) => ["front-decision", account] as const,
     decision: (account: AccountType, mode: DecisionMode) =>
@@ -58,6 +59,9 @@ export const queryKeys = {
       source: "release" | "draft",
       account: AccountType
     ) => ["admin-diagnostics", code, range, source, account] as const,
+    accounts: ["admin-accounts"] as const,
+    accountsCompare: (includeArchived = false) =>
+      ["admin-accounts-compare", includeArchived] as const,
     accountSummary: (account: AccountType) => ["admin-account-summary", account] as const,
     accountTrades: (account: AccountType) => ["admin-account-trades", account] as const,
     accountCashflows: (account: AccountType) => ["admin-account-cashflows", account] as const,
@@ -71,9 +75,18 @@ export const queryKeys = {
  */
 export function invalidateAccountQueries(qc: QueryClient, account: AccountType): Promise<void[]> {
   return Promise.all([
+    qc.invalidateQueries({ queryKey: queryKeys.front.accounts }),
     qc.invalidateQueries({ queryKey: queryKeys.front.decisionByAccount(account) }),
-    qc.invalidateQueries({ queryKey: queryKeys.front.allSymbolDetails }),
-    qc.invalidateQueries({ queryKey: queryKeys.front.allSymbolSearches }),
+    qc.invalidateQueries({
+      queryKey: queryKeys.front.allSymbolDetails,
+      predicate: (query) => query.queryKey[2] === account,
+    }),
+    qc.invalidateQueries({
+      queryKey: queryKeys.front.allSymbolSearches,
+      predicate: (query) => query.queryKey[2] === account,
+    }),
+    qc.invalidateQueries({ queryKey: queryKeys.admin.accounts }),
+    qc.invalidateQueries({ queryKey: ["admin-accounts-compare"] }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.accountSummary(account) }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.accountTrades(account) }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.accountCashflows(account) }),
@@ -81,21 +94,36 @@ export function invalidateAccountQueries(qc: QueryClient, account: AccountType):
   ]);
 }
 
+export interface InvalidateReleaseOptions {
+  strategyKey?: string;
+  affectFront?: boolean;
+}
+
 /**
- * Invalidate release, draft, and front-desk decision queries after publishing
- * or rolling back a production release.
+ * Invalidate release, draft, and front-desk decision queries after saving, publishing,
+ * or rolling back a release. Scopes to a single strategy when strategyKey is provided.
  */
-export function invalidateReleaseQueries(qc: QueryClient): Promise<void[]> {
-  return Promise.all([
+export function invalidateReleaseQueries(
+  qc: QueryClient,
+  options?: InvalidateReleaseOptions
+): Promise<void[]> {
+  const strategyKey = options?.strategyKey;
+  const affectFront = options?.affectFront ?? true;
+  const tasks: Promise<void>[] = [
     qc.invalidateQueries({ queryKey: queryKeys.admin.strategies }),
-    qc.invalidateQueries({ queryKey: queryKeys.admin.draft }),
-    qc.invalidateQueries({ queryKey: queryKeys.admin.draftDiff }),
-    qc.invalidateQueries({ queryKey: queryKeys.admin.releases }),
-    qc.invalidateQueries({ queryKey: queryKeys.admin.releaseAudit }),
+    qc.invalidateQueries({ queryKey: queryKeys.admin.draftByStrategy(strategyKey) }),
+    qc.invalidateQueries({ queryKey: queryKeys.admin.draftDiffByStrategy(strategyKey) }),
+    qc.invalidateQueries({ queryKey: queryKeys.admin.releasesByStrategy(strategyKey) }),
+    qc.invalidateQueries({ queryKey: queryKeys.admin.releaseAuditByStrategy(strategyKey) }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.health }),
-    qc.invalidateQueries({ queryKey: queryKeys.front.allDecisions }),
-    qc.invalidateQueries({ queryKey: queryKeys.front.allSymbolDetails }),
-  ]);
+  ];
+  if (affectFront) {
+    tasks.push(
+      qc.invalidateQueries({ queryKey: queryKeys.front.allDecisions }),
+      qc.invalidateQueries({ queryKey: queryKeys.front.allSymbolDetails })
+    );
+  }
+  return Promise.all(tasks);
 }
 
 /**

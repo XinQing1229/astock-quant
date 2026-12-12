@@ -27,9 +27,11 @@ class MLAlphaModel(BaseAlphaModel):
     """Strictly causal rolling LightGBM + Ridge excess-return model."""
 
     def required_history_bars(self, config) -> int:
-        base_floor = int(getattr(config.strategy, "min_history_bars", 65)) + 60
-        train_win = int(getattr(config.strategy, "ml_train_window_days", 500) or 750)
-        horizon = max(1, int(getattr(config.strategy, "ml_horizon_days", 10)))
+        strat = config.strategy
+        ml_ov = (getattr(strat, "model_overrides", None) or {}).get("alpha_ml") or {}
+        base_floor = int(getattr(strat, "min_history_bars", 65)) + 60
+        train_win = int(ml_ov.get("ml_train_window_days", getattr(strat, "ml_train_window_days", 500)) or 750)
+        horizon = max(1, int(ml_ov.get("ml_horizon_days", getattr(strat, "ml_horizon_days", 10))))
         return max(base_floor, train_win + horizon + 150)
 
     def compute_equity_z(self, ctx: AlphaContext) -> EquityAlphaResult:
@@ -51,14 +53,34 @@ class MLAlphaModel(BaseAlphaModel):
         strat = ctx.config.strategy
         ml_ov = (getattr(strat, "model_overrides", None) or {}).get("alpha_ml") or {}
         feat_panels = dict(ctx.equity_atomic_z)
-        if bool(ml_ov.get("ml_exclude_risk_style", False)):
+        feature_subset = str(ml_ov.get("ml_feature_subset", "all") or "all").strip().lower()
+        if feature_subset == "core_active_pit":
             from astock_quant.strategy.factors import FACTOR_REGISTRY
 
-            feat_panels = {
+            filtered = {
+                k: v
+                for k, v in feat_panels.items()
+                if FACTOR_REGISTRY.has(k)
+                and (
+                    FACTOR_REGISTRY.get(k).status == "active"
+                    or (
+                        FACTOR_REGISTRY.get(k).family == "fundamental_quality"
+                        and k != "earnings_surprise_pos"
+                    )
+                )
+            }
+            if filtered:
+                feat_panels = filtered
+        elif feature_subset == "no_risk_style" or bool(ml_ov.get("ml_exclude_risk_style", False)):
+            from astock_quant.strategy.factors import FACTOR_REGISTRY
+
+            filtered = {
                 k: v
                 for k, v in feat_panels.items()
                 if not (FACTOR_REGISTRY.has(k) and FACTOR_REGISTRY.get(k).status == "risk_style")
             }
+            if filtered:
+                feat_panels = filtered
 
         ml_out = run_rolling_ml_alpha(
             feature_panels=feat_panels,
@@ -90,6 +112,8 @@ class MLAlphaModel(BaseAlphaModel):
             head_focused_ranker=bool(
                 ml_ov.get("ml_head_focused_ranker", getattr(strat, "ml_head_focused_ranker", True))
             ),
+            vol_adjust_label=bool(ml_ov.get("ml_vol_adjust_label", False)),
+            ridge_alpha_per_row=ml_ov.get("ml_ridge_alpha_per_row"),
         )
         comp = ml_out.pred_z.where(ml_out.pred_z.notna(), static_fallback)
         return EquityAlphaResult(

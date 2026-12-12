@@ -13,10 +13,8 @@ export interface ResearchResultPanelsProps {
   resultsByTab: Record<string, Record<string, unknown>>;
 }
 
-export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = ({
-  activeTab,
-  resultsByTab,
-}) => {
+export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = React.memo(
+  ({ activeTab, resultsByTab }) => {
   const currentResult = resultsByTab[activeTab];
 
   const backtestEquityOption = useMemo(
@@ -227,4 +225,6 @@ export const ResearchResultPanels: React.FC<ResearchResultPanelsProps> = ({
       )}
     </section>
   );
-};
+});
+
+ResearchResultPanels.displayName = "ResearchResultPanels";

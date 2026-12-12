@@ -70,9 +70,9 @@ def _get_service(use_draft: bool = False) -> QuantService:
 
 @app.command("init")
 def cmd_init(
-    no_seed: bool = typer.Option(False, "--no-seed", help="不写入默认自选池，仅初始化数据库与双账本"),
+    no_seed: bool = typer.Option(False, "--no-seed", help="不写入默认自选池，仅初始化数据库与模拟盘账本"),
 ) -> None:
-    """初始化本地 SQLite 数据库、双账本（模拟盘 20万 / 实盘 10万）、默认自选池及初始生产发布 v1。"""
+    """初始化本地 SQLite 数据库、默认模拟盘账本（20万）、默认自选池及初始生产发布 v1。"""
     from astock_quant.config import load_infra_config
     from astock_quant.storage.db import QuantDB
     from astock_quant.storage.migrations import bootstrap_initial_release
@@ -94,7 +94,7 @@ def cmd_init(
     ]
     console.print(Panel("\n".join(lines), title="[bold green]工作区初始化完成[/bold green]", border_style="green"))
 
-    acct_table = Table(title="双账本初始状态", box=box.ROUNDED, header_style="bold cyan")
+    acct_table = Table(title="模拟盘账本初始状态", box=box.ROUNDED, header_style="bold cyan")
     acct_table.add_column("账本ID", style="cyan")
     acct_table.add_column("名称")
     acct_table.add_column("初始本金", justify="right")
@@ -178,7 +178,7 @@ def _run_decision_cmd(
 
 @app.command("review")
 def cmd_review(
-    account: str = typer.Option("paper", "--account", "-a", help="账本名称 (paper / live)"),
+    account: str = typer.Option("paper", "--account", "-a", help="模拟盘账本名称（默认 paper）"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风险档位 (aggressive / balanced / defensive)"),
     notify: bool = typer.Option(False, "--notify", help="同时推送决策简报到已配置的 Webhook"),
     save_md: Optional[Path] = typer.Option(None, "--save-md", help="将决策简报保存为 Markdown 文件"),
@@ -197,11 +197,11 @@ def cmd_review(
 
 @app.command("preclose")
 def cmd_preclose(
-    account: str = typer.Option("paper", "--account", "-a", help="账本名称 (paper / live)"),
+    account: str = typer.Option("paper", "--account", "-a", help="模拟盘账本名称（默认 paper）"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风险档位 (aggressive / balanced / defensive)"),
     notify: bool = typer.Option(False, "--notify", help="同时推送决策简报到已配置的 Webhook"),
     save_md: Optional[Path] = typer.Option(None, "--save-md", help="将决策简报保存为 Markdown 文件"),
-    dual: bool = typer.Option(False, "--dual", help="单次拉取实时行情并同时生成 paper 与 live 双账本决策"),
+    dual: bool = typer.Option(False, "--dual", help="单次拉取实时行情并同时生成全部活跃模拟盘决策"),
 ) -> None:
     """14:30 尾盘实时确认：拼接盘中实时行情生成带 L1 限价建议的可执行买卖清单。"""
     if not dual:
@@ -210,15 +210,15 @@ def cmd_preclose(
 
     service = _get_service()
     try:
-        with console.status("[bold cyan]正在单次拉取盘口快照并生成双账本尾盘决策...[/bold cyan]"):
+        with console.status("[bold cyan]正在单次拉取盘口快照并生成多模拟盘尾盘决策...[/bold cyan]"):
             reports = service.generate_dual_decisions(
-                accounts=["paper", "live"],
+                accounts=None,
                 mode="preclose",
                 profile_name=profile,
                 notify=False,
             )
     except Exception as exc:
-        console.print(f"[bold red]生成双账本决策失败：{exc}[/bold red]")
+        console.print(f"[bold red]生成多模拟盘决策失败：{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
 
     for acct_name, rep in reports.items():
@@ -230,26 +230,27 @@ def cmd_preclose(
         from astock_quant.notify.webhook import send_webhook
 
         rep_date = next(iter(reports.values())).as_of_date if reports else date.today().isoformat()
-        ok, msg = send_webhook(service.config.notify, f"AStock Quant 尾盘确认 (paper+live | {rep_date})", md)
+        acct_tag = "+".join(reports.keys()) or "paper"
+        ok, msg = send_webhook(service.config.notify, f"AStock Quant 尾盘确认 ({acct_tag} | {rep_date})", md)
         console.print(f"[{'green' if ok else 'yellow'}]Webhook 推送：{'成功' if ok else '未完成'} ({msg})[/{'green' if ok else 'yellow'}]")
     if save_md is not None:
         save_md.parent.mkdir(parents=True, exist_ok=True)
         save_md.write_text(md, encoding="utf-8")
-        console.print(f"[green]已导出双账本 Markdown 简报至：{save_md}[/green]")
+        console.print(f"[green]已导出多模拟盘 Markdown 简报至：{save_md}[/green]")
 
 
 @app.command("daily")
 def cmd_daily(
     slot: str = typer.Option(..., "--slot", help="每日工作流时段：preclose (14:30) 或 review (15:35)"),
-    account: str = typer.Option("paper,live", "--account", "-a", help="目标账本（逗号分隔，默认 paper,live）"),
+    account: Optional[str] = typer.Option(None, "--account", "-a", help="目标模拟盘账本（逗号分隔，留空为全部活跃模拟盘）"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风险档位"),
     run_date: Optional[str] = typer.Option(None, "--date", help="指定运行日期 YYYY-MM-DD（默认今日）"),
     no_notify: bool = typer.Option(False, "--no-notify", help="仅生成并持久化报告，不触发 Webhook 推送"),
     force: bool = typer.Option(False, "--force", help="强制执行（跳过非交易日门禁与同日防重锁）"),
 ) -> None:
-    """每日自动化工作流入口（交易日门禁 + 日线/分红同步 + 双账本生成 + 推送）。"""
+    """每日自动化工作流入口（交易日门禁 + 日线/分红同步 + 模拟盘决策生成 + 推送）。"""
     service = _get_service()
-    accounts = [a.strip() for a in account.split(",") if a.strip()] or ["paper", "live"]
+    accounts = [a.strip() for a in account.split(",") if a.strip()] if account else None
     try:
         with console.status(f"[bold cyan]正在执行每日自动工作流 ({slot})...[/bold cyan]"):
             res = service.run_daily_workflow(
@@ -298,7 +299,7 @@ def cmd_daily(
 
 @app.command("conditional-orders")
 def cmd_conditional_orders(
-    account: str = typer.Option("paper", "--account", "-a", help="账本名称 (paper / live)"),
+    account: str = typer.Option("paper", "--account", "-a", help="模拟盘账本名称（默认 paper）"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="风险档位 (aggressive / balanced / defensive)"),
     export: Optional[Path] = typer.Option(None, "--export", help="将条件单导出为 CSV 文件"),
     md_export: Optional[Path] = typer.Option(None, "--md-export", help="将条件单导出为 Markdown 文件"),

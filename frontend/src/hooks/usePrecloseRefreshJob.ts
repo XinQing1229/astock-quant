@@ -11,39 +11,76 @@ import { queryKeys } from "@/api/queryKeys";
 
 export function usePrecloseRefreshJob(account: AccountType) {
   const queryClient = useQueryClient();
-  const [activeJob, setActiveJob] = useState<AsyncJobRecord | null>(null);
-  const [refreshError, setRefreshError] = useState<string>("");
+  const [jobState, setJobState] = useState<{
+    account: AccountType;
+    job: AsyncJobRecord | null;
+    error: string;
+  }>({ account, job: null, error: "" });
   const unsubRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
+  const accountRef = useRef<AccountType>(account);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      unsubRef.current?.();
+      unsubRef.current = null;
+    };
+  }, []);
 
   const attachJobStream = useCallback(
     (job: AsyncJobRecord, targetAccount: AccountType) => {
+      if (!mountedRef.current || accountRef.current !== targetAccount) return;
       unsubRef.current?.();
       unsubRef.current = null;
-      setActiveJob(job);
       if (job.status === "succeeded") {
+        setJobState({ account: targetAccount, job, error: "" });
         void queryClient.invalidateQueries({
           queryKey: queryKeys.front.decision(targetAccount, "preclose"),
         });
         return;
       }
       if (job.status === "failed" || job.status === "cancelled") {
-        setRefreshError(job.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。");
+        setJobState({
+          account: targetAccount,
+          job,
+          error: job.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。",
+        });
         return;
       }
+      setJobState({ account: targetAccount, job, error: "" });
       unsubRef.current = subscribeJobEvents(
         job.job_id,
         (nextJob) => {
-          setActiveJob(nextJob);
+          if (!mountedRef.current || accountRef.current !== targetAccount) return;
           if (nextJob.status === "succeeded") {
+            setJobState({ account: targetAccount, job: nextJob, error: "" });
             void queryClient.invalidateQueries({
               queryKey: queryKeys.front.decision(targetAccount, "preclose"),
             });
           } else if (nextJob.status === "failed" || nextJob.status === "cancelled") {
-            setRefreshError(nextJob.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。");
+            setJobState({
+              account: targetAccount,
+              job: nextJob,
+              error: nextJob.error_message || "14:30 盘口刷新失败，已保留上一份有效快照。",
+            });
+          } else {
+            setJobState((prev) => ({
+              account: targetAccount,
+              job: nextJob,
+              error: prev.account === targetAccount ? prev.error : "",
+            }));
           }
         },
         (err) => {
-          setRefreshError(`进度连接异常：${err.message}`);
+          if (!mountedRef.current || accountRef.current !== targetAccount) return;
+          setJobState((prev) => ({
+            account: targetAccount,
+            job: prev.account === targetAccount ? prev.job : null,
+            error: `进度连接异常：${err.message}`,
+          }));
         }
       );
     },
@@ -52,10 +89,10 @@ export function usePrecloseRefreshJob(account: AccountType) {
 
   useEffect(() => {
     let cancelled = false;
+    accountRef.current = account;
+    requestSeqRef.current += 1;
     unsubRef.current?.();
     unsubRef.current = null;
-    setActiveJob(null);
-    setRefreshError("");
 
     void fetchActivePrecloseRefresh(account, "preclose")
       .then((runningJob) => {
@@ -74,11 +111,24 @@ export function usePrecloseRefreshJob(account: AccountType) {
   }, [account, attachJobStream]);
 
   const triggerRefresh = useCallback(async () => {
-    setRefreshError("");
+    const targetAccount = account;
+    const seq = (requestSeqRef.current += 1);
+    setJobState((prev) => ({
+      account: targetAccount,
+      job: prev.account === targetAccount ? prev.job : null,
+      error: "",
+    }));
     unsubRef.current?.();
     unsubRef.current = null;
     try {
-      const res = await triggerPrecloseRefresh(account);
+      const res = await triggerPrecloseRefresh(targetAccount);
+      if (
+        !mountedRef.current ||
+        accountRef.current !== targetAccount ||
+        requestSeqRef.current !== seq
+      ) {
+        return;
+      }
       attachJobStream(
         {
           job_id: res.job_id,
@@ -90,12 +140,26 @@ export function usePrecloseRefreshJob(account: AccountType) {
           error_message: "",
           created_at: new Date().toISOString(),
         },
-        account
+        targetAccount
       );
     } catch (err) {
-      setRefreshError(err instanceof Error ? err.message : "提交 14:30 刷新任务失败");
+      if (
+        !mountedRef.current ||
+        accountRef.current !== targetAccount ||
+        requestSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setJobState((prev) => ({
+        account: targetAccount,
+        job: prev.account === targetAccount ? prev.job : null,
+        error: err instanceof Error ? err.message : "提交 14:30 刷新任务失败",
+      }));
     }
   }, [account, attachJobStream]);
+
+  const activeJob = jobState.account === account ? jobState.job : null;
+  const refreshError = jobState.account === account ? jobState.error : "";
 
   const isRefreshing =
     activeJob !== null && (activeJob.status === "queued" || activeJob.status === "running");

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { type AccountType, type FeeConfig, updateAdminAccountFees } from "@/api/client";
 
@@ -27,11 +27,13 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
   onSuccess,
   onError,
 }) => {
-  const [feesForm, setFeesForm] = useState<FeeConfig>(fees ?? DEFAULT_FEES);
+  const [draft, setDraft] = useState<{ sourceFees: FeeConfig | undefined; form: FeeConfig }>({
+    sourceFees: fees,
+    form: fees ?? DEFAULT_FEES,
+  });
 
-  useEffect(() => {
-    if (fees) setFeesForm(fees);
-  }, [fees]);
+  const feesForm = draft.sourceFees === fees ? draft.form : (fees ?? DEFAULT_FEES);
+  const updateForm = (next: FeeConfig) => setDraft({ sourceFees: fees, form: next });
 
   const feesMut = useMutation({
     mutationFn: () => updateAdminAccountFees(account, feesForm),
@@ -49,7 +51,7 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
             step="0.00001"
             value={feesForm.stock_commission_rate ?? 0}
             onChange={(e) =>
-              setFeesForm({
+              updateForm({
                 ...feesForm,
                 stock_commission_rate: parseFloat(e.target.value),
               })
@@ -64,7 +66,7 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
             step="0.5"
             value={feesForm.stock_min_commission ?? 0}
             onChange={(e) =>
-              setFeesForm({
+              updateForm({
                 ...feesForm,
                 stock_min_commission: parseFloat(e.target.value),
               })
@@ -79,7 +81,7 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
             step="0.0001"
             value={feesForm.stock_stamp_duty_rate ?? 0}
             onChange={(e) =>
-              setFeesForm({
+              updateForm({
                 ...feesForm,
                 stock_stamp_duty_rate: parseFloat(e.target.value),
               })
@@ -94,7 +96,7 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
             step="0.00001"
             value={feesForm.etf_commission_rate ?? 0}
             onChange={(e) =>
-              setFeesForm({
+              updateForm({
                 ...feesForm,
                 etf_commission_rate: parseFloat(e.target.value),
               })
@@ -106,7 +108,7 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
           <input
             type="checkbox"
             checked={Boolean(feesForm.etf_exempt_min5)}
-            onChange={(e) => setFeesForm({ ...feesForm, etf_exempt_min5: e.target.checked })}
+            onChange={(e) => updateForm({ ...feesForm, etf_exempt_min5: e.target.checked })}
             className="accent-slate-900"
           />
           <span>ETF 免五</span>

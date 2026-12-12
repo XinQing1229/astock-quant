@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { SchemaForm } from "@/components/admin/SchemaForm";
 import { ReleaseDiffAndPublishCard } from "@/components/admin/release/ReleaseDiffAndPublishCard";
@@ -16,13 +16,28 @@ export const ReleaseCenterPage: React.FC = () => {
   const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
   const [confirmAction, setConfirmAction] = useState<
     | { kind: "reset_draft" }
-    | { kind: "rollback"; releaseId: number; versionTag: string }
+    | { kind: "rollback"; releaseId: number; versionTag: string; note: string }
     | { kind: "activate_strategy"; strategyKey: string; label: string; versionTag: string }
     | { kind: "switch_strategy"; strategyKey: string; label: string }
     | null
   >(null);
 
   const ws = useReleaseDraftWorkspace({ showSuccess, showError });
+  const { mutate: publishRelease } = ws.publishMut;
+
+  const handlePublish = useCallback(
+    (note: string) => {
+      publishRelease(note);
+    },
+    [publishRelease]
+  );
+
+  const handleRequestRollback = useCallback(
+    (releaseId: number, versionTag: string, note: string) => {
+      setConfirmAction({ kind: "rollback", releaseId, versionTag, note });
+    },
+    []
+  );
 
   const strategyGroups = useMemo(
     () =>
@@ -32,8 +47,15 @@ export const ReleaseCenterPage: React.FC = () => {
           fields: g.fields.filter((f) => f !== "scoring_mode"),
         }))
         .filter((g) => g.fields.length > 0),
-    [ws.schema],
+    [ws.schema]
   );
+
+  const riskProfileGroups = useMemo(
+    () => ws.schema?.ui_schema.risk_profile?.groups ?? [],
+    [ws.schema]
+  );
+
+  const universeGroups = useMemo(() => ws.schema?.ui_schema.universe?.groups ?? [], [ws.schema]);
 
   useEffect(() => {
     if (location.hash === "#release-diff") {
@@ -88,7 +110,7 @@ export const ReleaseCenterPage: React.FC = () => {
           if (action.kind === "reset_draft") {
             ws.resetDraftMut.mutate();
           } else if (action.kind === "rollback") {
-            ws.rollbackMut.mutate(action.releaseId);
+            ws.rollbackMut.mutate({ releaseId: action.releaseId, note: action.note });
           } else if (action.kind === "switch_strategy") {
             ws.setSelectedStrategyKey(action.strategyKey);
           } else {
@@ -329,7 +351,7 @@ export const ReleaseCenterPage: React.FC = () => {
             {ws.profilesLocal[ws.selectedProfile] && (
               <SchemaForm
                 jsonSchema={ws.schema.sections.risk_profile?.json_schema}
-                groups={ws.schema.ui_schema.risk_profile?.groups ?? []}
+                groups={riskProfileGroups}
                 value={ws.profilesLocal[ws.selectedProfile]}
                 changedFields={ws.profileDiff.changed}
                 baselineValues={ws.profileDiff.base}
@@ -342,7 +364,7 @@ export const ReleaseCenterPage: React.FC = () => {
         {ws.schema && activeTab === "universe" && (
           <SchemaForm
             jsonSchema={ws.schema.sections.universe?.json_schema}
-            groups={ws.schema.ui_schema.universe?.groups ?? []}
+            groups={universeGroups}
             value={ws.universeLocal}
             changedFields={ws.universeDiff.changed}
             baselineValues={ws.universeDiff.base}
@@ -356,21 +378,17 @@ export const ReleaseCenterPage: React.FC = () => {
         isActiveStrategy={Boolean(ws.selectedStrategyLine?.is_active_strategy)}
         diff={ws.diff}
         dirty={ws.dirty}
-        publishNote={ws.publishNote}
-        onPublishNoteChange={ws.setPublishNote}
+        resetToken={ws.publishResetToken}
         publishPending={ws.publishMut.isPending}
-        onPublish={() => ws.publishMut.mutate()}
+        onPublish={handlePublish}
       />
 
       <ReleaseHistoryCards
         releases={ws.releases}
         auditEntries={ws.auditEntries}
-        rollbackNote={ws.rollbackNote}
-        onRollbackNoteChange={ws.setRollbackNote}
+        resetToken={ws.rollbackResetToken}
         rollbackPending={ws.rollbackMut.isPending}
-        onRequestRollback={(releaseId, versionTag) =>
-          setConfirmAction({ kind: "rollback", releaseId, versionTag })
-        }
+        onRequestRollback={handleRequestRollback}
       />
 
       {/* Sticky Save Bar when local form edits are unsaved */}

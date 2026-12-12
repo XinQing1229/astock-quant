@@ -406,6 +406,47 @@ class TradeRecord(BaseModel):
     release_id: int | None = None
 
 
+class AccountMeta(BaseModel):
+    account: str
+    label: str
+    account_type: str = "paper"
+    strategy_key: str | None = None  # None = follow global active_strategy_key
+    release_id: int | None = None  # None = follow strategy's active release
+    profile_name: str | None = None  # None = follow strategy's default active_profile
+    auto_fill_mode: str = "manual"  # "manual" | "preclose_ref" | "review_close"
+    status: str = "active"  # "active" | "archived"
+    initial_capital: float = 200000.0
+    cash: float = 200000.0
+    total_shares: float = 200000.0
+    resolved_strategy_key: str = ""
+    resolved_release_id: int | None = None
+    resolved_version_tag: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class PaperAccountComparisonRow(BaseModel):
+    account: str
+    label: str
+    account_type: str = "paper"
+    strategy_key: str = ""
+    version_tag: str = ""
+    profile_name: str = ""
+    auto_fill_mode: str = "manual"
+    status: str = "active"
+    initial_capital: float = 0.0
+    total_equity: float = 0.0
+    unit_nav: float = 1.0
+    total_pnl: float = 0.0
+    total_pnl_pct: float = 0.0
+    max_drawdown: float = 0.0
+    position_ratio: float = 0.0
+    position_count: int = 0
+    trade_count: int = 0
+    soak_days: int = 0
+    latest_nav_date: str = ""
+
+
 class AccountSummary(BaseModel):
     account: str
     label: str
@@ -419,6 +460,12 @@ class AccountSummary(BaseModel):
     total_shares: float = 0.0
     unit_nav: float = 1.0
     net_cash_flow: float = 0.0
+    account_type: str = "paper"
+    strategy_key: str | None = None
+    release_id: int | None = None
+    profile_name: str | None = None
+    auto_fill_mode: str = "manual"
+    status: str = "active"
     positions: list[Position] = Field(default_factory=list)
 
 
@@ -1319,6 +1366,9 @@ class FrontSymbolDetailDTO(BaseModel):
 
 class FrontDecisionDTO(BaseModel):
     account: str
+    account_type: str = "paper"
+    account_label: str = ""
+    auto_fill_mode: str = "manual"
     mode: str
     strategy_key: str = ""
     profile_name: str = ""

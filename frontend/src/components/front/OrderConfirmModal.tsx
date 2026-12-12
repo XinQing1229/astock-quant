@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useId, useState } from "react";
 import { X, AlertTriangle, CheckCircle2, Ban, RefreshCw } from "lucide-react";
 import {
   ApiError,
@@ -27,8 +27,11 @@ interface OrderConfirmModalProps {
   onSuccess: () => void;
 }
 
-export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
-  open,
+interface OrderConfirmModalInnerProps extends Omit<OrderConfirmModalProps, "open" | "order"> {
+  order: ActionableOrderView;
+}
+
+const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
   mode = "confirm",
   account,
   tradeDate,
@@ -41,34 +44,18 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const [sharesInput, setSharesInput] = useState<string>("0");
-  const [priceInput, setPriceInput] = useState<string>("");
+  const initialSuggestedPrice = Number(order.suggested_limit_price || order.ref_price || 0);
+  const [sharesInput, setSharesInput] = useState<string>(() =>
+    String(Math.max(0, order.remaining_shares ?? 0))
+  );
+  const [priceInput, setPriceInput] = useState<string>(() =>
+    initialSuggestedPrice > 0 ? String(initialSuggestedPrice) : ""
+  );
   const [note, setNote] = useState<string>("");
-  const [liveConfirmed, setLiveConfirmed] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>("");
-  const [batchUuid, setBatchUuid] = useState<string>(() => createBatchUuid());
-
-  const orderCode = order?.code;
-  const orderSide = order?.side;
-  const orderRemainingShares = order?.remaining_shares ?? 0;
-  const orderSuggestedPrice = Number(order?.suggested_limit_price || order?.ref_price || 0);
-
-  // Reset form state and generate a fresh idempotency batch UUID whenever modal opens for an order
-  useEffect(() => {
-    if (!open || !orderCode) return;
-    setSharesInput(String(Math.max(0, orderRemainingShares)));
-    setPriceInput(orderSuggestedPrice > 0 ? String(orderSuggestedPrice) : "");
-    setNote("");
-    setLiveConfirmed(false);
-    setSubmitting(false);
-    setErrorMsg("");
-    setBatchUuid(createBatchUuid());
-  }, [open, mode, orderCode, orderSide, orderRemainingShares, orderSuggestedPrice]);
-
-  if (!open || !order) return null;
-
-  const isLive = account === "live";
+  const [batchUuid] = useState<string>(() => createBatchUuid());
+  const titleId = useId();
   const isBuy = order.side === "BUY";
   const isSkipMode = mode === "skip";
   const parsedShares = Number.parseInt(sharesInput, 10);
@@ -105,9 +92,6 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
     }
     if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
       return "成交均价必须大于 0。";
-    }
-    if (isLive && !liveConfirmed) {
-      return "请先勾选确认本次记账归属 LIVE 实盘账本。";
     }
     return "";
   })();
@@ -172,26 +156,18 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
 
   return (
     <Dialog
-      open={open && Boolean(order)}
+      open
       onClose={onClose}
       closeDisabled={submitting}
       testId="order-confirm-modal"
+      ariaLabelledBy={titleId}
     >
-      <div
-        className={`flex items-center justify-between px-5 py-4 ${
-          isLive && !isSkipMode ? "bg-red-600 text-white" : "bg-slate-800 text-white"
-        }`}
-      >
+      <div className="flex items-center justify-between bg-slate-800 px-5 py-4 text-white">
         <div>
           <div className="text-xs font-bold uppercase tracking-wider opacity-90">
-            {isLive
-              ? isSkipMode
-                ? "LIVE 实盘账本 · 跳过建议"
-                : "LIVE 实盘账本 · 二次锁定确认"
-              : "PAPER 模拟盘账本"}{" "}
-            · {versionTag}
+            PAPER 模拟盘账本 · {versionTag}
           </div>
-          <h3 className="mt-0.5 text-lg font-bold">
+          <h3 id={titleId} className="mt-0.5 text-lg font-bold">
             {isSkipMode
               ? `跳过${isBuy ? "买入" : "卖出"}建议`
               : isBuy
@@ -317,21 +293,6 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
               />
             </label>
 
-            {isLive && (
-              <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900">
-                <input
-                  type="checkbox"
-                  checked={liveConfirmed}
-                  onChange={(e) => setLiveConfirmed(e.target.checked)}
-                  data-testid="live-lock-checkbox"
-                  className="mt-0.5"
-                />
-                <span>
-                  我已核对券商 App 实际成交，确认记入 <strong>LIVE 实盘账本</strong>（幂等批次{" "}
-                  <code className="font-mono">{batchUuid.slice(0, 8)}</code>）。
-                </span>
-              </label>
-            )}
 
             {validationError && (
               <div
@@ -381,4 +342,10 @@ export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({
       </div>
     </Dialog>
   );
+};
+
+export const OrderConfirmModal: React.FC<OrderConfirmModalProps> = ({ open, order, ...rest }) => {
+  if (!open || !order) return null;
+  const modalKey = `${order.code}:${order.side}:${rest.mode ?? "confirm"}:${order.remaining_shares}:${order.suggested_limit_price ?? order.ref_price ?? ""}`;
+  return <OrderConfirmModalInner key={modalKey} order={order} {...rest} />;
 };

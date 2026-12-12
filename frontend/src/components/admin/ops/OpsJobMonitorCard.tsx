@@ -9,7 +9,7 @@ export interface OpsJobMonitorCardProps {
 
 type JobFilter = "all" | "active" | "failed" | "succeeded";
 
-export const OpsJobMonitorCard: React.FC<OpsJobMonitorCardProps> = ({ jobs, onCancelJob }) => {
+export const OpsJobMonitorCard: React.FC<OpsJobMonitorCardProps> = React.memo(({ jobs, onCancelJob }) => {
   const [statusFilter, setStatusFilter] = useState<JobFilter>("all");
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
 
@@ -188,4 +188,4 @@ export const OpsJobMonitorCard: React.FC<OpsJobMonitorCardProps> = ({ jobs, onCa
       </div>
     </section>
   );
-};
+});

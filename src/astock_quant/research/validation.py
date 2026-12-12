@@ -99,10 +99,14 @@ def run_walk_forward_validation(
     # Pre-extract benchmark full-span adj_close for exact cross-window yearly/overall benchmark return
     bench_series: dict[str, float] = {}
     if not prepared.bench_df.empty:
-        for _, r in prepared.bench_df.iterrows():
-            px = float(r.get("adj_close") or r.get("raw_close") or 0.0)
+        bdf = prepared.bench_df
+        td_col = bdf["trade_date"].astype(str).tolist()
+        adj_col = bdf["adj_close"].tolist() if "adj_close" in bdf.columns else [None] * len(td_col)
+        raw_col = bdf["raw_close"].tolist() if "raw_close" in bdf.columns else [None] * len(td_col)
+        for td, ac, rc in zip(td_col, adj_col, raw_col):
+            px = float(ac or rc or 0.0)
             if px > 0.0:
-                bench_series[str(r["trade_date"])] = px
+                bench_series[td] = px
 
     # Compute initial in-sample reference Sharpe on calendar[:train_days] for OOS/IS decay guard
     is_sharpe_ratio: float | None = None

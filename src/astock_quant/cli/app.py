@@ -11,11 +11,11 @@ from astock_quant.service import QuantService
 console = Console()
 
 app = typer.Typer(
-    help="AStock Quant — A股自选股/ETF 量化决策与双账本工具",
+    help="AStock Quant — A股自选股/ETF 量化决策与模拟盘工具",
     no_args_is_help=True,
 )
 watchlist_app = typer.Typer(help="管理自选股/ETF观察池", no_args_is_help=True)
-account_app = typer.Typer(help="管理模拟盘/实盘双账本与持仓校准", no_args_is_help=True)
+account_app = typer.Typer(help="管理模拟盘账本与持仓校准", no_args_is_help=True)
 trade_app = typer.Typer(help="录入与查询成交流水", no_args_is_help=True)
 data_app = typer.Typer(help="数据质量巡检、回填、在线热备与导出", no_args_is_help=True)
 ops_app = typer.Typer(help="日常运维自检与未成交提醒（fail-closed）", no_args_is_help=True)

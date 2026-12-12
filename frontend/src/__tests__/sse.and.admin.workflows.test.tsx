@@ -121,7 +121,7 @@ describe("SSE Fallback & Admin Write Workflows", () => {
     }
   });
 
-  it("initializes LedgerPage on live account from URL and submits manual trade", async () => {
+  it("normalizes legacy ?account=live to paper on LedgerPage and submits manual trade", async () => {
     let postedTrade: Record<string, unknown> | null = null;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -142,11 +142,11 @@ describe("SSE Fallback & Admin Write Workflows", () => {
       if (url.includes("/api/admin/draft/diff")) {
         return jsonResp({ total_changes: 0, items: [] });
       }
-      if (url.includes("/api/admin/accounts/live/summary")) {
+      if (url.includes("/api/admin/accounts/paper/summary")) {
         return jsonResp({
           summary: {
-            account: "live",
-            label: "实盘",
+            account: "paper",
+            label: "模拟盘",
             initial_capital: 200000,
             cash: 100000,
             market_value: 100000,
@@ -163,7 +163,7 @@ describe("SSE Fallback & Admin Write Workflows", () => {
           hard_stops: {},
         });
       }
-      if (url.endsWith("/api/admin/accounts/live/trade") && init?.method === "POST") {
+      if (url.endsWith("/api/admin/accounts/paper/trade") && init?.method === "POST") {
         postedTrade = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
         return jsonResp({
           side: postedTrade.side,
@@ -173,9 +173,9 @@ describe("SSE Fallback & Admin Write Workflows", () => {
         });
       }
       if (
-        url.includes("/api/admin/accounts/live/trades") ||
-        url.includes("/api/admin/accounts/live/cashflows") ||
-        url.includes("/api/admin/accounts/live/pending-ca")
+        url.includes("/api/admin/accounts/paper/trades") ||
+        url.includes("/api/admin/accounts/paper/cashflows") ||
+        url.includes("/api/admin/accounts/paper/pending-ca")
       ) {
         return jsonResp([]);
       }
@@ -184,7 +184,7 @@ describe("SSE Fallback & Admin Write Workflows", () => {
 
     renderRoute("/admin/ledger?account=live");
 
-    expect(await screen.findByText(/当前正在管理 LIVE 实盘账本/)).toBeInTheDocument();
+    expect(await screen.findByText(/模拟盘账本运维中心/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText("600519"), {
       target: { value: "SH600519" },
@@ -194,7 +194,7 @@ describe("SSE Fallback & Admin Write Workflows", () => {
     fireEvent.change(numberInputs[0], { target: { value: "200" } });
     fireEvent.change(numberInputs[1], { target: { value: "1520.5" } });
 
-    fireEvent.click(screen.getByRole("button", { name: /提交记账（实盘）/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^提交记账$/ }));
 
     await waitFor(() => {
       expect(postedTrade).not.toBeNull();
@@ -304,7 +304,9 @@ describe("SSE Fallback & Admin Write Workflows", () => {
     fireEvent.change(screen.getByLabelText("发布变更说明"), {
       target: { value: "调大最大持仓数至 10" },
     });
-    expect(publishBtn).not.toBeDisabled();
+    await waitFor(() => {
+      expect(publishBtn).not.toBeDisabled();
+    });
     fireEvent.click(publishBtn);
 
     await waitFor(() => {

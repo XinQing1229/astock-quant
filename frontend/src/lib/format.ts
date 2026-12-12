@@ -58,3 +58,15 @@ export function todayCnIso(now: Date = new Date()): string {
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
+
+/**
+ * Normalize an account URL query param to a valid paper account slug.
+ * Legacy `?account=live` (case-insensitive) or empty values fall back to `"paper"`.
+ */
+export function normalizeAccountParam(raw: string | null | undefined): string {
+  const clean = (raw ?? "").trim().toLowerCase();
+  if (!clean || clean === "live") {
+    return "paper";
+  }
+  return clean;
+}

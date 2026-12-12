@@ -462,8 +462,9 @@ def test_p0_3_templates_500_watchlist_collapse_and_dual_single_fetch(tmp_path: P
     svc.db.upsert_trading_calendar([*all_dates, "2026-12-31"])
     svc.add_watchlist_symbol("600519", name="贵州茅台", lookup_name=False)
     svc.db.upsert_bars([_make_bar("SH600519", dt, 100.0 * (1.005 ** i)) for i, dt in enumerate(hist_dates)])
+    svc.create_paper_account(account="paper_alt", label="模拟盘2", initial_capital=100000.0)
     svc.record_trade("paper", hist_dates[60], "SH600519", OrderSide.BUY, 200, 110.0)
-    svc.record_trade("live", hist_dates[60], "SH600519", OrderSide.BUY, 100, 110.0)
+    svc.record_trade("paper_alt", hist_dates[60], "SH600519", OrderSide.BUY, 100, 110.0)
 
     target_today = all_dates[len(hist_dates)]
     quote_calls = 0
@@ -502,11 +503,11 @@ def test_p0_3_templates_500_watchlist_collapse_and_dual_single_fetch(tmp_path: P
             return out
 
     svc.market_data.provider = CountingRealtimeProvider()  # type: ignore[assignment]
-    reports = svc.generate_dual_decisions(accounts=["paper", "live"], mode="preclose")
+    reports = svc.generate_dual_decisions(accounts=["paper", "paper_alt"], mode="preclose")
     assert quote_calls == 1
-    assert set(reports.keys()) == {"paper", "live"}
+    assert set(reports.keys()) == {"paper", "paper_alt"}
     dual_md = format_dual_decision_markdown(reports, slot="preclose")
-    assert "账本 ·" in dual_md and "paper" in dual_md and "live" in dual_md
+    assert "账本 ·" in dual_md and "paper" in dual_md and "paper_alt" in dual_md
 
     # Large 500-symbol preclose report should collapse WAIT items and keep actionable orders on top
     watch_500 = [
@@ -556,7 +557,7 @@ def test_p0_3_templates_500_watchlist_collapse_and_dual_single_fetch(tmp_path: P
         executable=True,
         reasons=["趋势多头"],
     )
-    rep_500 = reports["live"].model_copy(update={"orders": [*watch_500, buy_top]})
+    rep_500 = reports["paper_alt"].model_copy(update={"orders": [*watch_500, buy_top]})
     pre_md = format_decision_markdown(rep_500)
     assert "其余 499 只非持仓观望标的已折叠" in pre_md
     assert "建议限价: **`4.002`**" in pre_md
@@ -576,11 +577,11 @@ def test_p0_3_one_click_confirm_preclose_orders_and_review_reminder(tmp_path: Pa
     svc.add_watchlist_symbol("510300", name="沪深300ETF", lookup_name=False)
     svc.db.upsert_bars([_make_bar("SH600519", dt, 100.0) for dt in hist_dates])
     svc.db.upsert_bars([_make_bar("SH510300", dt, 4.0) for dt in hist_dates])
-    # Live holds SH600519; we'll craft a preclose report with SELL SH600519 + BUY SH510300
-    svc.record_trade("live", hist_dates[50], "SH600519", OrderSide.BUY, 500, 100.0)
+    # Paper holds SH600519; we'll craft a preclose report with SELL SH600519 + BUY SH510300
+    svc.record_trade("paper", hist_dates[50], "SH600519", OrderSide.BUY, 500, 100.0)
     as_of = hist_dates[-1]
 
-    base_rep = svc.generate_decision("live", mode="review", save_report=False, update_nav=False)
+    base_rep = svc.generate_decision("paper", mode="review", save_report=False, update_nav=False)
     sell_plan = OrderPlan(
         code="SH600519",
         name="贵州茅台",
@@ -622,13 +623,13 @@ def test_p0_3_one_click_confirm_preclose_orders_and_review_reminder(tmp_path: Pa
         executable=True,
     )
     pre_rep = base_rep.model_copy(update={"mode": "preclose", "as_of_date": as_of, "orders": [buy_plan, sell_plan]})
-    svc.db.save_signal_report("live", as_of, "preclose", pre_rep.model_dump(), profile_name=pre_rep.profile_name)
+    svc.db.save_signal_report("paper", as_of, "preclose", pre_rep.model_dump(), profile_name=pre_rep.profile_name)
 
     # 1. Before confirmation, review gently reminds about 2 unconfirmed orders
-    rev_before = svc.generate_decision("live", mode="review", save_report=False, update_nav=False)
+    rev_before = svc.generate_decision("paper", mode="review", save_report=False, update_nav=False)
     assert any("成交确认提醒" in n and "2 笔建议单" in n for n in rev_before.notes)
 
-    rep_dt, pending = svc.get_unconfirmed_preclose_orders("live", trade_date=as_of)
+    rep_dt, pending = svc.get_unconfirmed_preclose_orders("paper", trade_date=as_of)
     assert rep_dt == as_of
     # Sells must be ordered before buys!
     assert [o.code for o in pending] == ["SH600519", "SH510300"]
@@ -636,13 +637,13 @@ def test_p0_3_one_click_confirm_preclose_orders_and_review_reminder(tmp_path: Pa
     # 2. Confirm via CLI `--all` (or mixed skip/edit)
     cli_mod = importlib.import_module("astock_quant.cli.app")
     monkeypatch.setattr(cli_mod, "_get_service", lambda: svc)
-    res_cli = CliRunner().invoke(cli_app, ["trade", "confirm", "-a", "live", "--date", as_of, "--all"])
+    res_cli = CliRunner().invoke(cli_app, ["trade", "confirm", "-a", "paper", "--date", as_of, "--all"])
     assert res_cli.exit_code == 0, res_cli.output
     assert "成交确认完成" in res_cli.output
 
-    _, pending_after = svc.get_unconfirmed_preclose_orders("live", trade_date=as_of)
+    _, pending_after = svc.get_unconfirmed_preclose_orders("paper", trade_date=as_of)
     assert pending_after == []
-    rev_after = svc.generate_decision("live", mode="review", save_report=False, update_nav=False)
+    rev_after = svc.generate_decision("paper", mode="review", save_report=False, update_nav=False)
     assert not any("成交确认提醒" in n for n in rev_after.notes)
 
 
