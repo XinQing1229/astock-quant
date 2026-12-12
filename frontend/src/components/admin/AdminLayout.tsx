@@ -28,6 +28,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const activeRelease = healthQuery.data?.active_release;
+  const activeStrategyKey = healthQuery.data?.active_strategy_key;
   const maint = healthQuery.data?.maintenance;
   const totalChanges = diffQuery.data?.total_changes ?? 0;
   const activeJobsCount =
@@ -52,7 +53,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               data-testid="active-release-badge"
               className="rounded bg-black/20 px-2 py-0.5 font-mono text-[11px] text-emerald-200"
             >
-              生产版本：{activeRelease ? activeRelease.version_tag : "未初始化"}
+              生产策略：
+              {activeRelease
+                ? `${activeStrategyKey ? `${activeStrategyKey} · ` : ""}${activeRelease.version_tag}`
+                : "未初始化"}
             </span>
             {maint?.in_maintenance && (
               <span className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white">

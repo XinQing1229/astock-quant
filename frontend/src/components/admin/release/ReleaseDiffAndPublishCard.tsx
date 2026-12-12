@@ -3,6 +3,8 @@ import type { DraftDiffResponse } from "@/api/client";
 import { DIFF_CHANGE_LABELS } from "@/constants/labels";
 
 export interface ReleaseDiffAndPublishCardProps {
+  strategyKey?: string;
+  isActiveStrategy?: boolean;
   diff?: DraftDiffResponse;
   dirty: boolean;
   publishNote: string;
@@ -12,6 +14,8 @@ export interface ReleaseDiffAndPublishCardProps {
 }
 
 export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps> = ({
+  strategyKey,
+  isActiveStrategy = true,
   diff,
   dirty,
   publishNote,
@@ -26,7 +30,9 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <div>
         <h2 className="text-base font-bold text-slate-900">
-          草稿 vs 当前生产 ({diff?.active_version_tag ?? "-"}) 结构化差异
+          {isActiveStrategy
+            ? `草稿 vs 当前生产 (${diff?.active_version_tag ?? "-"}) 结构化差异`
+            : `草稿 vs 本策略生效版 (${diff?.active_version_tag ?? "-"}) 结构化差异`}
         </h2>
         <p className="text-xs text-slate-500">
           共检测到 <strong className="text-slate-900">{diff?.total_changes ?? 0}</strong> 项差异
@@ -59,7 +65,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
               <th className="px-3 py-2">分组</th>
               <th className="px-3 py-2">字段路径</th>
               <th className="px-3 py-2">变更类型</th>
-              <th className="px-3 py-2">旧值（生产）</th>
+              <th className="px-3 py-2">{isActiveStrategy ? "旧值（生产）" : "旧值（本策略生效）"}</th>
               <th className="px-3 py-2">新值（草稿）</th>
             </tr>
           </thead>
@@ -93,7 +99,11 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
         </table>
       </div>
     ) : (
-      <p className="mb-4 text-xs text-slate-500">当前草稿与生产版本完全一致，无未发布变更。</p>
+      <p className="mb-4 text-xs text-slate-500">
+        {isActiveStrategy
+          ? "当前草稿与生产版本完全一致，无未发布变更。"
+          : "当前草稿与本策略生效版本完全一致，无未发布变更。"}
+      </p>
     )}
 
     <div className="flex flex-wrap items-center gap-3">
@@ -113,7 +123,11 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
         onClick={onPublish}
         className="rounded-md bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"
       >
-        {publishPending ? "发布中..." : "发布到生产"}
+        {publishPending
+          ? "发布中..."
+          : isActiveStrategy
+            ? "发布到生产"
+            : `发布 ${strategyKey ?? "本策略"} 新版本`}
       </button>
     </div>
     {dirty && (

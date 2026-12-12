@@ -324,7 +324,7 @@ describe("P3 Diagnostics & Research Lab smoke tests", () => {
     expect(await screen.findByText("baseline_v1")).toBeInTheDocument();
     expect(screen.getByText("iter_v2")).toBeInTheDocument();
     expect(screen.getByText(/dataset: ds_abc123/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /实验时间/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /实验\s*\/\s*时间/ })).toBeInTheDocument();
 
     // Default sort is run_at desc -> iter_v2 (#8) before baseline_v1 (#7)
     const getRowOrder = () =>

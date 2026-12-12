@@ -227,6 +227,24 @@ describe("SSE Fallback & Admin Write Workflows", () => {
           running_jobs: 0,
         });
       }
+      if (url.includes("/api/admin/strategies")) {
+        return jsonResp([
+          {
+            strategy_key: "alpha_static_pit",
+            label: "PIT基本面静态 (alpha_static_pit)",
+            is_active_strategy: true,
+            active_release_id: 1,
+            active_version_tag: "v1",
+            active_content_hash: "abc123",
+            draft_id: "alpha_static_pit",
+            draft_revision: 3,
+            draft_changes_count: 1,
+            release_count: 1,
+            universe_count: 1,
+            updated_at: "2026-12-10T10:00:00+08:00",
+          },
+        ]);
+      }
       if (url.includes("/api/admin/config/schema")) {
         return jsonResp({
           schema_version: "v8",
@@ -297,6 +315,6 @@ describe("SSE Fallback & Admin Write Workflows", () => {
       expected_revision: 3,
       expected_active_release_id: 1,
     });
-    expect(await screen.findByText(/已正式发布新生产版本 v2/)).toBeInTheDocument();
+    expect(await screen.findByText(/已正式发布生产策略.*新版本 v2/)).toBeInTheDocument();
   });
 });

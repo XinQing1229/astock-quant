@@ -49,6 +49,25 @@ function mockAdminFetch() {
       });
     }
 
+    if (url.includes("/api/admin/strategies")) {
+      return jsonResp([
+        {
+          strategy_key: "alpha_static_pit",
+          label: "PIT基本面静态 (alpha_static_pit)",
+          is_active_strategy: true,
+          active_release_id: 1,
+          active_version_tag: "v1",
+          active_content_hash: "abc123",
+          draft_id: "alpha_static_pit",
+          draft_revision: 2,
+          draft_changes_count: 1,
+          release_count: 1,
+          universe_count: 2,
+          updated_at: "2026-12-10T10:00:00+08:00",
+        },
+      ]);
+    }
+
     if (url.includes("/api/admin/config/schema")) {
       return jsonResp({
         schema_version: "v8",
@@ -277,7 +296,7 @@ describe("P2 Admin Governance & Ops Smoke Tests", () => {
     renderRoute("/admin/releases");
 
     await waitFor(() => {
-      expect(screen.getByTestId("active-release-badge")).toHaveTextContent("生产版本：v1");
+      expect(screen.getByTestId("active-release-badge")).toHaveTextContent(/生产策略：.*v1/);
     });
     expect(screen.getByTestId("draft-changes-badge")).toHaveTextContent("草稿未发布变更：1 项");
     expect(await screen.findByText("草稿参数编辑器")).toBeInTheDocument();

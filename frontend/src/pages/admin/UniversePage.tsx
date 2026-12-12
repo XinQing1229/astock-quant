@@ -1,9 +1,10 @@
-import React, { useDeferredValue, useMemo, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   addDraftUniverseSymbol,
   decoupleDraftUniverseEtfs,
   fetchAdminDraft,
+  fetchAdminStrategies,
   removeDraftUniverseSymbol,
   submitAdminJob,
   toggleDraftUniverseRegime,
@@ -17,6 +18,7 @@ const PAGE_SIZE = 100;
 
 export const UniversePage: React.FC = () => {
   const qc = useQueryClient();
+  const [selectedStrategyKey, setSelectedStrategyKey] = useState<string>("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [newCode, setNewCode] = useState("");
@@ -28,9 +30,32 @@ export const UniversePage: React.FC = () => {
     { kind: "decouple" } | { kind: "remove"; code: string; name?: string } | null
   >(null);
 
+  const strategiesQuery = useQuery({
+    queryKey: queryKeys.admin.strategies,
+    queryFn: ({ signal }) => fetchAdminStrategies(signal),
+  });
+  const strategies = useMemo(
+    () => (Array.isArray(strategiesQuery.data) ? strategiesQuery.data : []),
+    [strategiesQuery.data]
+  );
+  const activeStrategyKey = useMemo(
+    () => strategies.find((s) => s.is_active_strategy)?.strategy_key ?? "",
+    [strategies]
+  );
+
+  useEffect(() => {
+    if (!selectedStrategyKey && strategies.length > 0) {
+      setSelectedStrategyKey(activeStrategyKey || strategies[0].strategy_key);
+    }
+  }, [selectedStrategyKey, activeStrategyKey, strategies]);
+
+  const effectiveStrategyKey = selectedStrategyKey || activeStrategyKey || undefined;
+  const strategyReady = Boolean(effectiveStrategyKey) || strategiesQuery.isFetched;
+
   const draftQuery = useQuery({
-    queryKey: queryKeys.admin.draft,
-    queryFn: ({ signal }) => fetchAdminDraft(signal),
+    queryKey: queryKeys.admin.draftByStrategy(effectiveStrategyKey),
+    queryFn: ({ signal }) => fetchAdminDraft(signal, effectiveStrategyKey),
+    enabled: strategyReady,
   });
 
   const refreshAll = () => {
@@ -39,20 +64,23 @@ export const UniversePage: React.FC = () => {
 
   const addMut = useMutation({
     mutationFn: () =>
-      addDraftUniverseSymbol({
-        expected_revision: draftQuery.data?.revision ?? 1,
-        code: newCode.trim(),
-        name: newName.trim(),
-        use_market_regime: newRegime,
-        benchmark_code: "",
-        notes: "",
-      }),
+      addDraftUniverseSymbol(
+        {
+          expected_revision: draftQuery.data?.revision ?? 1,
+          code: newCode.trim(),
+          name: newName.trim(),
+          use_market_regime: newRegime,
+          benchmark_code: "",
+          notes: "",
+        },
+        effectiveStrategyKey
+      ),
     onSuccess: (saved) => {
       setNewCode("");
       setNewName("");
       setFeedback({
         kind: "ok",
-        text: `已加入草稿股票池（当前修订号 r${saved.revision}，需在发布中心发布后生效）。`,
+        text: `已加入策略 ${effectiveStrategyKey ?? ""} 草稿股票池（当前修订号 r${saved.revision}，需在发布中心发布后生效）。`,
       });
       refreshAll();
     },
@@ -63,10 +91,13 @@ export const UniversePage: React.FC = () => {
 
   const removeMut = useMutation({
     mutationFn: (code: string) =>
-      removeDraftUniverseSymbol({
-        expected_revision: draftQuery.data?.revision ?? 1,
-        code,
-      }),
+      removeDraftUniverseSymbol(
+        {
+          expected_revision: draftQuery.data?.revision ?? 1,
+          code,
+        },
+        effectiveStrategyKey
+      ),
     onSuccess: (saved) => {
       setFeedback({ kind: "ok", text: `已从草稿股票池移除（r${saved.revision}）。` });
       refreshAll();
@@ -78,11 +109,14 @@ export const UniversePage: React.FC = () => {
 
   const toggleMut = useMutation({
     mutationFn: ({ code, nextVal }: { code: string; nextVal: boolean }) =>
-      toggleDraftUniverseRegime({
-        expected_revision: draftQuery.data?.revision ?? 1,
-        code,
-        use_market_regime: nextVal,
-      }),
+      toggleDraftUniverseRegime(
+        {
+          expected_revision: draftQuery.data?.revision ?? 1,
+          code,
+          use_market_regime: nextVal,
+        },
+        effectiveStrategyKey
+      ),
     onSuccess: (saved) => {
       setFeedback({ kind: "ok", text: `已切换大盘择时标记（r${saved.revision}）。` });
       refreshAll();
@@ -94,10 +128,13 @@ export const UniversePage: React.FC = () => {
 
   const decoupleMut = useMutation({
     mutationFn: () =>
-      decoupleDraftUniverseEtfs({
-        expected_revision: draftQuery.data?.revision ?? 1,
-        keep_defensive_only: true,
-      }),
+      decoupleDraftUniverseEtfs(
+        {
+          expected_revision: draftQuery.data?.revision ?? 1,
+          keep_defensive_only: true,
+        },
+        effectiveStrategyKey
+      ),
     onSuccess: (res) => {
       setFeedback({
         kind: "ok",
@@ -112,7 +149,14 @@ export const UniversePage: React.FC = () => {
 
   const jobMut = useMutation({
     mutationFn: (req: { job_type: string; payload: Record<string, unknown> }) =>
-      submitAdminJob({ ...req, cooldown_sec: 0 }),
+      submitAdminJob({
+        ...req,
+        payload: {
+          ...req.payload,
+          ...(effectiveStrategyKey ? { strategy_key: effectiveStrategyKey } : {}),
+        },
+        cooldown_sec: 0,
+      }),
     onSuccess: (res) => {
       setFeedback({
         kind: "ok",
@@ -182,13 +226,49 @@ export const UniversePage: React.FC = () => {
 
       {/* Batch Operations & Async Jobs */}
       <section className="rounded-lg border border-slate-200 bg-white p-5">
-        <h2 className="mb-1 text-base font-bold text-slate-900">
-          草稿股票池管理（共 {items.length} 只 · 修订号 r{draftQuery.data?.revision ?? "-"}）
-        </h2>
-        <p className="mb-4 text-xs text-slate-500">
-          所有增删改操作仅更新草稿表，绝不污染旧版
-          watchlist；变更需前往「发布治理中心」显式发布后方才作用于生产决策。
-        </p>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              草稿股票池管理
+              {effectiveStrategyKey && (
+                <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">
+                  {effectiveStrategyKey}
+                </span>
+              )}
+              <span className="ml-2 text-xs font-normal text-slate-500">
+                共 {items.length} 只 · 修订号 r{draftQuery.data?.revision ?? "-"}
+              </span>
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              每个策略独立维护自己的草稿标的池，增删改仅作用于当前选中策略草稿，绝不影响其他策略。
+            </p>
+          </div>
+          {strategies.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {strategies.map((s) => {
+                const selected = s.strategy_key === effectiveStrategyKey;
+                return (
+                  <button
+                    key={s.strategy_key}
+                    type="button"
+                    onClick={() => {
+                      setSelectedStrategyKey(s.strategy_key);
+                      setPage(1);
+                    }}
+                    className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                      selected
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    {s.strategy_key}
+                    {s.is_active_strategy ? " (生产)" : ""}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Manual Add */}

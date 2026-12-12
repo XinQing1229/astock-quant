@@ -25,11 +25,22 @@ export const queryKeys = {
   },
   admin: {
     health: ["admin-health"] as const,
+    strategies: ["admin-strategies"] as const,
     configSchema: ["admin-config-schema"] as const,
     draft: ["admin-draft"] as const,
+    draftByStrategy: (strategyKey?: string) =>
+      strategyKey ? (["admin-draft", strategyKey] as const) : (["admin-draft"] as const),
     draftDiff: ["admin-draft-diff"] as const,
+    draftDiffByStrategy: (strategyKey?: string) =>
+      strategyKey ? (["admin-draft-diff", strategyKey] as const) : (["admin-draft-diff"] as const),
     releases: ["admin-releases"] as const,
+    releasesByStrategy: (strategyKey?: string) =>
+      strategyKey ? (["admin-releases", strategyKey] as const) : (["admin-releases"] as const),
     releaseAudit: ["admin-release-audit"] as const,
+    releaseAuditByStrategy: (strategyKey?: string) =>
+      strategyKey
+        ? (["admin-release-audit", strategyKey] as const)
+        : (["admin-release-audit"] as const),
     dataHealth: ["admin-data-health"] as const,
     allDataAudits: ["admin-data-audit"] as const,
     dataAudit: (mode: "database" | "preclose") => ["admin-data-audit", mode] as const,
@@ -76,6 +87,7 @@ export function invalidateAccountQueries(qc: QueryClient, account: AccountType):
  */
 export function invalidateReleaseQueries(qc: QueryClient): Promise<void[]> {
   return Promise.all([
+    qc.invalidateQueries({ queryKey: queryKeys.admin.strategies }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.draft }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.draftDiff }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.releases }),
@@ -104,6 +116,7 @@ export function invalidateOpsQueries(qc: QueryClient): Promise<void[]> {
  */
 export function invalidateDraftUniverseQueries(qc: QueryClient): Promise<void[]> {
   return Promise.all([
+    qc.invalidateQueries({ queryKey: queryKeys.admin.strategies }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.draft }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.draftDiff }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.jobs }),

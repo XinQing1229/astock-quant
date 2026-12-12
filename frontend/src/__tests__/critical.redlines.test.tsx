@@ -227,6 +227,24 @@ describe("Critical Red-Line: Release Governance & Rollback", () => {
           },
         });
       }
+      if (url.includes("/api/admin/strategies")) {
+        return jsonResp([
+          {
+            strategy_key: "alpha_static_pit",
+            label: "PIT基本面静态 (alpha_static_pit)",
+            is_active_strategy: true,
+            active_release_id: 2,
+            active_version_tag: "v2",
+            active_content_hash: "abc123",
+            draft_id: "alpha_static_pit",
+            draft_revision: 4,
+            draft_changes_count: 1,
+            release_count: 2,
+            universe_count: 1,
+            updated_at: "2026-12-10T10:00:00+08:00",
+          },
+        ]);
+      }
       if (url.includes("/api/admin/draft/diff")) {
         return jsonResp({
           draft_id: "default",
@@ -249,7 +267,7 @@ describe("Critical Red-Line: Release Governance & Rollback", () => {
           protected_holdings_warning: [],
         });
       }
-      if (url.endsWith("/api/admin/draft") && init?.method === "PUT") {
+      if (url.includes("/api/admin/draft") && !url.includes("/diff") && init?.method === "PUT") {
         if (opts?.saveConflict) {
           return jsonResp({ detail: "revision mismatch: expected 4, got 5" }, 409);
         }
@@ -335,7 +353,7 @@ describe("Critical Red-Line: Release Governance & Rollback", () => {
     // Clicking save triggers 409 conflict banner and keeps dirty bar visible
     fireEvent.click(screen.getByRole("button", { name: /^保存草稿$/ }));
     expect(await screen.findByText(/保存冲突 \(409\)/)).toBeInTheDocument();
-    expect(screen.getByText("当前表单存在未保存的参数修改")).toBeInTheDocument();
+    expect(screen.getByText(/表单存在未保存的参数修改/)).toBeInTheDocument();
   });
 
   it("requires confirmation dialog before rolling back and sends expected_active_release_id with note", async () => {
@@ -367,6 +385,6 @@ describe("Critical Red-Line: Release Governance & Rollback", () => {
       note: "实盘异常紧急回退",
       expected_active_release_id: 2,
     });
-    expect(await screen.findByText(/已 O\(1\) 回滚生产指针至 v1/)).toBeInTheDocument();
+    expect(await screen.findByText(/已 O\(1\) 回滚策略.*至 v1/)).toBeInTheDocument();
   });
 });

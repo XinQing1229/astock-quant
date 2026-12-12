@@ -46,11 +46,15 @@ export const ReleaseHistoryCards: React.FC<ReleaseHistoryCardsProps> = ({
               <tr key={rel.release_id} className="hover:bg-slate-50/70">
                 <td className="py-2 pr-3 font-mono font-semibold">
                   {rel.version_tag}{" "}
-                  {rel.is_active && (
+                  {rel.is_global_active ? (
                     <span className="ml-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] text-emerald-800">
-                      ACTIVE
+                      线上生产
                     </span>
-                  )}
+                  ) : rel.is_active ? (
+                    <span className="ml-1 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-800">
+                      本策略生效
+                    </span>
+                  ) : null}
                 </td>
                 <td className="py-2 pr-3 font-mono">{rel.universe_count}</td>
                 <td className="py-2 pr-3 text-slate-700">{rel.note || "-"}</td>
@@ -96,14 +100,16 @@ export const ReleaseHistoryCards: React.FC<ReleaseHistoryCardsProps> = ({
                     className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
                       entry.action === "rollback"
                         ? "bg-amber-100 text-amber-800"
-                        : "bg-emerald-100 text-emerald-800"
+                        : entry.action === "switch_strategy"
+                          ? "bg-indigo-100 text-indigo-800"
+                          : "bg-emerald-100 text-emerald-800"
                     }`}
                   >
                     {entry.action}
                   </span>
                 </td>
                 <td className="py-2 pr-2 font-mono text-slate-700">
-                  {entry.from_release_id ? `v${entry.from_release_id}` : "init"} → v
+                  {entry.from_release_id ? `#${entry.from_release_id}` : "init"} → #
                   {entry.to_release_id}
                 </td>
                 <td className="py-2 pr-2 text-slate-700">{entry.note || "-"}</td>
