@@ -232,6 +232,13 @@ npm run dev
 - `ASTOCK_LOG_LEVEL`：设置日志级别（如 `DEBUG` / `INFO` / `WARNING`）
 - `ASTOCK_CFG__<SECTION>__<KEY>=<yaml_scalar>`：通用嵌套覆盖（例如 `ASTOCK_CFG__MARKET__SYNC_MAX_WORKERS=4`）
 
+### 股票池治理与财报季维护 SOP
+
+- **双处流动性门槛分工**：`universe.min_avg_daily_amount`（`5,000 万` RMB）是宽池打分前的绝对流动性底线，用于在熊市缩量期过滤微盘尾部；`strategy.min_avg_daily_amount`（`3,000 万` RMB）是策略层单标事前风控兜底，避免小池测试与宽池治理耦合。
+- **财报季排雷维护节律**：每年 **5 月初（年报/一季报）、9 月初（中报）、11 月初（三季报）** 固定执行：
+  `uv run astock watchlist screen-fundamentals && uv run astock watchlist sync-events`
+- **手工加股纪律**：原则上不向规则化宽池（`csi800_liq1000`）手工加股；确需临时观察时，必须在 `watchlist.notes` 中标注 `manual:<reason>`，以便回测审计与定期清理。
+
 ## macOS 定时自动化
 
 项目提供 `launchd` 定时任务模板与一键管理脚本（工作日 **14:30** 执行 `preclose` 尾盘指南、**15:35** 执行 `review` 盘后复盘），自动注入 `TZ=Asia/Shanghai` 并通过 `astock daily` 的跨进程文件锁与同日状态机防止重复推送或节假日误触发：

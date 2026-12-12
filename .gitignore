@@ -45,3 +45,8 @@ config/*.tmp
 # Frontend
 node_modules/
 .vite/
+frontend/test-results/
+
+# Local IDE / assistant artifacts & cache
+.codebuddy/
+data/cache/

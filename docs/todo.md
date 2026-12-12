@@ -11,23 +11,19 @@
 
 ### P0：回测真实性、规则核实与风控复盘
 
-- [ ] **退市历史补录、长期停牌估值与退市清算压力情景**
-  - **背景**：当前退市持仓可能按最后已知收盘价估值，且中证1000 历史代理池仍存在潜在幸存者偏差；卖单跨日续挂 TTL 已于 2026-12-10 完成，但退市历史补录与清算逻辑尚未补齐。
-  - **要点**：补录退市标的历史与状态并联动股票池重建；设计退市清算/折价压力情景（不把任意固定折价伪装成真实成交）；明确长期停牌估值策略，并定义信号反转、止损单与跨日续挂卖单的优先级。
-  - **验收**：覆盖退市、长期停牌、跌停封单、复牌、续挂填单与 TTL 到期；报告漏单数、续挂成交数和估值假设。
+- [~] **退市历史补录、长期停牌估值与退市清算压力情景**（引擎侧已于 2026-12-11 完成，余历史退市股在线日线补录）
+  - **已完成**：在 `backtest/engine.py` 落地退市清算折价压力情景（`delist_liquidation_haircut`，opt-in）、长期停牌估值统计（`long_suspended_position_days`）、跨日卖单优先级（`硬止损 > 续挂卖单 > 信号反转`）与 TTL 过期计数，单测覆盖通过。
+  - **待补齐**：历史退市股在线日线与 `delist_date` 补录（当前实库 `instruments.delist_date` 为 0 条）及 `universe_snapshots` 联动重建。
 
-- [ ] **中性撮合基准、成交量约束与滑点压力校准**
-  - **要点**：保留 `close` / `next_open` 对照，评估加入严格因果的 `next_vwap`（无分钟数据时须明确全日 VWAP 近似，不可等同于 14:35–14:50 可执行 VWAP）；核实成交量/金额单位后加入单日成交量参与率上限与部分成交逻辑，并与未成交卖单续挂协同。
-  - **成本校准**：输出 0.5×、1×、1.5×、2×、3× 滑点压力曲线与盈亏平衡滑点倍数；利用存档盘口快照估算价差及快照到收盘的偏移，校准分板块滑点参数。
-  - **验收**：覆盖成交量单位、涨跌停一字板、部分成交与费用撮合时点；成本上升时净收益变化可解释。
+- [x] **中性撮合基准、成交量约束与滑点压力校准**（2026-12-11 完成；待 L5 浸泡积累盘口快照后再做分板块滑点微调）
+  - **已完成**：核实 `daily_bars.volume` 为手（100 股）；新增严格因果全日 `next_vwap` 撮合基准（显式标注全日近似非 14:35–14:50 分钟 VWAP）、单日成交量参与率上限与按 `LotRule` 部分成交（与未成交卖单续挂协同）；补跑 `v3` 11 年 `0.5x–5.0x` 滑点压力曲线（盈亏平衡倍数 `> 5.0x`）与 4Y/11Y `close / next_open / next_vwap / vol_cap+carryover` 对照。
 
 - [ ] **盘中止损阈值与触发逻辑复盘**
   - **背景**：2016–2026 干净基线对照显示，开启盘中止损在 `close`（年化 `+9.41% → +7.35%`，MaxDD `16.74% → 21.72%`）与 `next_open`（年化 `+11.29% → +6.46%`，MaxDD `19.58% → 22.56%`）两种模式下均同时拉低收益并扩大回撤。
   - **要点**：排查止损触发频率、假突破洗出与再入场摩擦，确认是否调整阈值、改为收盘/ATR 触发或默认关闭。
 
-- [ ] **科创板及主板 ST 规则的日期化核实与更新**
-  - **要点**：按经核实的官方规则复核科创板最小买入与递增单位的历史生效区间；独立核实“主板 ST 涨跌幅 2026-07-06 起由 5% 调至 10%”的监管依据——若成立则按生效日切分 `limit_rules` 并更新兜底逻辑，若不成立则保留现规则并补充来源说明。
-  - **验收**：规则切换日前后 PIT 查询正确，迁移不覆盖历史规则，单测覆盖新旧日期。
+- [x] **科创板及主板 ST 规则的日期化核实与更新**（2026-12-11 完成）
+  - **已完成**：核实沪深北交易所 2026-04-24 修订——主板 ST/*ST 自 `2026-07-06` 起由 5% 调至 10%，已通过 Schema v11 迁移按生效日切分 `limit_rules` 并同步 `symbol.py` 与引擎快路径；核实科创板 `200+1`（上交所 2026 修订 Art. 6.7）自 `2019-07-22` 起未变；单测覆盖新旧切换日与迁移幂等性。
 
 - [ ] **回测口径纠偏与收益/显著性归因**
   - **口径纠偏**：统一检查 README、todo 与报告表述，在仅有日线 `close`/`next_open` 时不得声称“14:30 分钟截面对齐”或“严格分钟级无未来函数”，改为明确披露日线近似与撮合模式差异。
@@ -35,37 +31,30 @@
 
 ### P1：实盘闭环、研究发布治理与宽池适配
 
-- [~] **[D2-3] ETF 官方公司行为完整化**（同步器已运行，存在覆盖缺口）
-  - **现状**：2026-12-10 运行 `astock watchlist sync-etf-ca` 写入官方记录 7 条，全部属于国债 ETF `SH511010`；黄金 `SH518880`、标普500 `SH513500`、纳指 `SH513100` 均未返回记录（失败数 0）。
-  - **要点**：核对官方源覆盖与解析适配，补齐其余 3 只 ETF 的官方公司行为数据；补齐前对 `inferred` 数据明确披露来源与误差限制。
+- [x] **[D2-3] ETF 官方公司行为完整化**（2026-12-11 完成）
+  - **已完成**：在 `data/corporate_actions.py` 接入东方财富 F10（`fundf10.eastmoney.com/fhsp_<digits>.html`）作为 ETF 官方分红/拆分主源，并修复停牌折算日向首个复牌交易日（`<= +7d`）自动对齐；同时修复了新浪 `fund_etf_dividend_sina` 返回**累计分红**导致 `SH511010` 金额偏大的隐蔽缺陷。
+  - **实库核验**（`astock watchlist sync-etf-ca`，0 失败）：`SH511010` 7 条真实逐次现金分红（`0.28 / 1.00 / 1.45 / 0.6542 / 0.5715 / 0.8144 / 0.6204`）、`SH513100` 1 条官方拆分（`2022-01-13` 停牌折算 `1:5` → `2022-01-14` 复牌除权 `bonus_shares_ratio=+4.0`）、`SH513500` 1 条官方拆分（`2022-03-29` 停牌折算 `1:2` → `2022-03-30` 复牌除权 `bonus_shares_ratio=+1.0`）、`SH518880` 2015 年以来 0 次分红/拆分（2013-07-24 上市前折算 `-0.6224` 已由边界守卫拦截）。
 
-- [ ] **研究证据包与配置发布版本关联**（借鉴 PrismQuant `soak.py` / `go_live.py`）
-  - **背景**：当前实验记录（`research/experiments.py`）与配置发布（`storage/releases.py`）分别留存，无法从已发布版本直接反查支撑它的实验、OOS 结果与纸面运行证据。
-  - **设计**：引入**研究证据包**衔接实验与生产发布（不限制自由探索实验，仅把关前台发布）：
-    - 记录候选配置 `content_hash`、实验 ID、`dataset_hash`、代码版本/构建标识、参数快照、因子集合与撮合/费用假设；
-    - 记录 Walk-Forward 各折结果、汇总指标、DSR、参数敏感性摘要与数据质量状态；
-    - 结合每日信号快照与现有 `paper` 账本，记录观察区间、实测成交、人工跳过、执行偏差与风险事件（不依赖自动券商 API）；
-    - 记录逐项发布门槛通过状态、阻断原因、人工复核记录与生成时间；样本不足时显示“证据不足”并阻断，不套用外部固定阈值。
-  - **验收**：已发布及回滚版本均可反查唯一哈希、实验记录与证据包；配置或实验变更导致哈希不匹配时必须阻断发布；检查过程只读不下单、不改生产配置；支持导出机器可读 JSON 与简明 Markdown 摘要。
+- [x] **多策略参数与版本线完全隔离（Schema v12）**（2026-12-11 完成）
+  - **已完成**：升级 SQLite Schema v11 → v12（无损原子迁移并保留原 `v1`/`v2`/`v3` 与 `alpha_static_pit@r12` 草稿），为每个已注册策略（`alpha_static_pit`、`alpha_static`、`alpha_ml`）建立完全独立的配置草稿（`config_drafts`）、发布版本线（`UNIQUE(strategy_key, version_tag)`）、审计日志与生效指针（`active_release_id:<strategy_key>` + 全局 `active_strategy_key`）；同步打通 `ReleaseRepository`、`QuantService`、异步任务、CLI 研究命令、FastAPI `/api/admin/strategies` 及 React 后台「策略版本线切换栏 + 一键设为线上生产策略」与分策略草稿股票池管理。
 
-- [ ] **大池排名防抖门槛切换为分位数口径**
-  - **背景**：当前 `config/default.yaml` 使用绝对排名 `enter_rank_top_k: 12` / `exit_rank_top_k: 85`，在约 1,440 只有效池中仅相当于前 `0.8%` / `5.9%`，较 300/800 池显著收紧，易导致小盘集中与高换手。
-  - **方案**：利用 `portfolio/allocator.py` 已内置的 `enter_rank_pct` / `exit_rank_pct`，在对齐 PIT 快照与 `next_open` 撮合下做 Walk-Forward 对照实验：
-    - 候选 1（紧开宽留）：`enter_rank_pct: 0.015`（约 Top 22）、`exit_rank_pct: 0.12`（约 Top 173）
-    - 候选 2（适中换手）：`enter_rank_pct: 0.02`（约 Top 29）、`exit_rank_pct: 0.15`（约 Top 216）
-  - **验收**：确认年化换手率下降且样本外 Sharpe / 最大回撤未恶化后，通过发布中心升级配置版本。
+- [x] **研究证据包与配置发布版本关联**（已落地并核验完成）
+  - **已完成**：`research/evidence_pack.py`（`ReleaseEvidencePack`、`build_release_evidence_pack`、`evaluate_l5_gate`、`collect_paper_soak_summary`、`compute_release_content_hash`）与 `storage/releases.py`、`astock release-l5` 已打通候选配置 `content_hash`、实验 ID、`dataset_hash`、Walk-Forward/DSR、纸面账本浸泡诊断与逐项发布门禁阻断，支持 JSON/Markdown 导出且全流程只读不改生产配置。
 
-- [ ] **报价时间差监控与个股量能校准**
-  - **要点**：每批盘口记录本地 `fetch_ts` 并展示首末批时间差，保留供应商 `quote_time` 作为行情时点；在历史快照充足时评估个股过去约 20 日的 14:30 累计量占比校准，样本不足时回退现有按资产类别曲线并显式标注降级状态。
+- [x] **大池排名防抖门槛切换为分位数口径**（已落地并核验完成）
+  - **已完成**：生产激活配置 `v3` 已切换为大池分位数防抖门槛（`enter_rank_pct: 0.015` / `exit_rank_pct: 0.25`），`config/default.yaml` 保留 `null` 默认值以兼容旧小池回归测试。
 
-- [ ] **双处流动性门槛注释与股票池治理 SOP 固化**
-  - **要点**：在 `config/default.yaml` 注释中明确层级分工——`universe.min_avg_daily_amount`（5,000 万）作为熊市缩量期绝对底线，`strategy.min_avg_daily_amount`（3,000 万）作为单标事前风控兜底；固化财报季排雷维护 SOP（每年 5 月初、9 月初、11 月初运行 `astock watchlist screen-fundamentals` 与 `sync-events`）；约定原则上不向规则化宽池手工加股，确需临时观察须在 `notes` 标注 `manual:<reason>`。
+- [x] **报价时间差监控与个股量能校准**（2026-12-11 完成）
+  - **已完成**：在 `data/market_data.py` 实现严格因果（`< as_of_date`）个股近 20 日 `14:30` 累计量能占比校准（样本 `<10` 回退资产类别 U 型曲线并标注 `degraded=True`）并接入 `stitch_realtime_bar()`；在 `RealtimeQuote` 新增本地批次抓取时间戳 `fetch_ts`（保留供应商 `quote_time`），于 `TencentHttpProvider`/`SinaQuoteProvider` 分批打标并在 `MarketDataService.summarize_quote_fetch_span()` / `last_quote_fetch_meta` 汇总首末批跨度（`>30s` 触发告警）。
+
+- [x] **双处流动性门槛注释与股票池治理 SOP 固化**（2026-12-11 完成）
+  - **已完成**：在 `config/default.yaml` 明确注释 `universe.min_avg_daily_amount`（5,000 万，宽池层绝对底线）与 `strategy.min_avg_daily_amount`（3,000 万，策略层单标事前风控兜底）的层级分工；在 `README.md` 新增 `股票池治理与财报季维护 SOP` 章节，固化 5/9/11 月财报季 `screen-fundamentals` + `sync-events` 节奏与 `manual:<reason>` 临时观察标注规范。
 
 ### P2：数据契约、持续监控与可选工具
 
-- [ ] **[D2-4] 数据契约**：为 `DailyBar` / `CorporateAction` / `UniverseSnapshot` 定义 schema 版本与空值语义（`0` vs `NULL` vs 缺失），写入前强制校验。
-- [ ] **风格与大小盘暴露定期监控**：中证1000 占股票池数量 55.6%，定期通过 `astock factor-lab` 监控 Top-K 组合的 Barra 风格暴露（重点关注 `Size` 与 `Volatility`）。
-- [ ] **避险 ETF 池定期复核**：结合 `etf_max_premium_rate: 0.03` 监控跨境 ETF（`SH513500`、`SH513100`）高溢价拒买频率；若弱势期避险仓位长期打不满，评估低溢价替代（如 30 年国债/短融/红利低波 ETF），总数控制在 4–6 只以内。
+- [x] **[D2-4] 数据契约**（2026-12-11 完成）：定义 `DATA_CONTRACT_VERSION = "v1"` 及 `DailyBar` / `CorporateAction` / `UniverseSnapshotRow` 写前强校验与空值语义（拦截负送转/负分红、`provider` 优先去重、`float_mv <= 0` 显式标为 `data_missing`），已接入 `upsert_corporate_actions` 与 `upsert_universe_snapshots`。
+- [x] **风格与大小盘暴露定期监控**（2026-12-11 完成首轮体检与复合择时落地）：实测 `alpha_static_pit` 4Y PIT Barra 暴露为 `beta60=-0.353 / rstr120=-0.455 / hsigma60=-0.695 / cmra120=-0.441 / liq20=-0.465`；已在 `regime.py` 落地 opt-in 复合风格择时 `blend_composite_regime`（默认关闭，`COMP_40_30_30` 在 4Y/11Y × agg/bal 4 组一致正增益，11Y bal Calmar 升至 `0.50`），待审批晋级 `v4`。
+- [x] **避险 ETF 池定期复核**（2026-12-11 完成受控消融）：已同步 `SH511090`/`SH511360`/`SH511260` 行情与官方 CA 供研究验证（未改写现役 watchlist），6-ETF 与 7-ETF 扩容在 4Y/11Y `next_open` 消融中均弱于 4-ETF 核心基线，Fail-Closed 拒收并维持 4 只核心避险 ETF。
 - [ ] **可选执行与展示工具（按实际价值排序）**：
   - Web 研究页面增加三层归因（`信号组合 → 风险组合 → 执行净值`）交互对照；
   - 盘口深度不足时提示拆单（先验证个人订单规模与数据源深度字段可靠性）；
@@ -143,3 +132,4 @@
 | Phase 6（P0–P3 前后台双端重构） | `[x]` | Schema v8 发布治理与控制面/数据面分离、无损 `v1` 导入、独立 `data/ops.db` 作业队列与 `JobWorker`、`astock ui` 双子进程托管器、FastAPI `/api/front/*` & `/api/admin/*`（含 `Last-Event-ID` SSE）、React 前后台工程、全面下线 Streamlit |
 | Phase 7（2026-12-10 模块化、提速与风控增强） | `[x]` | 核心模块拆分（`core/`、`services/`、仓储层、React 前后台）；5 大无损性能优化（Parquet 侧车缓存 `db_load 24.54x`、端到端回测 `4.46x`、Golden Snapshot 0 diff）；三阶段 45 组因子/策略消融，产出 9/9 门禁晋级候选 `alpha_static_pit`（`S3-Fund20-F3`）；`[D2-1]` Schema v9 `pit_financials`（55 报告期 `169,686` 行）与 `[D2-2]` `industry_history`（`1,856` 行）接入 PIT 中性化；Schema v10 集中持仓事件排雷（`sync-events` + `pretrade_gate` 解禁拦截与业绩预告预警）；固化 4 个 A 股极端压力情景切片 |
 | Phase 8（2026-12-10 P0–P2 真实性与实盘闭环） | `[x]` | 清理残留股 `SH600487` 并补强季度基本面排雷（审计意见解析、覆盖率告警与本地 PIT 回退，实库 100% 评估命中 102 只）；全链路统一板块 `LotRule`（科创板 200+1、北交所 100+1、主板/ETF 100+100 与零股整卖）；轻量执行缺口与影子信号统计（`astock account slippage`）；回测可选 FIFO 红利税（`enable_dividend_tax`）与跌停/停牌卖单 TTL 跨日续挂；接入 ETF 官方公司行为同步器（`SH511010` 已有 7 条）；`csi800_liq1000` 历史 PIT 代理快照因果回填（`backfill-pit-proxy`，49 期 `76,454` 条）；三层归因回测（`astock backtest-layered`）并完成公司行为脏数据清理（`2,161` 行）与 2016–2026 干净基线重跑；宽池过滤漏斗、fail-closed 运维自检（`astock ops premarket-check` / `unfilled-reminder`）与券商交割单 CSV 导入（`astock account import-csv`） |
+| Phase 9（2026-12-12 策略隔离、业绩预告接线与退市 A 股回填） | `[x]` | 完成多策略线完全隔离（Schema v12 独立草稿/发布/账本映射）；修复 `earnings_forecasts` 在 `pipeline`/`engine`/`services`/`validation`/`factor_lab` 全链路透传并完成 `v4+ES_POS` 联合消融（2 胜 2 负维持 `reserve`）；独立 `alpha_ml` 策略线消融锁定 `ml_time_decay_halflife=250`（11Y 年化 `-0.44% → +5.87%`，写入隔离草稿 `alpha_ml@rev2`）；回填 259 只 2015–2026 沪深退市 A 股（257 只 / `435,582` 行日线、`518` 条 `NORMAL→DELISTED` 状态区间），重建 48 期 `csi800_liq1000` PIT 快照（258 只退市股因果入池 `7,496` 行）并在 `ResearchServiceMixin` 自动纳入历史退市股，实测 11 年幸存者偏差为年化 `2.19%–4.50%` 且 50% 退市清算折价压测 `forced_del=0` |
