@@ -71,7 +71,7 @@ def test_transaction_atomicity_on_trade_and_replace_bars(tmp_path: Path, monkeyp
     cfg = load_config()
     service = QuantService(config=cfg, db_path=tmp_path / "atomic.db")
     service.ledger.init_default_accounts()
-    service.db.upsert_bars([_make_bar("SH600519", "2026-03-02", 1500.0)])
+    service.db.upsert_bars([_make_bar("SH600519", "2026-03-02", 500.0)])
 
     # 1. Simulate crash inside insert_trade -> cash & positions must fully roll back
     orig_insert = service.db.insert_trade
@@ -87,11 +87,11 @@ def test_transaction_atomicity_on_trade_and_replace_bars(tmp_path: Path, monkeyp
             code="600519",
             side=OrderSide.BUY,
             shares=100,
-            price=1500.0,
+            price=500.0,
         )
     monkeypatch.setattr(service.db, "insert_trade", orig_insert)
 
-    assert service.db.get_account("paper")["cash"] == 200000.0
+    assert service.db.get_account("paper")["cash"] == 100000.0
     assert service.db.get_position("paper", "SH600519") is None
     assert service.db.list_trades("paper") == []
 

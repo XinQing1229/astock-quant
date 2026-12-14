@@ -1,0 +1,428 @@
+"""独立 ETF 量化策略 (etf_quant) 单元测试与无前视泄漏检验。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from etf_quant.backtest import compute_etf_commission, evaluate_gates, run_backtest
+from etf_quant.config import EtfStrategyConfig, ExecutionConfig, load_etf_config
+from etf_quant.data import (
+    CorporateActionEvent,
+    MarketDataBundle,
+    load_etf_data_from_sqlite,
+    splice_index_history,
+)
+from etf_quant.engines import DualEngineCombiner
+from etf_quant.experiments import build_ablation_variants, build_stage0_variants, run_variants
+from etf_quant.paper import (
+    apply_plan_fills,
+    init_ledger,
+    load_ledger,
+    mark_to_market,
+    plan_paper_rebalance,
+    save_ledger,
+    sync_corporate_actions,
+)
+from etf_quant.indicators import (
+    annualized_volatility,
+    atr_pct,
+    downside_volatility,
+    momentum_score,
+    regression_slope_r2,
+    solve_erc_weights,
+    solve_ivw_weights,
+    volatility_percentile,
+    volume_price_flow_factor,
+)
+from etf_quant.signal import generate_rebalance_plan
+
+
+def _make_synthetic_bundle(
+    n_days: int = 260,
+    seed: int = 42,
+) -> tuple[EtfStrategyConfig, MarketDataBundle]:
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range("2022-01-03", periods=n_days).strftime("%Y-%m-%d")
+    codes = [
+        "SH510300",
+        "SH510880",
+        "SZ159915",
+        "SH513100",
+        "SH513500",
+        "SH518880",
+        "SH511010",
+        "SH511360",
+        "SH512880",
+        "SH512480",
+    ]
+    # Distinct drift & vol regimes per asset
+    specs = {
+        "SH510300": (0.0002, 0.011, 4.0),
+        "SH510880": (0.0003, 0.008, 3.0),
+        "SZ159915": (0.0004, 0.016, 2.5),
+        "SH513100": (0.0007, 0.012, 1.5),
+        "SH513500": (0.0005, 0.010, 1.8),
+        "SH518880": (0.0004, 0.007, 5.0),
+        "SH511010": (0.00015, 0.002, 100.0),
+        "SH511360": (0.00008, 0.0003, 100.0),
+        "SH512880": (0.0001, 0.018, 1.0),
+        "SH512480": (0.0005, 0.019, 1.2),
+    }
+
+    adj_close = {}
+    raw_open = {}
+    raw_close = {}
+    adj_high = {}
+    adj_low = {}
+    for code in codes:
+        mu, sig, p0 = specs[code]
+        rets = rng.normal(mu, sig, size=n_days)
+        px = p0 * np.cumprod(1.0 + rets)
+        adj_close[code] = px
+        raw_close[code] = px
+        raw_open[code] = px * (1.0 + rng.normal(0.0, 0.001, size=n_days))
+        adj_high[code] = px * (1.0 + np.abs(rng.normal(0.0, 0.004, size=n_days)))
+        adj_low[code] = px * (1.0 - np.abs(rng.normal(0.0, 0.004, size=n_days)))
+
+    df_ac = pd.DataFrame(adj_close, index=dates)
+    df_ro = pd.DataFrame(raw_open, index=dates)
+    df_rc = pd.DataFrame(raw_close, index=dates)
+    df_ah = pd.DataFrame(adj_high, index=dates)
+    df_al = pd.DataFrame(adj_low, index=dates)
+    df_amt = pd.DataFrame(1e8, index=dates, columns=codes)
+    df_susp = pd.DataFrame(0, index=dates, columns=codes, dtype=int)
+    df_prem = pd.DataFrame(np.nan, index=dates, columns=codes)
+
+    cfg = load_etf_config()
+    mid = min(n_days - 2, max(95, int(n_days * 0.72)))
+    cfg.meta.start_date = dates[min(90, mid - 1)]
+    cfg.meta.end_date = dates[-1]
+    cfg.meta.is_end_date = dates[mid]
+    cfg.meta.oos_start_date = dates[mid + 1]
+    cfg.pools = {
+        "P1_broad": ["SH510300", "SH510880", "SZ159915"],
+        "P2_sector": ["SH512880", "SH512480"],
+        "P3_cross_equity": ["SH510300", "SH510880", "SZ159915", "SH513100", "SH513500"],
+        "P3_cross_asset": ["SH510300", "SH510880", "SZ159915", "SH513100", "SH513500", "SH518880"],
+        "P4_hybrid": ["SH510300", "SH510880", "SZ159915", "SH513100", "SH518880", "SH512880", "SH512480"],
+    }
+    cfg.portfolio.min_listing_days = 60
+
+    bundle = MarketDataBundle(
+        adj_close=df_ac,
+        adj_high=df_ah,
+        adj_low=df_al,
+        raw_open=df_ro,
+        raw_close=df_rc,
+        amount=df_amt,
+        is_suspended=df_susp,
+        premium_rates=df_prem,
+    )
+    return cfg, bundle
+
+
+def test_indicators_precision_and_erc_equal_risk_contribution() -> None:
+    # 1) Smooth exponential uptrend -> R^2 == 1.0, positive slope
+    t = np.arange(30, dtype=float)
+    smooth = pd.Series(np.exp(0.002 * t))
+    slope, r2 = regression_slope_r2(smooth, window=25)  # type: ignore[misc]
+    assert r2 > 0.9999
+    assert slope > 0.50
+
+    # 2) Downside vol ignores pure uptrend days
+    dvol = downside_volatility(smooth, window=25)
+    assert dvol is not None and dvol < 1e-4
+
+    # 3) ATR% & volatility percentile
+    high = smooth * 1.01
+    low = smooth * 0.99
+    ap = atr_pct(high, low, smooth, window=14)
+    assert ap is not None and 0.015 < ap < 0.025
+
+    rng = np.random.default_rng(7)
+    noisy = pd.Series(100.0 * np.cumprod(1.0 + rng.normal(0.0, 0.01, size=300)))
+    vp = volatility_percentile(noisy, vol_window=20, history_window=252)
+    assert vp is not None and 0.0 <= vp <= 1.0
+
+    # 4) IVW with bond cap strictly respects cap
+    ivw = solve_ivw_weights({"BOND": 0.03, "GOLD": 0.12, "EQ": 0.22}, caps={"BOND": 0.50})
+    assert abs(sum(ivw.values()) - 1.0) < 1e-9
+    assert ivw["BOND"] <= 0.50 + 1e-9
+
+    # 5) Unconstrained ERC achieves equal marginal risk contributions
+    rets = pd.DataFrame(
+        {
+            "A": rng.normal(0, 0.005, 120),
+            "B": rng.normal(0, 0.015, 120),
+            "C": rng.normal(0, 0.025, 120),
+        }
+    )
+    w_erc = solve_erc_weights(rets)
+    assert abs(sum(w_erc.values()) - 1.0) < 1e-9
+    # Lower vol asset must get higher ERC weight
+    assert w_erc["A"] > w_erc["B"] > w_erc["C"]
+
+    # 6) All momentum score variants work
+    for m in ("slope_r2", "sharpe", "sortino", "composite_20_60", "raw_momentum"):
+        val = momentum_score(noisy, method=m, lookback_days=25)
+        assert val is not None and np.isfinite(val)
+
+    # 7) Volume-price flow factor rewards up-volume and penalizes down-volume
+    px_osc = pd.Series([10.0 * (1.02 if i % 2 == 1 else 0.99) ** (i // 2 + 1) for i in range(30)])
+    # Construct alternating +2% up days and -1% down days
+    vals = [10.0]
+    amts_bull = [1e8]
+    amts_bear = [1e8]
+    for i in range(1, 30):
+        if i % 2 == 1:
+            vals.append(vals[-1] * 1.02)
+            amts_bull.append(5e8)
+            amts_bear.append(1e8)
+        else:
+            vals.append(vals[-1] * 0.99)
+            amts_bull.append(1e8)
+            amts_bear.append(5e8)
+    s_px = pd.Series(vals)
+    f_bull = volume_price_flow_factor(s_px, pd.Series(amts_bull), window=20, mode="vol_weighted_ret")
+    f_bear = volume_price_flow_factor(s_px, pd.Series(amts_bear), window=20, mode="vol_weighted_ret")
+    assert f_bull is not None and f_bear is not None and f_bull > 0.0 and f_bear < 0.0
+    u_bull = volume_price_flow_factor(s_px, pd.Series(amts_bull), window=20, mode="ud_ratio")
+    u_bear = volume_price_flow_factor(s_px, pd.Series(amts_bear), window=20, mode="ud_ratio")
+    assert u_bull is not None and u_bear is not None and u_bull > u_bear
+
+
+def test_no_lookahead_leakage() -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=220, seed=11)
+    check_idx = 150
+
+    c1 = DualEngineCombiner(cfg)
+    dec1 = c1.step(bundle, date_idx=check_idx, force=True)
+
+    # Corrupt all future prices strictly after check_idx by 10x
+    mut_ac = bundle.adj_close.copy()
+    mut_ac.iloc[check_idx + 1 :] *= 10.0
+    mut_ro = bundle.raw_open.copy()
+    mut_ro.iloc[check_idx + 1 :] *= 10.0
+    mut_rc = bundle.raw_close.copy()
+    mut_rc.iloc[check_idx + 1 :] *= 10.0
+    corrupted = MarketDataBundle(
+        adj_close=mut_ac,
+        adj_high=bundle.adj_high.copy(),
+        adj_low=bundle.adj_low.copy(),
+        raw_open=mut_ro,
+        raw_close=mut_rc,
+        amount=bundle.amount.copy(),
+        is_suspended=bundle.is_suspended.copy(),
+        premium_rates=bundle.premium_rates.copy(),
+    )
+
+    c2 = DualEngineCombiner(cfg)
+    dec2 = c2.step(corrupted, date_idx=check_idx, force=True)
+
+    assert dec1.target_weights == dec2.target_weights
+
+
+def test_commission_min5_and_corporate_action_cash_dividend() -> None:
+    exec_non_exempt = ExecutionConfig(commission_rate=0.0001, min_commission=5.0, exempt_min5=False)
+    exec_exempt = ExecutionConfig(commission_rate=0.0001, min_commission=5.0, exempt_min5=True)
+    assert compute_etf_commission(10000.0, exec_non_exempt) == 5.0
+    assert compute_etf_commission(10000.0, exec_exempt) == 1.0
+    assert compute_etf_commission(80000.0, exec_non_exempt) == 8.0
+
+    # Verify dividend cash credit increases final NAV on synthetic backtest
+    cfg, bundle = _make_synthetic_bundle(n_days=160, seed=3)
+    cfg.core.cn_equity_mode = "hs300"
+    cfg.satellite.enabled = False
+    cfg.portfolio.core_weight = 1.0
+    cfg.portfolio.satellite_weight = 0.0
+    res_no_div = run_backtest(cfg, bundle)
+
+    div_date = bundle.dates[120]
+    bundle.corporate_actions["SH510300"] = {
+        div_date: CorporateActionEvent(code="SH510300", ex_date=div_date, cash_dividend_per_share=0.5)
+    }
+    res_with_div = run_backtest(cfg, bundle)
+    assert res_with_div.nav_series.iloc[-1] > res_no_div.nav_series.iloc[-1]
+
+
+def test_premium_gate_reroutes_to_fallback() -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=160, seed=5)
+    idx = 130
+    tdate = bundle.dates[idx]
+    # Force SH513100 to have 6% premium while fallback SH513500 has 0.5% premium
+    bundle.premium_rates.loc[tdate, "SH513100"] = 0.06
+    bundle.premium_rates.loc[tdate, "SH513500"] = 0.005
+
+    combiner = DualEngineCombiner(cfg)
+    dec = combiner.step(bundle, date_idx=idx, current_weights={}, force=True)
+    assert "SH513100" not in dec.target_weights
+    assert dec.target_weights.get("SH513500", 0.0) > 0.0
+    assert any("premium_reroute(SH513100" in ev for ev in dec.premium_events)
+
+
+def test_four_pools_and_daily_trigger_and_signal_plan() -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=220, seed=9)
+
+    # All 4 satellite pools run cleanly
+    for pool_name in ("P1_broad", "P2_sector", "P3_cross_asset", "P4_hybrid"):
+        c = cfg.model_copy(deep=True)
+        c.satellite.pool_name = pool_name
+        res = run_backtest(c, bundle)
+        assert len(res.nav_series) > 50
+        assert res.full_metrics.max_drawdown >= 0.0
+        gate = evaluate_gates(res)
+        assert len(gate.checks) >= 6
+
+    # Daily trigger mode with min_holding_days=5 runs and respects lot_size=100
+    c_daily = cfg.model_copy(deep=True)
+    c_daily.satellite.rebalance_freq = "daily_trigger"
+    c_daily.satellite.min_holding_days = 5
+    c_daily.satellite.exit_rank = 4
+    res_daily = run_backtest(c_daily, bundle)
+    assert all(t.shares % 100 == 0 for t in res_daily.trades)
+
+    # Live signal plan generation produces valid 100-share orders
+    plan = generate_rebalance_plan(cfg, bundle, current_positions={}, cash=100000.0)
+    assert plan.total_equity == pytest.approx(100000.0)
+    assert len(plan.orders) > 0
+    assert all(o.delta_shares % 100 == 0 for o in plan.orders)
+
+
+def test_all_ablation_ids_registered() -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=180, seed=13)
+    stage0 = run_variants(cfg, bundle, build_stage0_variants())
+    assert len(stage0) == 3
+
+    for i in range(1, 13):
+        eid = f"E-{i:02d}"
+        variants = build_ablation_variants(eid)
+        assert len(variants) >= 2
+
+
+@pytest.mark.skipif(not Path("data/quant.db").exists(), reason="Local quant.db not present")
+def test_real_db_stage0_smoke() -> None:
+    cfg = load_etf_config()
+    codes = list(cfg.all_required_codes())
+    data = load_etf_data_from_sqlite(
+        cfg.meta.db_path,
+        codes=codes,
+        start_date=cfg.meta.start_date,
+        end_date=cfg.meta.end_date,
+    )
+    res = run_backtest(cfg, data)
+    assert res.full_metrics.trading_days > 2000
+    assert res.is_metrics is not None
+    assert res.oos_metrics is not None
+    # All BUY orders strictly obey 100-share lot size (odd lots from ETF splits may be fully sold)
+    assert all(t.shares % 100 == 0 for t in res.trades if t.side == "BUY")
+    # Short-bond SH511360 and Core bond SH511010 are removed in v1.4; gold & dividend removed from Satellite
+    assert all(t.code not in ("SH511360", "SH511010") for t in res.trades)
+    assert "SH518880" not in cfg.satellite_pool_codes()
+    assert "SH510880" not in cfg.satellite_pool_codes()
+
+
+def test_e10_holding_high_premium_active_rotation() -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=160, seed=5)
+    idx = 130
+    tdate = bundle.dates[idx]
+    # Existing holding SH513100 spikes to 9% premium (> 8% rotate threshold), fallback SH513500 is 0.5%
+    bundle.premium_rates.loc[tdate, "SH513100"] = 0.09
+    bundle.premium_rates.loc[tdate, "SH513500"] = 0.005
+
+    combiner = DualEngineCombiner(cfg)
+    dec = combiner.step(
+        bundle,
+        date_idx=idx,
+        current_weights={"SH513100": 0.20, "SH510880": 0.30, "SH511010": 0.50},
+        force=True,
+    )
+    assert "SH513100" not in dec.target_weights
+    assert dec.target_weights.get("SH513500", 0.0) > 0.0
+    assert any("premium_rotate_holding(SH513100" in ev for ev in dec.premium_events)
+
+
+def test_e12_same_close_and_idle_cash_yield_and_cash_defensive() -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=200, seed=21)
+    assert cfg.portfolio.core_weight == pytest.approx(0.60)
+    assert cfg.portfolio.satellite_weight == pytest.approx(0.40)
+    assert cfg.satellite.defensive_mode == "cash"
+
+    c_close = cfg.model_copy(deep=True)
+    c_close.execution.fill_price_mode = "same_close_approx"
+    r_close = run_backtest(c_close, bundle)
+    assert len(r_close.nav_series) > 50
+    assert all(t.code != "SH511360" for t in r_close.trades)
+
+    c_idle0 = cfg.model_copy(deep=True)
+    c_idle0.execution.idle_cash_annual_yield = 0.0
+    c_idle2 = cfg.model_copy(deep=True)
+    c_idle2.execution.idle_cash_annual_yield = 0.03
+    r0 = run_backtest(c_idle0, bundle)
+    r2 = run_backtest(c_idle2, bundle)
+    assert r2.nav_series.iloc[-1] >= r0.nav_series.iloc[-1]
+
+
+def test_paper_ledger_lifecycle_and_idempotent_dividends(tmp_path: Path) -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=200, seed=31)
+    ledger_file = tmp_path / "paper_etf.json"
+    ld = init_ledger(ledger_file, initial_capital=100000.0)
+    assert ld.cash == 100000.0
+    assert ld.strategy_name == "etf_aggressive"
+
+    sig_date = bundle.dates[130]
+    fill_date = bundle.dates[131]
+    plan = plan_paper_rebalance(ld, cfg, bundle, signal_date=sig_date)
+    fills = apply_plan_fills(ld, cfg, plan, bundle, fill_date=fill_date)
+    assert len(fills) > 0
+    assert all(tr.commission >= 5.0 for tr in fills)  # 万2.5 不免5
+    assert all(tr.shares % 100 == 0 for tr in fills)
+
+    # Inject dividend on a held symbol after fill_date and verify idempotency
+    held_code = next(iter(ld.positions.keys()))
+    held_sh = ld.positions[held_code]
+    ex_date = bundle.dates[140]
+    bundle.corporate_actions[held_code] = {
+        ex_date: CorporateActionEvent(code=held_code, ex_date=ex_date, cash_dividend_per_share=0.25)
+    }
+    cash_before = ld.cash
+    ev1 = sync_corporate_actions(ld, bundle, up_to_date=bundle.dates[150])
+    assert len(ev1) == 1
+    assert ld.cash == pytest.approx(cash_before + held_sh * 0.25, abs=0.02)
+    # Second sync must be idempotent
+    ev2 = sync_corporate_actions(ld, bundle, up_to_date=bundle.dates[150])
+    assert ev2 == []
+
+    pt = mark_to_market(ld, bundle, as_of_date=bundle.dates[150])
+    assert pt.total_equity > 0
+    save_ledger(ld, ledger_file)
+    reloaded = load_ledger(ledger_file)
+    assert reloaded.positions == ld.positions
+    assert len(reloaded.trades) == len(ld.trades)
+
+
+@pytest.mark.skipif(not Path("data/quant.db").exists(), reason="Local quant.db not present")
+def test_caliber_b_index_splicing_preserves_post_listing_prices() -> None:
+    cfg = load_etf_config()
+    data = load_etf_data_from_sqlite(
+        cfg.meta.db_path,
+        codes=["SH512100", "SH510300"],
+        start_date="2016-01-01",
+    )
+    first_valid_1000 = data.adj_close["SH512100"].first_valid_index()
+    assert first_valid_1000 is not None
+    spliced = splice_index_history(
+        data,
+        db_path=cfg.meta.db_path,
+        splice_map={"SH512100": "SH000852"},
+        annual_fee_drag=0.005,
+    )
+    # Pre-listing bars are filled
+    assert pd.notna(spliced.adj_close.loc["2016-01-04", "SH512100"])
+    # Post-listing real ETF bars are strictly untouched
+    post_orig = data.adj_close.loc[first_valid_1000:, "SH512100"]
+    post_spliced = spliced.adj_close.loc[first_valid_1000:, "SH512100"]
+    pd.testing.assert_series_equal(post_orig, post_spliced)

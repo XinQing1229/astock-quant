@@ -215,7 +215,7 @@ def test_backtest_handles_split_and_dividend_without_false_stop() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         corporate_actions_by_code={
             item.code: {
                 dates[ex_idx]: CorporateAction(
@@ -645,7 +645,7 @@ def test_backtest_closed_trade_win_rate_across_split_and_exit() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         corporate_actions_by_code={
             item.code: {
                 dates[ex_idx]: CorporateAction(

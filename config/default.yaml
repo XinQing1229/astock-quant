@@ -18,10 +18,18 @@ market:
   history_start_date: "2015-01-01" # 默认同步历史起点
   request_timeout_sec: 10.0
   request_delay_sec: 0.25          # 请求节流防止免费源限流
-  history_provider_order:          # 历史行情数据源优先级 (tencent / akshare / baostock)
+  history_provider_order:          # 历史行情数据源优先级 (hithink 需配置 HITHINK_FINANCE_API_KEY，未配置时自动跳过)
+    - "hithink"
     - "tencent"
     - "akshare"
     - "baostock"
+  realtime_provider_order:         # 实时快照优先级 (tencent/sina 含五档盘口、准确交易日与 ETF IOPV，hithink 作兜底)
+    - "tencent"
+    - "sina"
+    - "hithink"
+  hithink_base_url: "https://fuyao.aicubes.cn"
+  hithink_dump_cache_dir: "data/cache/hithink"
+  hithink_dump_cache_ttl_sec: 14400 # Market Dumps 本地 Parquet 缓存有效期（秒，默认 4 小时）
   source_stickiness: true          # 增量同步优先沿用该标的上次成功源，降低复权漂移
   cooldown_ttl_sec: 600            # 数据源限流冷却时间（秒），到期自动恢复
   sync_max_workers: 8              # 全池日增量实测 8 线程 95 秒（1808 标的）
@@ -41,7 +49,7 @@ universe:
 
 strategy:
   active_profile: "aggressive"     # 默认：积极进取档 (aggressive / balanced / defensive)
-  scoring_mode: "alpha_static_pit" # 已注册 Alpha 模型名称 (alpha_static_pit / alpha_static / alpha_ml / 自定义插件)
+  scoring_mode: "alpha_static_pit" # 已注册 Alpha 模型名称 (alpha_static_pit / alpha_ml / 自定义插件)
   score_calibration: "logistic"    # 分值标定模式：logistic / rank_percentile
   model_overrides: {}              # 可选：按策略模型独立覆写调仓/防抖/平滑等参数，如 {alpha_ml: {rebalance_frequency: biweekly}}
   weights:
@@ -92,7 +100,7 @@ strategy:
   enable_style_bucket_caps: true   # 启用风格桶仓位上限约束
   max_correlated_cluster_mult: 1.25 # 高相关簇合计权重上限倍率（相对 max_single_weight）
   max_industry_weight: 0.30        # 单行业暴露上限（仅对已标注 industry 的标的生效）
-  max_positions: 8                 # 最大持仓只数上限（0 表示不限，推荐 5-10 只）
+  max_positions: 5                 # 最大持仓只数上限（0 表示不限，10万资金适配 5 只集中持仓）
   max_positions_per_industry: 2    # 同行业最多持仓只数上限（0 表示不限）
   enable_rank_hysteresis: true     # 启用全池排名防抖缓冲区（Rank Hysteresis）
   enter_rank_top_k: 12             # 新开仓全池排名门槛（未配置 enter_rank_pct 时生效）
@@ -138,7 +146,7 @@ strategy:
 profiles:
   aggressive:
     label: "积极进取档"
-    max_single_weight: 0.25        # 单标的上限 25%（适配 Top 5-10 只集中持仓）
+    max_single_weight: 0.30        # 单标的上限 30%（适配 10 万资金 5 只集中持仓）
     min_exposure: 0.20             # 连续择时下限 20%
     max_exposure: 1.00             # 连续择时上限 100%
     target_annual_vol: 0.24        # 组合目标年化波动率 24%
@@ -211,7 +219,7 @@ profiles:
 accounts:
   paper:
     label: "模拟盘 (对齐同花顺)"
-    initial_capital: 200000.0      # 20万模拟盘本金
+    initial_capital: 100000.0      # 10万模拟盘本金
     fees:
       stock_commission_rate: 0.00025
       stock_min_commission: 5.0

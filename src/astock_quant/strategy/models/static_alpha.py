@@ -19,16 +19,6 @@ STATIC_FAMILY_LABELS: dict[str, str] = {
 }
 
 
-@register_alpha_model(
-    AlphaModelSpec(
-        name="alpha_static",
-        label="先验静态合成",
-        description="4大因子家族截面中性化后按固定先验权重线性合成，低方差抗过拟合基线",
-        supports_factor_lab=True,
-        needs_all_factors=False,
-        calibration_method="logistic",
-    )
-)
 class StaticAlphaModel(BaseAlphaModel):
     """Prior-weighted cross-sectional multi-factor linear synthesis."""
 
@@ -97,11 +87,15 @@ class StaticPitAlphaModel(StaticAlphaModel):
 
     def compute_equity_z(self, ctx: AlphaContext) -> EquityAlphaResult:
         comp = pd.DataFrame(0.0, index=ctx.dates, columns=ctx.equity_codes, dtype=float)
+        missing_pen = float(getattr(ctx.config.strategy, "missing_fundamental_penalty", 0.0) or 0.0)
         for fam, weight in ctx.prior_weights.items():
             fz = ctx.equity_family_z.get(fam)
             if fz is None:
                 continue
-            vals = fz.fillna(0.0)
+            if fam == "fundamental_quality" and missing_pen < 0.0:
+                vals = fz.fillna(missing_pen)
+            else:
+                vals = fz.fillna(0.0)
             cap = _ASYMMETRIC_DEFENSIVE_CAPS.get(fam)
             if cap is not None:
                 vals = vals.clip(upper=cap)

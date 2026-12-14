@@ -231,7 +231,7 @@ def test_backtest_engine_routes_fills_through_apply_fill(
         start_date=bars_a[65].trade_date,
         end_date=bars_a[-1].trade_date,
         initial_capital=100_000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         profile_name="aggressive",
     )
 
@@ -472,7 +472,7 @@ def test_security_status_history_pit_governs_alpha_and_backtest(tmp_path: Path) 
         start_date=bars_a[30].trade_date,
         end_date=bars_a[-1].trade_date,
         initial_capital=100_000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         instruments_by_code={"SH600001": inst},
     )
     assert res.trades == []

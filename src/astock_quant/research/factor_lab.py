@@ -893,7 +893,7 @@ def run_factor_research(
     if ALPHA_MODEL_REGISTRY.has(req_mode) and ALPHA_MODEL_REGISTRY.get_spec(req_mode).supports_factor_lab:
         eff_scoring_mode = req_mode
     else:
-        eff_scoring_mode = "alpha_static"
+        eff_scoring_mode = "alpha_static_pit"
     eff_config = config.resolve_effective_config(eff_scoring_mode)
     active_items = [it for it in items if it.enabled]
     min_bars = max(1, int(eff_config.strategy.min_history_bars))

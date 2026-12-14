@@ -99,7 +99,6 @@ def _get_registered_strategy_specs() -> list[tuple[str, str, dict[str, Any]]]:
     except Exception:
         return [
             ("alpha_static_pit", "PIT基本面静态 (alpha_static_pit)", {}),
-            ("alpha_static", "静态纯量价 (alpha_static)", {}),
             ("alpha_ml", "机器学习 (alpha_ml)", {}),
         ]
 

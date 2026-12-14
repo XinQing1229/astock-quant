@@ -307,7 +307,7 @@ def test_r2_models_config_and_style_mapping() -> None:
     assert st.enable_style_bucket_caps is True
     assert st.max_correlated_cluster_mult == pytest.approx(1.25)
     assert st.max_industry_weight == pytest.approx(0.30)
-    assert st.max_positions == 8
+    assert st.max_positions == 5
     assert st.max_positions_per_industry == 2
     assert st.enable_rank_hysteresis is True
     assert st.enter_rank_top_k == 12
@@ -328,7 +328,7 @@ def test_r2_models_config_and_style_mapping() -> None:
     assert st.enable_vol_targeting is True
     assert st.vol_lookback_days == 60
 
-    assert cfg.profiles["aggressive"].max_single_weight == pytest.approx(0.25)
+    assert cfg.profiles["aggressive"].max_single_weight == pytest.approx(0.30)
     assert cfg.profiles["balanced"].max_single_weight == pytest.approx(0.20)
     assert cfg.profiles["defensive"].max_single_weight == pytest.approx(0.15)
     assert cfg.profiles["aggressive"].target_annual_vol == pytest.approx(0.24)
@@ -475,7 +475,7 @@ def test_r3_cash_flow_unit_nav_invariance_twr_and_trailing_ratchet(tmp_path: Pat
     ledger.init_default_accounts()
 
     # Create an all-cash account with positive shares and unit_nav = 1.50 (!= 1.0)
-    db.update_account_cash_and_shares("paper", cash=300000.0, total_shares=200000.0)
+    db.update_account_cash_and_shares("paper", cash=300000.0, total_shares=200000.0, initial_capital=200000.0)
     before = ledger.get_account_summary("paper")
     assert before.unit_nav == pytest.approx(1.5)
     assert before.total_shares == pytest.approx(200000.0)
@@ -859,14 +859,14 @@ def test_r5_allocator_crash_enum_trim_vol_etf_deadband_and_no_double_discount() 
     assert by_code["SH518880"].action == SignalAction.BUY
     assert any(e.rule_name == "REGIME_DELEVERAGE" for e in events_crash)
 
-    # 2. Step 1.6 single-weight trim (60% > 25% + 3% -> trim back to 25%)
+    # 2. Step 1.6 single-weight trim (60% > 30% + 3% -> trim back to 30%)
     pos_over = Position(account="paper", code="SH600036", name="招商银行", asset_type=AssetType.STOCK, total_shares=3000, available_shares=3000, avg_cost=40.0, last_price=40.0, market_value=120000.0, entry_date="2026-02-01")
     summary_trim = _make_summary(cash=80000.0, positions=[pos_over])
     sigs_trim = [_make_signal("SH600036", "招商银行", SignalAction.HOLD, score=70.0, price=40.0)]
     events_trim: list[RiskEventRecord] = []
     plans_trim = allocate_orders(sigs_trim, summary_trim, _make_regime(), cfg, fee_cfg, risk_events=events_trim)
     assert plans_trim[0].action == SignalAction.SELL
-    assert plans_trim[0].target_weight <= 0.25 + 1e-6
+    assert plans_trim[0].target_weight <= 0.30 + 1e-6
     assert any(e.rule_name == "SINGLE_WEIGHT_TRIM" for e in events_trim)
 
     # 3. Step 1.7 vol targeting + single correlation discount (no disc^2)
@@ -966,7 +966,7 @@ def test_r5_dynamic_anchor_industry_adv_turnover_and_wait_reasons() -> None:
         risk_events=events_ind,
     )
     by_ind = {p.code: p for p in plans_ind}
-    assert by_ind["SH600519"].target_weight <= 0.25 + 1e-6
+    assert by_ind["SH600519"].target_weight <= 0.30 + 1e-6
     assert by_ind["SH600519"].target_weight + by_ind["SZ000858"].target_weight <= 0.30 + 1e-6
     assert by_ind["SH600036"].action == SignalAction.BUY
 
@@ -1103,7 +1103,7 @@ def test_r6_backtest_parity_and_risk_attribution() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         instruments_by_code=instruments,
     )
     assert isinstance(res, BacktestResult)

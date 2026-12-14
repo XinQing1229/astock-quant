@@ -181,7 +181,12 @@ def evaluate_pretrade_gate(
         if amt_valid > 0:
             adv20 = max(0.0, amt_sum / amt_valid)
 
-    min_adv = float(config.strategy.min_avg_daily_amount)
+    etf_min_adv = getattr(config.strategy, "etf_min_avg_daily_amount", None)
+    min_adv = (
+        float(etf_min_adv)
+        if (not item.use_market_regime and etf_min_adv is not None)
+        else float(config.strategy.min_avg_daily_amount)
+    )
     if min_adv > 0.0 and adv20 < min_adv:
         can_buy = False
         triggered_rules.append("MIN_ADV_BLOCK")

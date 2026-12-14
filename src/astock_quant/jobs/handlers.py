@@ -254,7 +254,7 @@ def _handle_run_backtest(ctx: JobExecutionContext) -> dict[str, Any]:
         start_date=ctx.payload.get("start_date"),
         end_date=ctx.payload.get("end_date"),
         initial_capital=ctx.payload.get("initial_capital"),
-        fill_mode=str(ctx.payload.get("fill_mode", "close")),
+        fill_mode=str(ctx.payload.get("fill_mode", "next_open")),
         profile_name=ctx.payload.get("profile_name"),
         account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
         codes=ctx.payload.get("codes"),
@@ -342,7 +342,7 @@ def _handle_sensitivity(ctx: JobExecutionContext) -> dict[str, Any]:
         start_date=ctx.payload.get("start_date"),
         end_date=ctx.payload.get("end_date"),
         initial_capital=ctx.payload.get("initial_capital"),
-        fill_mode=str(ctx.payload.get("fill_mode", "close")),
+        fill_mode=str(ctx.payload.get("fill_mode", "next_open")),
         profile_name=ctx.payload.get("profile_name"),
         account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
         scoring_mode=ctx.payload.get("scoring_mode"),
@@ -359,7 +359,7 @@ def _handle_sensitivity(ctx: JobExecutionContext) -> dict[str, Any]:
             "end_date": ctx.payload.get("end_date") or "",
             "profile_name": ctx.payload.get("profile_name") or svc.config.strategy.active_profile,
             "scoring_mode": ctx.payload.get("scoring_mode") or svc.config.strategy.scoring_mode,
-            "fill_mode": str(ctx.payload.get("fill_mode", "close")),
+            "fill_mode": str(ctx.payload.get("fill_mode", "next_open")),
             "rows": rows,
         }
     )
@@ -396,7 +396,7 @@ def _handle_walk_forward(ctx: JobExecutionContext) -> dict[str, Any]:
         step_days=int(ctx.payload.get("step_days", 126)),
         window_mode=str(ctx.payload.get("window_mode", "expanding")),
         initial_capital=ctx.payload.get("initial_capital"),
-        fill_mode=str(ctx.payload.get("fill_mode", "close")),
+        fill_mode=str(ctx.payload.get("fill_mode", "next_open")),
         profile_name=ctx.payload.get("profile_name"),
         account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
         codes=ctx.payload.get("codes"),
@@ -476,6 +476,97 @@ def _handle_data_restore(ctx: JobExecutionContext) -> dict[str, Any]:
     return res
 
 
+def _handle_cscv_pbo(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_cscv_pbo")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    res = svc.run_cscv_pbo(
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        initial_capital=ctx.payload.get("initial_capital"),
+        fill_mode=str(ctx.payload.get("fill_mode", "next_open")),
+        profile_name=ctx.payload.get("profile_name"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        codes=ctx.payload.get("codes"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+        n_splits=int(ctx.payload.get("n_splits", 8)),
+        max_combinations=int(ctx.payload.get("max_combinations", 1000)),
+    )
+    ctx.report(100, "completed")
+    out = res.model_dump(mode="json")
+    out["kind"] = "cscv_pbo"
+    out["source"] = "draft" if svc.is_draft else "release"
+    out["version_tag"] = svc.release_version_tag
+    return _sanitize_json_value(out)
+
+
+def _handle_capacity_estimation(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_capacity_estimation")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    res = svc.run_capacity_estimation(
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        initial_capital=ctx.payload.get("initial_capital"),
+        fill_mode=str(ctx.payload.get("fill_mode", "next_open")),
+        profile_name=ctx.payload.get("profile_name"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        codes=ctx.payload.get("codes"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+        capital_tiers=ctx.payload.get("capital_tiers"),
+        impact_coeff=float(ctx.payload.get("impact_coeff", 0.5)),
+        max_adv_participation_limit=float(ctx.payload.get("max_adv_participation_limit", 0.10)),
+    )
+    ctx.report(100, "completed")
+    out = res.model_dump(mode="json")
+    out["kind"] = "capacity_estimation"
+    out["source"] = "draft" if svc.is_draft else "release"
+    out["version_tag"] = svc.release_version_tag
+    return _sanitize_json_value(out)
+
+
+def _handle_multi_strategy_eval(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_multi_strategy_eval")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    res = svc.run_multi_strategy_evaluation(
+        strategy_keys=ctx.payload.get("strategy_keys"),
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        initial_capital=ctx.payload.get("initial_capital"),
+        fill_mode=str(ctx.payload.get("fill_mode", "next_open")),
+        profile_name=ctx.payload.get("profile_name"),
+        account_for_fees=str(ctx.payload.get("account_for_fees", "paper")),
+        codes=ctx.payload.get("codes"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+    )
+    ctx.report(100, "completed")
+    out = res.model_dump(mode="json")
+    out["kind"] = "multi_strategy_eval"
+    out["source"] = "draft" if svc.is_draft else "release"
+    out["version_tag"] = svc.release_version_tag
+    return _sanitize_json_value(out)
+
+
+def _handle_paper_drift_monitor(ctx: JobExecutionContext) -> dict[str, Any]:
+    ctx.report(10, "running_paper_drift_monitor")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    res = svc.run_paper_drift_monitor(
+        account=str(ctx.payload.get("account", "paper")),
+        start_date=ctx.payload.get("start_date"),
+        end_date=ctx.payload.get("end_date"),
+        fill_mode=str(ctx.payload.get("fill_mode", "next_open")),
+        profile_name=ctx.payload.get("profile_name"),
+        scoring_mode=ctx.payload.get("scoring_mode"),
+        use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+    )
+    ctx.report(100, "completed")
+    out = res.model_dump(mode="json")
+    out["kind"] = "paper_drift_monitor"
+    out["source"] = "draft" if svc.is_draft else "release"
+    out["version_tag"] = svc.release_version_tag
+    return _sanitize_json_value(out)
+
+
 JOB_HANDLERS: dict[JobType, Callable[[JobExecutionContext], dict[str, Any]]] = {
     JobType.PRECLOSE_REFRESH: _handle_preclose_refresh,
     JobType.SYNC_MARKET: _handle_sync_market,
@@ -487,6 +578,10 @@ JOB_HANDLERS: dict[JobType, Callable[[JobExecutionContext], dict[str, Any]]] = {
     JobType.SENSITIVITY: _handle_sensitivity,
     JobType.RUN_FACTOR_LAB: _handle_factor_lab,
     JobType.RUN_WALK_FORWARD: _handle_walk_forward,
+    JobType.RUN_CSCV_PBO: _handle_cscv_pbo,
+    JobType.RUN_CAPACITY_ESTIMATION: _handle_capacity_estimation,
+    JobType.RUN_MULTI_STRATEGY_EVAL: _handle_multi_strategy_eval,
+    JobType.RUN_PAPER_DRIFT_MONITOR: _handle_paper_drift_monitor,
     JobType.DATA_BACKUP: _handle_data_backup,
     JobType.DATA_PRUNE: _handle_data_prune,
     JobType.DATA_VACUUM: _handle_data_vacuum,

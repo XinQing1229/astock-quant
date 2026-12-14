@@ -486,7 +486,9 @@ class MarketBarsRepoMixin:
             empty_tpl = df.iloc[0:0].copy()
             out: dict[str, pd.DataFrame] = {c: empty_tpl.copy() for c in unique_codes}
             for code_val, grp in df.groupby("code", sort=False):
-                out[str(code_val)] = grp.reset_index(drop=True)
+                g = grp.reset_index(drop=True)
+                g.attrs["_bars_sorted_unique"] = True
+                out[str(code_val)] = g
             return out
         except Exception:
             return None
@@ -554,7 +556,9 @@ class MarketBarsRepoMixin:
         if "is_suspended" in df.columns:
             df["is_suspended"] = df["is_suspended"].astype(bool)
         for code_val, grp in df.groupby("code", sort=False):
-            out[str(code_val)] = grp.reset_index(drop=True)
+            g = grp.reset_index(drop=True)
+            g.attrs["_bars_sorted_unique"] = True
+            out[str(code_val)] = g
         return out
 
     def get_tail_bars_batch_df(

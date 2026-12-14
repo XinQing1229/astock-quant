@@ -1196,7 +1196,7 @@ def _migrate_to_v12(conn: sqlite3.Connection) -> None:
 
         registered_keys = bootstrap_strategies()
     except Exception:
-        registered_keys = ["alpha_static_pit", "alpha_static", "alpha_ml"]
+        registered_keys = ["alpha_static_pit", "alpha_ml"]
         ALPHA_MODEL_REGISTRY = None
 
     tmpl_strat = json.loads(template_row[2])

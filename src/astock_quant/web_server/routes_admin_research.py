@@ -129,3 +129,28 @@ def delete_admin_experiment(request: Request, exp_id: int) -> DeleteExperimentRe
     if not deleted:
         raise HTTPException(status_code=404, detail=f"实验记录不存在: #{exp_id}")
     return DeleteExperimentResponse(exp_id=exp_id, deleted=True)
+
+
+@router.get("/paper-drift")
+def get_admin_paper_drift_monitor(
+    request: Request,
+    account: str = Query("paper"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    fill_mode: Literal["next_open", "next_vwap"] = Query("next_open"),
+    source: Literal["release", "draft"] = Query("release"),
+) -> dict[str, Any]:
+    """Compare paper account realized NAV against shadow next_open backtest for drift & decay."""
+    db = open_db(request)
+    acct = validate_account(account, db)
+    svc = open_admin_service(request, db=db, source=source)
+    try:
+        res = svc.run_paper_drift_monitor(
+            account=acct,
+            start_date=start_date,
+            end_date=end_date,
+            fill_mode=fill_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return res.model_dump(mode="json")

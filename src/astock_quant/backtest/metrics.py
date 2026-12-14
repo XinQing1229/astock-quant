@@ -665,10 +665,11 @@ def compute_risk_attribution(
     calendar: list[str],
     horizon_days: int = 10,
     preindexed_bars: dict[str, tuple[list[str], list[float], dict[str, int]]] | None = None,
+    extra_rule_stats: dict[str, dict[str, Any]] | None = None,
 ) -> RiskAttributionSummary:
     """Attribute forward N-day avoided loss vs missed gain across triggered risk rules."""
     eff_horizon = max(1, int(horizon_days))
-    if not events:
+    if not events and not extra_rule_stats:
         return RiskAttributionSummary(horizon_days=eff_horizon)
 
     cal_list = [str(d) for d in calendar] if calendar else []
@@ -754,6 +755,26 @@ def compute_risk_attribution(
         elif fwd_ret > 0.0:
             bucket["missed_gain_amount"] += notional * fwd_ret
 
+    if extra_rule_stats:
+        for rule_name, eb in extra_rule_stats.items():
+            bucket = stats.setdefault(
+                str(rule_name),
+                {
+                    "trigger_count": 0,
+                    "total_notional": 0.0,
+                    "evaluated_count": 0,
+                    "avoided_loss_amount": 0.0,
+                    "missed_gain_amount": 0.0,
+                    "win_count": 0,
+                },
+            )
+            bucket["trigger_count"] += int(eb.get("trigger_count", 0))
+            bucket["total_notional"] += float(eb.get("total_notional", 0.0))
+            bucket["evaluated_count"] += int(eb.get("evaluated_count", 0))
+            bucket["avoided_loss_amount"] += float(eb.get("avoided_loss_amount", 0.0))
+            bucket["missed_gain_amount"] += float(eb.get("missed_gain_amount", 0.0))
+            bucket["win_count"] += int(eb.get("win_count", 0))
+
     rules: list[RiskRuleAttribution] = []
     for rule_name, b in stats.items():
         eval_cnt = int(b["evaluated_count"])
@@ -781,7 +802,7 @@ def compute_risk_attribution(
 
     return RiskAttributionSummary(
         horizon_days=eff_horizon,
-        total_events=len(events),
+        total_events=sum(r.trigger_count for r in rules),
         total_avoided_loss=total_avoided,
         total_missed_gain=total_missed,
         net_value_added=total_net,
@@ -807,8 +828,8 @@ def evaluate_l1_l2_gate(
     layers: list[LayeredBacktestLayer],
     risk_attribution: RiskAttributionSummary | None,
     *,
-    fill_mode: str = "close",
-    initial_capital: float = 200000.0,
+    fill_mode: str = "next_open",
+    initial_capital: float = 100000.0,
     min_sharpe_lift: float = 0.05,
     min_calmar_lift: float = 0.05,
     max_annual_exec_drag: float = 0.04,
@@ -1028,19 +1049,19 @@ def evaluate_l3_gate(
     """Evaluate Fail-Closed L3 gate (execution consistency, slippage stress, parameter plateau, stress slices, turnover)."""
     breakeven_mult = compute_breakeven_slippage_mult(slippage_curve)
 
-    close_row = None
     open_row = None
+    vwap_row = None
     if execution_gap is not None:
         for r in execution_gap.rows:
-            if r.fill_mode == "close" and not r.intraday_stop:
-                close_row = r
-            elif r.fill_mode == "next_open" and not r.intraday_stop:
+            if r.fill_mode == "next_open" and not r.intraday_stop:
                 open_row = r
+            elif r.fill_mode == "next_vwap" and not r.intraday_stop:
+                vwap_row = r
 
     if (
-        close_row is None
-        or open_row is None
-        or (close_row.trade_count == 0 and open_row.trade_count == 0)
+        open_row is None
+        or vwap_row is None
+        or (open_row.trade_count == 0 and vwap_row.trade_count == 0)
     ):
         return L3GateResult(
             passed=False,
@@ -1051,8 +1072,8 @@ def evaluate_l3_gate(
                 L3GateCheck(
                     name="execution_sample",
                     passed=False,
-                    actual="缺少有效的 close / next_open 撮合样本",
-                    threshold="close 与 next_open 均完整且存在有效交易",
+                    actual="缺少有效的 next_open / next_vwap 撮合样本",
+                    threshold="next_open 与 next_vwap 均完整且存在有效交易",
                     detail="无法评估撮合一致性与执行鲁棒性",
                 )
             ],
@@ -1063,11 +1084,11 @@ def evaluate_l3_gate(
     checks: list[L3GateCheck] = []
     block_reasons: list[str] = []
 
-    # 1. Fill consistency: close vs next_open (both without intraday_stop)
-    fill_ann_diff = abs(float(close_row.annual_return) - float(open_row.annual_return))
+    # 1. Fill consistency: next_open vs next_vwap (both without intraday_stop)
+    fill_ann_diff = abs(float(open_row.annual_return) - float(vwap_row.annual_return))
     fill_ok = (
-        float(close_row.excess_return) > 0.0
-        and float(open_row.excess_return) > 0.0
+        float(open_row.excess_return) > 0.0
+        and float(vwap_row.excess_return) > 0.0
         and float(open_row.sharpe_ratio) >= min_next_open_sharpe
         and fill_ann_diff <= max_fill_ann_diff
     )
@@ -1081,21 +1102,21 @@ def evaluate_l3_gate(
             name="fill_consistency",
             passed=fill_ok,
             actual=(
-                f"close 超额={close_row.excess_return:+.2%}/年化={close_row.annual_return:+.2%}, "
                 f"next_open 超额={open_row.excess_return:+.2%}/年化={open_row.annual_return:+.2%}/Sharpe={open_row.sharpe_ratio:.2f}, "
+                f"next_vwap 超额={vwap_row.excess_return:+.2%}/年化={vwap_row.annual_return:+.2%}, "
                 f"年化差={fill_ann_diff:.2%}"
             ),
             threshold=(
                 f"双口径超额 > 0, next_open Sharpe >= {min_next_open_sharpe:.2f}, "
                 f"|年化差| <= {max_fill_ann_diff:.1%}"
             ),
-            detail="尾盘收盘与次日开盘撮合一致性检验",
+            detail="次日开盘与次日均价撮合一致性检验",
         )
     )
     if not fill_ok:
         block_reasons.append(
-            f"撮合一致性未达标 (close超额={close_row.excess_return:+.2%}, "
-            f"next_open超额={open_row.excess_return:+.2%}, Sharpe={open_row.sharpe_ratio:.2f}, "
+            f"撮合一致性未达标 (next_open超额={open_row.excess_return:+.2%}, "
+            f"next_vwap超额={vwap_row.excess_return:+.2%}, Sharpe={open_row.sharpe_ratio:.2f}, "
             f"年化差={fill_ann_diff:.2%})"
         )
 

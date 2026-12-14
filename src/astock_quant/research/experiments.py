@@ -19,7 +19,7 @@ def format_experiment_tag(
     p = (prefix or "exp").strip().lower()
     h8 = (dataset_hash or "unknown").strip()[:8]
     eng = (scoring_mode or "unknown").strip().lower()
-    fm = (fill_mode or "close").strip().lower()
+    fm = (fill_mode or "next_open").strip().lower()
     dt_str = (run_date or today_cn_str()).replace("-", "")[:8]
     return f"{p}_{h8}_{eng}_{fm}_{dt_str}"
 

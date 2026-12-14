@@ -202,11 +202,21 @@ def test_alpha_engine_fifth_family_and_backward_compat() -> None:
             }
         )
 
-    # 1. Backward compatibility: alpha_static with fundamental_quality == 0 and use_float_mv_neutralize == False -> identical with/without pit_financials
+    # 1. Backward compatibility: fundamental_quality == 0 and use_float_mv_neutralize == False -> identical with/without pit_financials
     cfg_base = load_config()
-    cfg_base.strategy.scoring_mode = "alpha_static"
-    cfg_base.universe.use_float_mv_neutralize = False
-    cfg_base.strategy.weights.fundamental_quality = 0.0
+    cfg_base.strategy.scoring_mode = "alpha_static_pit"
+    cfg_base.strategy.model_overrides = {
+        "alpha_static_pit": {
+            "universe": {"use_float_mv_neutralize": False},
+            "weights": {
+                "trend_quality": 0.20,
+                "tail_stability": 0.30,
+                "volume_price_alpha": 0.35,
+                "pullback_control": 0.15,
+                "fundamental_quality": 0.0,
+            },
+        }
+    }
     p0 = AlphaEngine(cfg_base).compute_panel_scores(items, bars_by_code, instruments_by_code=insts)
     p1 = AlphaEngine(cfg_base).compute_panel_scores(
         items, bars_by_code, instruments_by_code=insts, pit_financials=pit_rows
@@ -216,9 +226,7 @@ def test_alpha_engine_fifth_family_and_backward_compat() -> None:
 
     # 2. Enabling 5th family + real PIT log_mkt_cap neutralization changes scores and populates fundamental_quality
     cfg_s3 = load_config()
-    cfg_s3.strategy.scoring_mode = "alpha_static"
-    cfg_s3.universe.use_float_mv_neutralize = True
-    cfg_s3.strategy.weights.fundamental_quality = 0.20
+    cfg_s3.strategy.scoring_mode = "alpha_static_pit"
     p_s3 = AlphaEngine(cfg_s3).compute_panel_scores(
         items, bars_by_code, instruments_by_code=insts, pit_financials=pit_rows
     )

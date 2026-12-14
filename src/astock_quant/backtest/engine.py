@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 from bisect import bisect_left, bisect_right
+from itertools import repeat
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -87,7 +88,10 @@ from astock_quant.portfolio.risk_model import (
 )
 from astock_quant.strategy.indicators import compute_indicators
 from astock_quant.strategy.pipeline import DecisionPipeline
-from astock_quant.strategy.rebalance import resolve_rebalance_day_backtest
+from astock_quant.strategy.rebalance import (
+    resolve_rebalance_day_backtest,
+    should_trigger_right_side_refill,
+)
 from astock_quant.strategy.regime import (
     blend_composite_regime,
     compute_market_breadth_series,
@@ -174,38 +178,54 @@ def _prepare_indicator_df(df: pd.DataFrame | None) -> pd.DataFrame:
     return compute_indicators(work)
 
 
-def _prepare_backtest_symbol_df(df: pd.DataFrame | None) -> pd.DataFrame:
-    """Sort/deduplicate by trade_date and compute ONLY ma20 & atr_raw needed by BacktestEngine.
 
-    Exact numerical match to indicators.compute_indicators() for ma20 and atr_raw, while avoiding
-    38 unused indicators (including O(N*60) rolling rank/skew) per symbol.
-    """
+from pandas._libs.window.aggregations import roll_mean as _pd_roll_mean
+
+
+def _prepare_backtest_symbol_fast(
+    df: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, np.ndarray]:
+    """Sort/deduplicate by trade_date without copying clean DataFrames and compute ma20/ma60/atr_raw."""
+    empty_f = np.empty(0, dtype=float)
     if df is None or df.empty:
-        return pd.DataFrame()
-    work = df.copy()
-    td = work["trade_date"]
-    if td.dtype != object:
-        work["trade_date"] = td.astype(str)
-    if not (work["trade_date"].is_monotonic_increasing and work["trade_date"].is_unique):
-        work = (
-            work.sort_values("trade_date", kind="mergesort")
-            .drop_duplicates(subset=["trade_date"], keep="last")
-            .reset_index(drop=True)
-        )
-    elif not isinstance(work.index, pd.RangeIndex) or work.index.start != 0 or work.index.step != 1:
-        work = work.reset_index(drop=True)
+        return pd.DataFrame(), empty_f, empty_f, empty_f
+    td = df["trade_date"]
+    td_is_str = td.dtype == object or isinstance(td.dtype, pd.StringDtype)
+    is_clean = (
+        td_is_str
+        and (bool(df.attrs.get("_bars_sorted_unique")) or (td.is_monotonic_increasing and td.is_unique))
+        and isinstance(df.index, pd.RangeIndex)
+        and df.index.start == 0
+        and df.index.step == 1
+    )
+    if is_clean:
+        work = df
+    else:
+        work = df.copy()
+        if not td_is_str:
+            work["trade_date"] = work["trade_date"].astype(str)
+        if not (work["trade_date"].is_monotonic_increasing and work["trade_date"].is_unique):
+            work = (
+                work.sort_values("trade_date", kind="mergesort")
+                .drop_duplicates(subset=["trade_date"], keep="last")
+                .reset_index(drop=True)
+            )
+        elif not isinstance(work.index, pd.RangeIndex) or work.index.start != 0 or work.index.step != 1:
+            work = work.reset_index(drop=True)
 
     n = len(work)
     if n == 0:
-        work["ma20"] = pd.Series(dtype=float)
-        work["atr_raw"] = pd.Series(dtype=float)
-        return work
+        return work, empty_f, empty_f, empty_f
 
-    close = work["adj_close"].to_numpy(dtype=float, copy=False)
-    high = work["adj_high"].to_numpy(dtype=float, copy=False)
-    low = work["adj_low"].to_numpy(dtype=float, copy=False)
+    close = np.ascontiguousarray(work["adj_close"].to_numpy(dtype=np.float64, copy=False))
+    high = work["adj_high"].to_numpy(dtype=np.float64, copy=False)
+    low = work["adj_low"].to_numpy(dtype=np.float64, copy=False)
 
-    ma20 = pd.Series(close).rolling(window=20, min_periods=20).mean().to_numpy(dtype=float)
+    end_idx = np.arange(1, n + 1, dtype=np.int64)
+    start20 = np.maximum(0, end_idx - 20)
+    start60 = np.maximum(0, end_idx - 60)
+    ma20 = _pd_roll_mean(close, start20, end_idx, 20)
+    ma60 = _pd_roll_mean(close, start60, end_idx, 30)
 
     hl = np.abs(high - low)
     tr = hl.copy()
@@ -215,24 +235,12 @@ def _prepare_backtest_symbol_df(df: pd.DataFrame | None) -> pd.DataFrame:
         lc = np.abs(low[1:] - prev_c)
         tr[1:] = np.fmax(hl[1:], np.fmax(hc, lc))
 
-    if np.all(np.isfinite(tr)):
-        atr14 = np.full(n, np.nan, dtype=float)
-        if n >= 14:
-            alpha = 1.0 / 14.0
-            one_minus = 1.0 - alpha
-            val = float(tr[0])
-            for i in range(1, 13):
-                val = one_minus * val + alpha * float(tr[i])
-            for i in range(13, n):
-                val = one_minus * val + alpha * float(tr[i])
-                atr14[i] = val
-    else:
-        atr14 = (
-            pd.Series(tr)
-            .ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False)
-            .mean()
-            .to_numpy(dtype=float)
-        )
+    atr14 = (
+        pd.Series(tr)
+        .ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False)
+        .mean()
+        .to_numpy(dtype=float)
+    )
 
     if "adj_factor" in work.columns:
         adj_factor = work["adj_factor"].to_numpy(dtype=float, copy=False)
@@ -246,9 +254,23 @@ def _prepare_backtest_symbol_df(df: pd.DataFrame | None) -> pd.DataFrame:
     with np.errstate(divide="ignore", invalid="ignore"):
         atr_raw = np.where(adj_factor != 0.0, atr14 / adj_factor, np.nan)
 
-    work["ma20"] = ma20
-    work["atr_raw"] = atr_raw
-    return work
+    return work, ma20, ma60, atr_raw
+
+
+def _prepare_backtest_symbol_df(df: pd.DataFrame | None) -> pd.DataFrame:
+    """Sort/deduplicate by trade_date and compute ONLY ma20 & atr_raw needed by BacktestEngine.
+
+    Exact numerical match to indicators.compute_indicators() for ma20 and atr_raw, while avoiding
+    38 unused indicators (including O(N*60) rolling rank/skew) per symbol.
+    """
+    work, ma20, ma60, atr_raw = _prepare_backtest_symbol_fast(df)
+    if work.empty:
+        return pd.DataFrame()
+    out = work.copy()
+    out["ma20"] = ma20
+    out["ma60"] = ma60
+    out["atr_raw"] = atr_raw
+    return out
 
 
 def _is_row_suspended(row: pd.Series) -> bool:
@@ -352,8 +374,16 @@ def _merge_actions_map(
 
 def _to_float_array(df: pd.DataFrame, col: str) -> np.ndarray:
     n = len(df)
-    if col not in df.columns or n == 0:
+    if n == 0:
+        return np.full(0, np.nan, dtype=float)
+    try:
+        loc = df.columns.get_loc(col)
+    except KeyError:
         return np.full(n, np.nan, dtype=float)
+    if isinstance(loc, (int, np.integer)):
+        raw = df._get_column_array(int(loc))
+        if isinstance(raw, np.ndarray) and raw.dtype.kind in ("f", "i", "u"):
+            return raw.astype(np.float64, copy=False)
     s = df[col]
     if pd.api.types.is_numeric_dtype(s.dtype):
         return s.to_numpy(dtype=float, copy=False)
@@ -362,9 +392,28 @@ def _to_float_array(df: pd.DataFrame, col: str) -> np.ndarray:
 
 def _to_bool_array(df: pd.DataFrame, col: str) -> np.ndarray:
     n = len(df)
-    if col not in df.columns or n == 0:
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    try:
+        loc = df.columns.get_loc(col)
+    except KeyError:
         return np.zeros(n, dtype=bool)
-    vals = df[col].to_numpy()
+    if isinstance(loc, (int, np.integer)):
+        raw = df._get_column_array(int(loc))
+        if isinstance(raw, np.ndarray):
+            if raw.dtype == np.bool_:
+                return raw
+            if raw.dtype.kind in ("f", "i", "u"):
+                vals = raw.astype(np.float64, copy=False)
+                return np.isfinite(vals) & (vals != 0.0)
+    s = df[col]
+    dt = s.dtype
+    if dt == bool or dt == np.bool_:
+        return s.to_numpy(dtype=bool, copy=False)
+    if pd.api.types.is_numeric_dtype(dt):
+        vals = s.to_numpy(dtype=float, copy=False)
+        return np.isfinite(vals) & (vals != 0.0)
+    vals = s.to_numpy()
     out = np.zeros(n, dtype=bool)
     for i, v in enumerate(vals):
         out[i] = _safe_bool(v)
@@ -386,6 +435,7 @@ class _SymbolArrays:
     adj_close: np.ndarray
     ma20: np.ndarray
     ma20_filled: np.ndarray
+    ma60_filled: np.ndarray
     atr_raw: np.ndarray
     is_exec_suspended: np.ndarray
     is_risk_suspended: np.ndarray
@@ -459,6 +509,9 @@ def _build_symbol_arrays(
     date_to_pos: dict[str, int],
     ca_map: dict[str, CorporateAction],
     limit_pct: float,
+    ma20_in: np.ndarray | None = None,
+    ma60_in: np.ndarray | None = None,
+    atr_raw_in: np.ndarray | None = None,
 ) -> _SymbolArrays:
     n = len(df)
     if n == 0:
@@ -477,6 +530,7 @@ def _build_symbol_arrays(
             adj_close=empty_f,
             ma20=empty_f,
             ma20_filled=empty_f,
+            ma60_filled=empty_f,
             atr_raw=empty_f,
             is_exec_suspended=empty_b,
             is_risk_suspended=empty_b,
@@ -495,8 +549,13 @@ def _build_symbol_arrays(
     rl_raw = _to_float_array(df, "raw_low")
     ao_raw = _to_float_array(df, "adj_open")
     vol_raw = _to_float_array(df, "volume")
-    ma20_raw = _to_float_array(df, "ma20")
-    atr_raw_raw = _to_float_array(df, "atr_raw")
+    ma20_raw = ma20_in if ma20_in is not None else _to_float_array(df, "ma20")
+    ma60_raw = (
+        ma60_in
+        if ma60_in is not None
+        else (_to_float_array(df, "ma60") if "ma60" in df.columns else np.full(n, np.nan, dtype=float))
+    )
+    atr_raw_raw = atr_raw_in if atr_raw_in is not None else _to_float_array(df, "atr_raw")
     susp_bool = _to_bool_array(df, "is_suspended")
 
     raw_close = np.where(np.isfinite(rc_raw), rc_raw, 0.0)
@@ -511,62 +570,68 @@ def _build_symbol_arrays(
 
     adj_open_or_close = np.where(np.isfinite(ao_raw), ao_raw, adj_close)
     ma20_filled = np.where(np.isfinite(ma20_raw), ma20_raw, adj_close)
+    ma60_filled = np.where(np.isfinite(ma60_raw), ma60_raw, adj_close)
     atr_raw = np.where(np.isfinite(atr_raw_raw) & (atr_raw_raw > 0.0), atr_raw_raw, 0.0)
 
     volume = np.where(np.isfinite(vol_raw), vol_raw, 0.0)
     is_exec_suspended = susp_bool | (volume <= 0.0)
     is_risk_suspended = susp_bool | ((volume <= 0.0) & (raw_high_for_risk == raw_low_for_risk))
 
-    # Exact causal ADV20 matching pretrade_gate.py:151-194
+    # Exact causal ADV20 matching pretrade_gate.py:151-194 (vectorized cumsum)
     adv20 = np.zeros(n, dtype=float)
     cols = df.columns
     if "amount" in cols:
         amt_raw = _to_float_array(df, "amount")
         has_ohlcv_susp = ("volume" in cols) and ("raw_high" in cols) and ("raw_low" in cols)
-        rh_zero = np.where(np.isfinite(rh_raw), rh_raw, 0.0)
-        rl_zero = np.where(np.isfinite(rl_raw), rl_raw, 0.0)
-        win: deque[tuple[bool, float]] = deque(maxlen=20)
-        win_sum = 0.0
-        win_valid = 0
-        for i in range(n):
-            skip = bool(susp_bool[i])
-            if not skip and has_ohlcv_susp:
-                if volume[i] <= 0.0 and rh_zero[i] == rl_zero[i]:
-                    skip = True
-            if not skip:
-                af = float(amt_raw[i])
-                is_fin = math.isfinite(af)
-                if len(win) == 20:
-                    old_fin, old_val = win[0]
-                    if old_fin:
-                        win_sum -= old_val
-                        win_valid -= 1
-                win.append((is_fin, af if is_fin else 0.0))
-                if is_fin:
-                    win_sum += af
-                    win_valid += 1
-            if win_valid > 0:
-                adv20[i] = max(0.0, win_sum / win_valid)
+        if has_ohlcv_susp:
+            rh_zero = np.where(np.isfinite(rh_raw), rh_raw, 0.0)
+            rl_zero = np.where(np.isfinite(rl_raw), rl_raw, 0.0)
+            skip = susp_bool | ((volume <= 0.0) & (rh_zero == rl_zero))
+        else:
+            skip = susp_bool
+        keep = ~skip
+        if np.any(keep):
+            a_keep = amt_raw[keep]
+            fin_k = np.isfinite(a_keep)
+            vals_k = np.where(fin_k, a_keep, 0.0)
+            m = len(a_keep)
+            csum_k = np.empty(m + 1, dtype=float)
+            csum_k[0] = 0.0
+            np.cumsum(vals_k, out=csum_k[1:])
+            ccnt_k = np.empty(m + 1, dtype=np.int32)
+            ccnt_k[0] = 0
+            np.cumsum(fin_k, out=ccnt_k[1:])
+            lo_idx = np.maximum(0, np.arange(1, m + 1, dtype=np.int32) - 20)
+            w_sum = csum_k[1:] - csum_k[lo_idx]
+            w_cnt = ccnt_k[1:] - ccnt_k[lo_idx]
+            adv_keep = np.where(w_cnt > 0, np.maximum(0.0, w_sum / np.where(w_cnt > 0, w_cnt, 1)), 0.0)
+            keep_cnt = np.cumsum(keep)
+            has_k = keep_cnt > 0
+            adv20[has_k] = adv_keep[keep_cnt[has_k] - 1]
 
-    # Exact causal price_anomaly and ex-rights reference closes
+    # Exact causal price_anomaly and ex-rights reference closes (vectorized + sparse CA patch)
     price_anomaly = np.zeros(n, dtype=bool)
     prev_ref_close = np.zeros(n, dtype=float)
     prev_raw_close_ex = np.zeros(n, dtype=float)
     limit_guard = float(limit_pct) + 0.02
 
-    for i in range(1, n):
-        ex_act = ca_map.get(dates[i]) if ca_map else None
-        prev_rc_0 = float(raw_close[i - 1])
-        if ex_act is not None:
-            ex_px = calc_ex_reference_price(prev_rc_0, ex_act) if prev_rc_0 > 0.0 else 0.0
-            prev_ref_close[i] = ex_px
-            prev_raw_close_ex[i] = ex_px
-        else:
-            prev_ref_close[i] = prev_rc_0
-            prev_raw_close_ex[i] = prev_rc_0
-            c_c = float(raw_close[i])
-            if prev_rc_0 > 0.0 and c_c > 0.0 and abs(c_c / prev_rc_0 - 1.0) > limit_guard:
-                price_anomaly[i] = True
+    if n > 1:
+        prev_rc = raw_close[:-1]
+        cur_rc = raw_close[1:]
+        prev_ref_close[1:] = prev_rc
+        prev_raw_close_ex[1:] = prev_rc
+        pos_mask = (prev_rc > 0.0) & (cur_rc > 0.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            price_anomaly[1:] = pos_mask & (np.abs(cur_rc / np.where(pos_mask, prev_rc, 1.0) - 1.0) > limit_guard)
+        if ca_map:
+            for ex_dt, ex_act in ca_map.items():
+                i = date_to_pos.get(ex_dt)
+                if i is not None and i >= 1:
+                    prev_rc_0 = float(raw_close[i - 1])
+                    ex_px = calc_ex_reference_price(prev_rc_0, ex_act) if prev_rc_0 > 0.0 else 0.0
+                    prev_ref_close[i] = ex_px
+                    prev_raw_close_ex[i] = ex_px
+                    price_anomaly[i] = False
 
     # P2-1: daily_bars.volume is normalized in lots (1 lot = 100 shares); full-day VWAP = amount / (volume * 100)
     volume_shares = np.maximum(0.0, volume * 100.0)
@@ -599,6 +664,7 @@ def _build_symbol_arrays(
         adj_close=adj_close,
         ma20=ma20_raw,
         ma20_filled=ma20_filled,
+        ma60_filled=ma60_filled,
         atr_raw=atr_raw,
         is_exec_suspended=is_exec_suspended,
         is_risk_suspended=is_risk_suspended,
@@ -792,7 +858,7 @@ class BacktestEngine:
             raw_df = bars_by_code.get(item.code)
             if raw_df is None:
                 raw_df = normalized_lookup.get(item.code)
-            ind_df = _prepare_backtest_symbol_df(raw_df)
+            ind_df, ma20_arr, ma60_arr, atr_raw_arr = _prepare_backtest_symbol_fast(raw_df)
             symbol_dfs[item.code] = ind_df
             if not ind_df.empty:
                 dates = ind_df["trade_date"].tolist()
@@ -826,6 +892,9 @@ class BacktestEngine:
                 date_to_pos=d2p,
                 ca_map=ca_map,
                 limit_pct=item.limit_pct,
+                ma20_in=ma20_arr,
+                ma60_in=ma60_arr,
+                atr_raw_in=atr_raw_arr,
             )
 
         bench_ind = _prepare_indicator_df(benchmark_df)
@@ -877,6 +946,7 @@ class BacktestEngine:
         # Precompute aligned daily adj_close return matrix up to end_date for O(1) causal slicing
         all_cal = sorted(d for d in all_dates if end_date is None or d <= end_date)
         all_cal_idx = {d: idx for idx, d in enumerate(all_cal)}
+        all_cal_index = pd.Index(all_cal)
         item_codes = [item.code for item in items]
         return_matrix = np.full((len(all_cal), len(item_codes)), np.nan, dtype=float)
 
@@ -892,19 +962,86 @@ class BacktestEngine:
             valid = (cur_adj > 0.0) & (prev_adj > 0.0)
             if not np.any(valid):
                 continue
-            c_indices = np.fromiter(
-                (all_cal_idx.get(d, -1) for d in dates[1:]),
-                dtype=np.int64,
-                count=n_d - 1,
-            )
+            sub_d = dates[1:]
+            c_indices = np.fromiter(map(all_cal_idx.get, sub_d, repeat(-1)), dtype=np.intp, count=len(sub_d))
             ok = valid & (c_indices >= 0)
             if np.any(ok):
                 return_matrix[c_indices[ok], col_idx] = (cur_adj[ok] / prev_adj[ok]) - 1.0
 
-        preindexed_risk_bars = index_bars_for_risk_attribution(symbol_dfs)
+        # Build preindexed_risk_bars directly from symbol_arrays (exact match to index_bars_for_risk_attribution)
+        preindexed_risk_bars: dict[str, tuple[list[str], list[float], dict[str, int]]] = {}
+        for code, arr in symbol_arrays.items():
+            if not arr.dates:
+                continue
+            px_arr = np.where(arr.adj_close > 0.0, arr.adj_close, arr.raw_close)
+            valid_px = np.isfinite(px_arr) & (px_arr > 0.0)
+            if not np.any(valid_px):
+                continue
+            if np.all(valid_px):
+                entry = (arr.dates, px_arr.tolist(), arr.date_to_pos)
+            else:
+                v_idx = np.flatnonzero(valid_px)
+                v_dates = [arr.dates[int(k)] for k in v_idx]
+                v_prices = px_arr[v_idx].tolist()
+                entry = (v_dates, v_prices, {d: i for i, d in enumerate(v_dates)})
+            preindexed_risk_bars[code] = entry
+            try:
+                preindexed_risk_bars.setdefault(normalize_code(code), entry)
+            except ValueError:
+                pass
+
+        # Fast vectorized market breadth matching compute_market_breadth_series bit-for-bit
         regime_codes = [it.code for it in items if it.use_market_regime]
         breadth_span = max(1, int(getattr(self.config.strategy, "regime_breadth_ema_span", 3)))
-        breadth_df = compute_market_breadth_series(symbol_dfs, regime_codes, ema_span=breadth_span)
+        reg_valid_codes = [
+            c for c in regime_codes
+            if (c in symbol_dfs) and (not symbol_dfs[c].empty) and ("adj_close" in symbol_dfs[c].columns)
+        ]
+        if not reg_valid_codes:
+            breadth_df = pd.DataFrame(columns=["breadth_ma20", "breadth_ma60", "breadth_ma20_chg5"])
+        else:
+            full_dates = sorted(all_dates)
+            full_date_map = {d: i for i, d in enumerate(full_dates)}
+            n_full = len(full_dates)
+            n_reg = len(reg_valid_codes)
+            close_mat = np.full((n_full, n_reg), np.nan, dtype=float)
+            for r_col, r_code in enumerate(reg_valid_codes):
+                r_arr = symbol_arrays[r_code]
+                if not r_arr.dates:
+                    continue
+                pos_idx = np.fromiter(map(full_date_map.__getitem__, r_arr.dates), dtype=np.intp, count=len(r_arr.dates))
+                ac_v = _to_float_array(symbol_dfs[r_code], "adj_close")
+                close_mat[pos_idx, r_col] = ac_v
+            has_any_reg = np.any(np.isfinite(close_mat), axis=1)
+            if not np.all(has_any_reg):
+                close_mat = close_mat[has_any_reg]
+                reg_dates = [full_dates[int(k)] for k in np.flatnonzero(has_any_reg)]
+            else:
+                reg_dates = full_dates
+            reg_idx = pd.Index(reg_dates, name="trade_date")
+            close_df_b = pd.DataFrame(close_mat, index=reg_idx)
+            ma20_b = close_df_b.rolling(window=20, min_periods=20).mean().to_numpy(dtype=float, copy=False)
+            ma60_b = close_df_b.rolling(window=60, min_periods=60).mean().to_numpy(dtype=float, copy=False)
+            fin_m = np.isfinite(close_mat)
+            ok20 = fin_m & np.isfinite(ma20_b)
+            den20 = np.sum(ok20, axis=1)
+            num20 = np.sum(ok20 & (close_mat > ma20_b), axis=1)
+            raw_b20_arr = np.where(den20 > 0, num20 / np.where(den20 > 0, den20, 1), np.nan)
+            ok60 = fin_m & np.isfinite(ma60_b)
+            den60 = np.sum(ok60, axis=1)
+            num60 = np.sum(ok60 & (close_mat > ma60_b), axis=1)
+            raw_b60_arr = np.where(den60 > 0, num60 / np.where(den60 > 0, den60, 1), np.nan)
+            raw_b20 = pd.Series(raw_b20_arr, index=reg_idx)
+            raw_b60 = pd.Series(raw_b60_arr, index=reg_idx)
+            b20 = raw_b20.ewm(span=breadth_span, min_periods=1, adjust=False).mean() if breadth_span > 1 else raw_b20
+            b60 = raw_b60.ewm(span=breadth_span, min_periods=1, adjust=False).mean() if breadth_span > 1 else raw_b60
+            breadth_df = pd.DataFrame(
+                {
+                    "breadth_ma20": b20,
+                    "breadth_ma60": b60,
+                    "breadth_ma20_chg5": b20 - b20.shift(5),
+                }
+            )
 
         return _PreparedBacktestData(
             symbol_dfs=symbol_dfs,
@@ -988,47 +1125,79 @@ class BacktestEngine:
             status_key,
             pit_fin_key,
             ef_key,
+            bool(getattr(cfg.strategy, "enable_pit_financial_risk_mask", False)),
+            float(getattr(cfg.strategy, "missing_fundamental_penalty", 0.0) or 0.0),
+            str(getattr(cfg.strategy, "defensive_etf_scoring_mode", "legacy") or "legacy"),
         )
         with prepared.score_cache_lock:
             cached = prepared.score_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        ca_lists = (
-            {c: list(m.values()) for c, m in prepared.corporate_actions.items() if m}
-            if pit_financials
-            else None
-        )
-        pipeline = DecisionPipeline.from_config(cfg)
-        panel = pipeline.compute_panel_scores(
-            items=items,
-            bars_by_code=prepared.symbol_dfs,
-            benchmark_df=prepared.bench_df,
-            instruments_by_code=instruments_by_code,
-            scoring_mode=scoring_mode,
-            compute_barra=False,
-            pit_snapshots=pit_snapshots,
-            security_status_history=security_status_history,
-            dataset_hash=dataset_hash,
-            pit_financials=pit_financials,
-            corporate_actions_by_code=ca_lists,
-            earnings_forecasts=earnings_forecasts,
-        )
+        ts_df: pd.DataFrame | None = None
+        score_disk_sig: str | None = None
+        if dataset_hash:
+            import hashlib
+            from astock_quant.strategy.alpha_engine import (
+                get_cached_factor_matrix,
+                set_cached_factor_matrix,
+            )
+            score_disk_sig = (
+                "total_scores_v1_"
+                + hashlib.sha256(f"{cache_key!r}|{len(items)}".encode("utf-8")).hexdigest()[:16]
+            )
+            cached_ts = get_cached_factor_matrix(dataset_hash, score_disk_sig)
+            if cached_ts is not None and "total_scores" in cached_ts:
+                ts_df = cached_ts["total_scores"]
+
+        if ts_df is None:
+            ca_lists = (
+                {c: list(m.values()) for c, m in prepared.corporate_actions.items() if m}
+                if pit_financials
+                else None
+            )
+            pipeline = DecisionPipeline.from_config(cfg)
+            panel = pipeline.compute_panel_scores(
+                items=items,
+                bars_by_code=prepared.symbol_dfs,
+                benchmark_df=prepared.bench_df,
+                instruments_by_code=instruments_by_code,
+                scoring_mode=scoring_mode,
+                compute_barra=False,
+                pit_snapshots=pit_snapshots,
+                security_status_history=security_status_history,
+                dataset_hash=dataset_hash,
+                pit_financials=pit_financials,
+                corporate_actions_by_code=ca_lists,
+                earnings_forecasts=earnings_forecasts,
+                only_total_scores=True,
+            )
+            ts_df = panel.total_scores
+            if dataset_hash and score_disk_sig and not ts_df.empty:
+                set_cached_factor_matrix(dataset_hash, score_disk_sig, {"total_scores": ts_df})
 
         scores_by_code: dict[str, np.ndarray] = {}
-        for item in items:
-            arr = prepared.symbol_arrays[item.code]
-            n = len(arr.dates)
-            if n == 0 or panel.total_scores.empty or item.code not in panel.total_scores.columns:
-                scores_by_code[item.code] = np.zeros(n, dtype=float)
-                continue
-            aligned = (
-                panel.total_scores[item.code]
-                .reindex(arr.dates)
-                .fillna(0.0)
-                .to_numpy(dtype=float)
-            )
-            scores_by_code[item.code] = aligned
+        if ts_df.empty:
+            for item in items:
+                scores_by_code[item.code] = np.zeros(len(prepared.symbol_arrays[item.code].dates), dtype=float)
+        else:
+            ts_vals = ts_df.to_numpy(dtype=float, copy=False)
+            ts_date_map = {str(d): i for i, d in enumerate(ts_df.index)}
+            ts_col_map = {str(c): i for i, c in enumerate(ts_df.columns)}
+            for item in items:
+                arr = prepared.symbol_arrays[item.code]
+                n = len(arr.dates)
+                col_j = ts_col_map.get(item.code)
+                if n == 0 or col_j is None:
+                    scores_by_code[item.code] = np.zeros(n, dtype=float)
+                    continue
+                pos = np.fromiter(map(ts_date_map.get, arr.dates, repeat(-1)), dtype=np.intp, count=n)
+                out = np.zeros(n, dtype=float)
+                ok = pos >= 0
+                if np.any(ok):
+                    vals = ts_vals[pos[ok], col_j]
+                    out[ok] = np.where(np.isfinite(vals), vals, 0.0)
+                scores_by_code[item.code] = out
 
         with prepared.score_cache_lock:
             prepared.score_cache[cache_key] = scores_by_code
@@ -1125,11 +1294,7 @@ class BacktestEngine:
             hi = bisect_right(arr.dates, last_day)
             if lo < hi:
                 sub_dates = arr.dates[lo:hi]
-                c_indices = np.fromiter(
-                    (cal_map.get(dt, -1) for dt in sub_dates),
-                    dtype=np.int64,
-                    count=hi - lo,
-                )
+                c_indices = np.fromiter(map(cal_map.get, sub_dates, repeat(-1)), dtype=np.intp, count=hi - lo)
                 valid_c = c_indices >= 0
                 if np.all(valid_c):
                     has_bar_mat[c_indices, j] = True
@@ -1240,8 +1405,8 @@ class BacktestEngine:
         slippage_override: float | None = None,
         config_override: AppConfig | None = None,
     ) -> BacktestResult:
-        if fill_mode not in ("close", "next_open", "next_vwap"):
-            raise ValueError(f"Unsupported fill_mode: {fill_mode!r}")
+        if fill_mode not in ("next_open", "next_vwap"):
+            raise ValueError(f"Unsupported fill_mode: {fill_mode!r}; expected 'next_open' or 'next_vwap'")
         if initial_capital <= 0.0:
             raise ValueError(f"initial_capital must be positive, got {initial_capital}")
 
@@ -1301,8 +1466,8 @@ class BacktestEngine:
                     preindexed_bars=prepared.preindexed_risk_bars or None,
                 ),
                 execution_bias_note=(
-                    "close 模式假设 14:30 决策可按当日收盘价成交，存在尾盘执行滑点与同bar乐观偏差，请结合 next_open 结果评估。"
-                    if fill_mode == "close"
+                    "next_vwap 模式采用次日全日成交均价近似（amount/(volume*100)），严格因果但不可等同于 14:35–14:50 分钟级可执行 VWAP。"
+                    if fill_mode == "next_vwap"
                     else ""
                 ),
             )
@@ -1378,6 +1543,12 @@ class BacktestEngine:
         min_listing_days = max(0, int(strat.min_listing_days))
         enable_anomaly = bool(strat.enable_price_anomaly_guard)
         min_adv = float(strat.min_avg_daily_amount)
+        etf_min_adv = getattr(strat, "etf_min_avg_daily_amount", None)
+        def_scoring_mode = str(getattr(strat, "defensive_etf_scoring_mode", "legacy") or "legacy")
+        enable_same_day_def = bool(getattr(strat, "enable_same_day_defensive_takeover", False))
+        enable_early_refill = bool(getattr(strat, "enable_right_side_early_refill", False))
+        refill_min_jump = float(getattr(strat, "right_side_refill_min_score_jump", 0.25))
+        refill_min_gap = float(getattr(strat, "right_side_refill_min_gap", 0.20))
         adv_ratio = float(strat.max_order_adv_ratio)
         min_history_bars = int(strat.min_history_bars)
         sell_threshold = float(strat.sell_score_threshold)
@@ -1401,6 +1572,7 @@ class BacktestEngine:
         deep_bear_min_exp = float(getattr(strat, "deep_bear_min_exposure", 0.25))
         def_etf_buy_th = float(getattr(strat, "defensive_etf_buy_threshold", 60.0))
         last_rebal_idx: int | None = None
+        regime_score_history: list[float] = []
         breadth_b20_map: dict[str, float] = {}
         breadth_b60_map: dict[str, float] = {}
         breadth_b20_chg5_map: dict[str, float] = {}
@@ -1533,30 +1705,61 @@ class BacktestEngine:
                             if hit_down:
                                 b_sell[i] = False
                 else:
-                    for i in range(1, n_sym):
-                        pit_st = _pit_status_on(item.code, arr.dates[i])
-                        if pit_st == "SUSPENDED":
-                            b_buy[i] = False
-                            b_sell[i] = False
-                            continue
-                        if not b_buy[i]:
-                            continue
-                        rc_v = float(rc_arr[i])
-                        pr_v = float(pr_arr[i])
-                        if rc_v <= 0.0 or pr_v <= 0.0:
-                            continue
-                        eff_st = (pit_st == "ST") if pit_st is not None else sym_is_st
-                        lim_pct = resolve_pit_limit_pct_fast(
-                            board,
-                            item.asset_type,
-                            default_etf_lim,
-                            arr.dates[i],
-                            is_st=eff_st,
+                    # Vectorized PIT status projection: 0=None, 1=ST, 2=SUSPENDED, 3=DELISTED, 4=OTHER
+                    pit_st_code = np.zeros(n_sym, dtype=np.int8)
+                    for rec in status_records_by_code[item.code]:
+                        eff_from = str(rec.effective_from or "")[:10]
+                        eff_to = str(rec.effective_to or "9999-12-31")[:10]
+                        lo_r = bisect_left(arr.dates, eff_from)
+                        hi_r = bisect_right(arr.dates, eff_to)
+                        if lo_r < hi_r:
+                            st_up = str(rec.status_type or "").upper()
+                            code_v = 1 if st_up == "ST" else (2 if st_up == "SUSPENDED" else (3 if st_up == "DELISTED" else 4))
+                            pit_st_code[lo_r:hi_r] = code_v
+                    susp_mask_1 = pit_st_code[1:] == 2
+                    if np.any(susp_mask_1):
+                        b_buy[1:][susp_mask_1] = False
+                        b_sell[1:][susp_mask_1] = False
+                    eff_st_1 = np.where(pit_st_code[1:] == 0, sym_is_st, pit_st_code[1:] == 1)
+                    if item.asset_type != AssetType.STOCK:
+                        lim_vec_pit: float | np.ndarray = default_etf_lim
+                    elif board == "CHINEXT":
+                        cut = bisect_left(arr.dates, "2020-08-24")
+                        lim_arr_p = np.full(n_sym - 1, 0.20, dtype=float)
+                        if cut > 1:
+                            hi_c = min(cut - 1, n_sym - 1)
+                            lim_arr_p[:hi_c] = np.where(eff_st_1[:hi_c], 0.05, 0.10)
+                        lim_vec_pit = lim_arr_p
+                    elif board == "STAR":
+                        lim_vec_pit = 0.20
+                    elif board == "BSE":
+                        lim_vec_pit = 0.30
+                    else:
+                        cut_st = bisect_left(arr.dates, MAIN_ST_10PCT_EFFECTIVE_DATE)
+                        lim_arr_p = np.full(n_sym - 1, 0.10, dtype=float)
+                        if cut_st > 1:
+                            hi_st = min(cut_st - 1, n_sym - 1)
+                            lim_arr_p[:hi_st] = np.where(eff_st_1[:hi_st], 0.05, 0.10)
+                        lim_vec_pit = lim_arr_p
+                    rc1 = rc_arr[1:]
+                    pr1 = pr_arr[1:]
+                    cand_mask = (
+                        b_buy[1:]
+                        & (rc1 > 0.0)
+                        & (pr1 > 0.0)
+                        & (
+                            (rc1 >= pr1 * (1.0 + lim_vec_pit) - margin)
+                            | (rc1 <= pr1 * (1.0 - lim_vec_pit) + margin)
                         )
-                        if rc_v >= pr_v * (1.0 + lim_pct) - margin or rc_v <= pr_v * (1.0 - lim_pct) + margin:
+                    )
+                    if np.any(cand_mask):
+                        is_scalar_lim = isinstance(lim_vec_pit, float)
+                        for idx_rel in np.flatnonzero(cand_mask):
+                            i = int(idx_rel) + 1
+                            lim_pct = lim_vec_pit if is_scalar_lim else float(lim_vec_pit[idx_rel])
                             hit_up, hit_down, _, _ = evaluate_limit_tradability(
-                                raw_close=rc_v,
-                                prev_ref_close=pr_v,
+                                raw_close=float(rc_arr[i]),
+                                prev_ref_close=float(pr_arr[i]),
                                 limit_pct=lim_pct,
                                 asset_type=item.asset_type,
                                 price_tick=eff_tick,
@@ -1584,6 +1787,7 @@ class BacktestEngine:
         holding_lots: dict[str, deque[list[Any]]] = {}
         trades: list[TradeRecord] = []
         risk_events: list[RiskEventRecord] = []
+        fast_pretrade_days: list[tuple[int, np.ndarray, float]] = []
         stop_loss_cooldowns: dict[str, StopLossCooldown] = {}
         pending_orders: list[OrderPlan] = []
         pending_hard_stop_codes: set[str] = set()
@@ -2027,6 +2231,7 @@ class BacktestEngine:
         raw_close_mat = np.zeros((n_days, n_items), dtype=float)
         adj_close_mat = np.zeros((n_days, n_items), dtype=float)
         ma20_filled_mat = np.zeros((n_days, n_items), dtype=float)
+        ma60_filled_mat = np.zeros((n_days, n_items), dtype=float)
         score_mat = np.zeros((n_days, n_items), dtype=float)
         adv20_mat = np.zeros((n_days, n_items), dtype=float)
         base_buy_mat = np.zeros((n_days, n_items), dtype=bool)
@@ -2041,11 +2246,7 @@ class BacktestEngine:
             hi = bisect_right(arr.dates, cal_last)
             if lo < hi:
                 sub_dates = arr.dates[lo:hi]
-                c_indices = np.fromiter(
-                    (cal_pos_map.get(dt, -1) for dt in sub_dates),
-                    dtype=np.int64,
-                    count=hi - lo,
-                )
+                c_indices = np.fromiter(map(cal_pos_map.get, sub_dates, repeat(-1)), dtype=np.intp, count=hi - lo)
                 valid_c = c_indices >= 0
                 if np.all(valid_c):
                     ci = c_indices
@@ -2061,6 +2262,7 @@ class BacktestEngine:
                     raw_close_mat[ci, j] = arr.raw_close[src]
                     adj_close_mat[ci, j] = arr.adj_close[src]
                     ma20_filled_mat[ci, j] = arr.ma20_filled[src]
+                    ma60_filled_mat[ci, j] = arr.ma60_filled[src]
                     score_mat[ci, j] = score_arrs[j][src]
                     adv20_mat[ci, j] = arr.adv20[src]
                     base_buy_mat[ci, j] = base_can_buy_arr[j][src]
@@ -2074,8 +2276,13 @@ class BacktestEngine:
                                     c_i = int(ci[rel_k])
                                     if calendar[c_i] not in ca_dates:
                                         pretrade_static_ok_mat[c_i, j] = False
-                        if min_adv > 0.0:
-                            pretrade_static_ok_mat[ci, j] &= arr.adv20[src] >= min_adv
+                        item_min_adv = (
+                            float(etf_min_adv)
+                            if (not item.use_market_regime and etf_min_adv is not None)
+                            else min_adv
+                        )
+                        if item_min_adv > 0.0:
+                            pretrade_static_ok_mat[ci, j] &= arr.adv20[src] >= item_min_adv
 
             if (pit_snapshots is None) and enable_fund_filter and item.use_market_regime:
                 inst_meta_f = inst_map.get(item.code)
@@ -2092,18 +2299,31 @@ class BacktestEngine:
                         if cut < n_days:
                             pretrade_static_ok_mat[cut:, j] = False
                 else:
-                    delist_d = delist_arr[j]
-                    for c_i in range(n_days):
-                        td_c = calendar[c_i]
-                        pit_st = _pit_status_on(item.code, td_c)
-                        if pit_st == "SUSPENDED":
-                            pretrade_static_ok_mat[c_i, j] = False
-                            pit_susp_mat[c_i, j] = True
-                            continue
-                        eff_st = (pit_st == "ST") if pit_st is not None else is_st_arr[j]
-                        eff_del = (pit_st == "DELISTED") or bool(delist_d and td_c >= delist_d)
-                        if block_st and (eff_st or eff_del):
-                            pretrade_static_ok_mat[c_i, j] = False
+                    pit_cal_code = np.zeros(n_days, dtype=np.int8)
+                    for rec in status_records_by_code[item.code]:
+                        eff_from = str(rec.effective_from or "")[:10]
+                        eff_to = str(rec.effective_to or "9999-12-31")[:10]
+                        lo_r = bisect_left(calendar, eff_from)
+                        hi_r = bisect_right(calendar, eff_to)
+                        if lo_r < hi_r:
+                            st_up = str(rec.status_type or "").upper()
+                            code_v = 1 if st_up == "ST" else (2 if st_up == "SUSPENDED" else (3 if st_up == "DELISTED" else 4))
+                            pit_cal_code[lo_r:hi_r] = code_v
+                    is_susp_c = pit_cal_code == 2
+                    if np.any(is_susp_c):
+                        pit_susp_mat[is_susp_c, j] = True
+                        pretrade_static_ok_mat[is_susp_c, j] = False
+                    if block_st:
+                        eff_st_c = np.where(pit_cal_code == 0, is_st_arr[j], pit_cal_code == 1)
+                        eff_del_c = pit_cal_code == 3
+                        delist_d = delist_arr[j]
+                        if delist_d:
+                            cut = bisect_left(calendar, delist_d)
+                            if cut < n_days:
+                                eff_del_c[cut:] = True
+                        bad_c = eff_st_c | eff_del_c
+                        if np.any(bad_c):
+                            pretrade_static_ok_mat[bad_c, j] = False
                 if min_listing_days > 0:
                     ml_ok = min_list_ok_arr[j]
                     if ml_ok is not None:
@@ -2114,9 +2334,18 @@ class BacktestEngine:
                         short_mask = (pos_idx_mat[:, j] >= 0) & ((pos_idx_mat[:, j] + 1) < min_listing_days)
                         pretrade_static_ok_mat[short_mask, j] = False
             elif item.code in status_records_by_code:
-                for c_i in range(n_days):
-                    if _pit_status_on(item.code, calendar[c_i]) == "SUSPENDED":
-                        pit_susp_mat[c_i, j] = True
+                pit_cal_code = np.zeros(n_days, dtype=np.int8)
+                for rec in status_records_by_code[item.code]:
+                    eff_from = str(rec.effective_from or "")[:10]
+                    eff_to = str(rec.effective_to or "9999-12-31")[:10]
+                    lo_r = bisect_left(calendar, eff_from)
+                    hi_r = bisect_right(calendar, eff_to)
+                    if lo_r < hi_r:
+                        st_up = str(rec.status_type or "").upper()
+                        pit_cal_code[lo_r:hi_r] = 2 if st_up == "SUSPENDED" else 4
+                is_susp_c = pit_cal_code == 2
+                if np.any(is_susp_c):
+                    pit_susp_mat[is_susp_c, j] = True
 
         if pit_snapshots:
             eq_item_indices = np.flatnonzero(item_use_regime_arr)
@@ -2145,6 +2374,12 @@ class BacktestEngine:
         eff_score_mat = np.where(valid_bar_mat & enough_hist_mat, score_mat, 0.0)
         last_known_close_arr = np.zeros(n_items, dtype=float)
 
+        actions_by_date: dict[str, dict[str, CorporateAction]] = {}
+        for _ca_code, _ca_map in prepared.corporate_actions.items():
+            if _ca_code in item_map and _ca_map:
+                for _ex_dt, _act in _ca_map.items():
+                    actions_by_date.setdefault(_ex_dt, {})[_ca_code] = _act
+
         for cal_idx, t in enumerate(calendar):
             while pit_ptr + 1 < len(pit_dates) and pit_dates[pit_ptr + 1] <= t:
                 pit_ptr += 1
@@ -2171,12 +2406,8 @@ class BacktestEngine:
                         pos.available_shares = pos.total_shares
 
             # 1b. Auto-apply corporate actions on day t BEFORE next_open fills & mark-to-market
-            day_actions: dict[str, CorporateAction] = {}
-            for code in item_map:
-                ex_action = prepared.corporate_actions.get(code, {}).get(t)
-                if ex_action is None:
-                    continue
-                day_actions[code] = ex_action
+            day_actions = actions_by_date.get(t) or {}
+            for code, ex_action in day_actions.items():
                 cash_div = max(0.0, float(ex_action.cash_dividend_per_share))
                 bonus_ratio = max(0.0, float(ex_action.bonus_shares_ratio))
                 factor = 1.0 + bonus_ratio
@@ -2805,6 +3036,30 @@ class BacktestEngine:
             if is_rebalance_day:
                 last_rebal_idx = cal_idx
 
+            prev_5d_score = regime_score_history[-5] if len(regime_score_history) >= 5 else None
+            held_eq_w = (
+                sum(
+                    p.market_value
+                    for p_c, p in positions.items()
+                    if p_c in item_map and item_map[p_c].use_market_regime
+                ) / pre_equity
+                if pre_equity > 0.0
+                else 0.0
+            )
+            early_refill_triggered = should_trigger_right_side_refill(
+                enabled=enable_early_refill,
+                is_rebalance_day=is_rebalance_day,
+                current_regime_score=float(regime.continuous_score),
+                prev_5d_regime_score=prev_5d_score,
+                target_equity_exposure=float(regime.max_total_exposure),
+                held_equity_weight=held_eq_w,
+                is_crash=(regime.regime == MarketRegime.CRASH),
+                drawdown_halted=bool(dd_state.halt_new_buys),
+                min_score_jump=refill_min_jump,
+                min_gap=refill_min_gap,
+            )
+            regime_score_history.append(float(regime.continuous_score))
+
             position_held_days: dict[str, int] = {}
             for p_code, p_obj in positions.items():
                 if p_obj.entry_date in cal_pos_map:
@@ -2858,7 +3113,8 @@ class BacktestEngine:
             )
             item_is_crash = np.where(item_use_regime_arr, bm_is_crash_arr[item_bm_idx_arr], False)
             item_buy_th = np.where(item_use_regime_arr, bm_buy_th_arr[item_bm_idx_arr], def_etf_buy_th)
-            def_ma_ok = item_use_regime_arr | (adj_close_mat[cal_idx] >= ma20_filled_mat[cal_idx])
+            def_ma_ref_mat = ma60_filled_mat if def_scoring_mode == "trend_ma60" else ma20_filled_mat
+            def_ma_ok = item_use_regime_arr | (adj_close_mat[cal_idx] >= def_ma_ref_mat[cal_idx])
             nonheld_buy_mask = can_buy_row & (~item_is_crash) & (eff_score_row >= item_buy_th) & def_ma_ok
 
             held_indices: list[int] = []
@@ -2869,11 +3125,20 @@ class BacktestEngine:
                     held_indices.append(p_idx)
                     held_idx_set.add(p_idx)
 
-            has_buy_sig = bool(np.any(nonheld_buy_mask))
-            if is_rebalance_day:
+            has_buy_sig = False
+            allow_full_buy_scan = is_rebalance_day or early_refill_triggered
+            if allow_full_buy_scan:
                 buy_cand_indices = np.flatnonzero(nonheld_buy_mask)
                 active_indices: list[int] = list(held_indices)
                 for b_i in buy_cand_indices:
+                    bi = int(b_i)
+                    if bi not in held_idx_set:
+                        active_indices.append(bi)
+                active_idx_set = set(active_indices)
+            elif enable_same_day_def:
+                def_buy_indices = np.flatnonzero(nonheld_buy_mask & (~item_use_regime_arr))
+                active_indices = list(held_indices)
+                for b_i in def_buy_indices:
                     bi = int(b_i)
                     if bi not in held_idx_set:
                         active_indices.append(bi)
@@ -2882,12 +3147,13 @@ class BacktestEngine:
                 active_indices = held_indices
                 active_idx_set = held_idx_set
 
-            # Build _FastSignal ONLY for held positions (+ buy candidates on rebalance days)
+            # Build _FastSignal ONLY for held positions (+ buy candidates on rebalance/takeover/refill days)
             pos_row = pos_idx_mat[cal_idx]
             base_sell_row = base_sell_mat[cal_idx]
             pit_susp_row = pit_susp_mat[cal_idx]
             adj_row = adj_close_mat[cal_idx]
             ma20_row = ma20_filled_mat[cal_idx]
+            def_ma_ref_row = def_ma_ref_mat[cal_idx]
 
             for item_idx in active_indices:
                 item = items[item_idx]
@@ -2999,11 +3265,14 @@ class BacktestEngine:
                     risk_time_stop=time_stop_triggered,
                     can_buy_today=can_buy_today,
                     is_defensive=not item.use_market_regime,
+                    ma_defensive_ok=(bool(adj_row[item_idx] >= def_ma_ref_row[item_idx]) if not item.use_market_regime else None),
                 )
 
                 if hard_stop_triggered:
                     day_hard_stop_codes.add(code)
-                if action == SignalAction.BUY and can_buy_today:
+                if action == SignalAction.BUY and can_buy_today and (
+                    allow_full_buy_scan or (enable_same_day_def and not item.use_market_regime)
+                ):
                     has_buy_sig = True
 
                 signals.append(
@@ -3033,24 +3302,16 @@ class BacktestEngine:
                     )
                 )
 
-            # Emit PRETRADE_GATE risk events for excluded non-held blocked symbols (exact risk_attribution parity)
+            # Defer PRETRADE_GATE risk attribution for excluded non-held blocked symbols to vectorized post-loop aggregation
             blocked_excl_mask = valid_bar_row & (~day_pretrade_ok)
             if np.any(blocked_excl_mask):
-                blocked_notional = round(day_profile.max_single_weight * pre_equity, 2)
-                for b_i in np.flatnonzero(blocked_excl_mask):
-                    bi = int(b_i)
-                    if bi in active_idx_set:
-                        continue
-                    risk_events.append(
-                        RiskEventRecord.model_construct(
-                            trade_date=t,
-                            code=items[bi].code,
-                            rule_name="PRETRADE_GATE",
-                            action_taken="BLOCK_BUY",
-                            ref_price=round(float(rc_row[bi]), 4),
-                            notional_amount=blocked_notional,
-                            detail="",
-                        )
+                if active_indices:
+                    blocked_excl_mask = blocked_excl_mask.copy()
+                    blocked_excl_mask[active_indices] = False
+                b_idx_arr = np.flatnonzero(blocked_excl_mask)
+                if len(b_idx_arr) > 0:
+                    fast_pretrade_days.append(
+                        (cal_idx, b_idx_arr, round(day_profile.max_single_weight * pre_equity, 2))
                     )
 
             eq_valid_bar_mask = valid_bar_row & item_use_regime_arr
@@ -3059,7 +3320,7 @@ class BacktestEngine:
             has_eq_signals_day = eq_valid_count_all > 0
 
             rank_map_override: dict[str, int] | None = None
-            if is_rebalance_day and eq_valid_count_all > 0 and active_indices:
+            if allow_full_buy_scan and eq_valid_count_all > 0 and active_indices:
                 eq_v_idx = np.flatnonzero(eq_valid_bar_mask)
                 eq_order = np.lexsort((code_tiebreak_arr[eq_v_idx], -eff_score_row[eq_v_idx]))
                 sorted_eq_idx = eq_v_idx[eq_order]
@@ -3070,7 +3331,7 @@ class BacktestEngine:
                     for idx in active_indices
                     if item_use_regime_arr[idx]
                 }
-            elif is_rebalance_day:
+            elif allow_full_buy_scan:
                 rank_map_override = {}
 
             corr_df: pd.DataFrame | None = None
@@ -3092,16 +3353,28 @@ class BacktestEngine:
                 local_focus = set(positions.keys())
                 if local_top_k > 0:
                     v_all_idx = np.flatnonzero(valid_bar_row)
-                    if len(v_all_idx) > 0:
-                        all_order = np.lexsort((code_tiebreak_arr[v_all_idx], -eff_score_row[v_all_idx]))
-                        top_idx = v_all_idx[all_order[:local_top_k]]
+                    n_v_all = len(v_all_idx)
+                    if n_v_all > 0:
+                        if n_v_all <= local_top_k:
+                            top_idx = v_all_idx
+                        else:
+                            v_scores = eff_score_row[v_all_idx]
+                            neg_scores = -v_scores
+                            kth_val = float(np.partition(neg_scores, local_top_k - 1)[local_top_k - 1])
+                            cand_mask = neg_scores <= kth_val
+                            cand_idx = v_all_idx[cand_mask]
+                            if len(cand_idx) == local_top_k:
+                                top_idx = cand_idx
+                            else:
+                                c_order = np.lexsort((code_tiebreak_arr[cand_idx], -eff_score_row[cand_idx]))
+                                top_idx = cand_idx[c_order[:local_top_k]]
                         for ti in top_idx:
                             local_focus.add(items[int(ti)].code)
-                local_cols = [
+                local_cols = sorted(
                     code_to_col[c]
-                    for c in prepared.item_codes
-                    if c in local_focus and c in code_to_col
-                ]
+                    for c in local_focus
+                    if c in code_to_col
+                )
                 local_codes = [prepared.item_codes[idx] for idx in local_cols]
 
                 if need_corr and len(local_codes) >= 2:
@@ -3144,6 +3417,7 @@ class BacktestEngine:
                 risk_events=risk_events,
                 executable_only=True,
                 is_rebalance_day=is_rebalance_day,
+                early_refill_triggered=early_refill_triggered,
                 position_held_days=position_held_days,
                 rank_map_override=rank_map_override,
                 valid_eq_count_override=valid_eq_count_pos,
@@ -3151,7 +3425,7 @@ class BacktestEngine:
                 has_equity_signals_override=has_eq_signals_day,
             )
 
-            # 5. Execute at day t close or queue for day t+1 open/vwap
+            # 5. Queue executable orders for day t+1 open/vwap
             # P2-1 Priority: cancel stale non-hard-stop carried sells on signal reversal (BUY/HOLD)
             if carried_sells and signals:
                 sig_action_map = {s.code: s.action for s in signals}
@@ -3159,75 +3433,16 @@ class BacktestEngine:
                     if not c_is_hard and sig_action_map.get(c_code) in (SignalAction.BUY, SignalAction.HOLD):
                         carried_sells.pop(c_code, None)
 
-            if fill_mode == "close":
-                sell_plans = [
-                    p
-                    for p in orders
-                    if p.executable and p.side == OrderSide.SELL and p.delta_shares < 0
-                ]
-                buy_plans = [
-                    p
-                    for p in orders
-                    if p.executable and p.side == OrderSide.BUY and p.delta_shares > 0
-                ]
-
-                for plan in sell_plans:
-                    arr = prepared.symbol_arrays.get(plan.code)
-                    if arr is None:
-                        continue
-                    pos_idx = arr.date_to_pos.get(t)
-                    if pos_idx is None:
-                        _queue_carried_sell(plan, plan.code in day_hard_stop_codes)
-                        continue
-                    sold_sh, desired_sh = execute_sell(
-                        plan=plan,
-                        trade_date=t,
-                        raw_price=float(arr.raw_close[pos_idx]),
-                        prev_raw_close=float(arr.prev_raw_close_ex[pos_idx]),
-                        suspended=bool(arr.is_exec_suspended[pos_idx]),
-                        note="close_sell",
-                        daily_volume_shares=float(arr.volume_shares[pos_idx]),
-                    )
-                    if sold_sh > 0 and plan.code in day_hard_stop_codes:
-                        _record_hard_stop_cooldown(plan.code, t, cal_idx)
-                    if sold_sh == 0:
-                        _queue_carried_sell(plan, plan.code in day_hard_stop_codes)
-                    elif desired_sh > sold_sh:
-                        _queue_carried_sell(
-                            plan,
-                            plan.code in day_hard_stop_codes,
-                            remaining_shares=desired_sh - sold_sh,
-                            count_missed=False,
-                        )
-
-                for plan in buy_plans:
-                    arr = prepared.symbol_arrays.get(plan.code)
-                    if arr is None:
-                        continue
-                    pos_idx = arr.date_to_pos.get(t)
-                    if pos_idx is None:
-                        continue
-                    execute_buy(
-                        plan=plan,
-                        trade_date=t,
-                        raw_price=float(arr.raw_close[pos_idx]),
-                        prev_raw_close=float(arr.prev_raw_close_ex[pos_idx]),
-                        suspended=bool(arr.is_exec_suspended[pos_idx]),
-                        entry_atr=float(arr.atr_raw[pos_idx]),
-                        note="close_buy",
-                        daily_volume_shares=float(arr.volume_shares[pos_idx]),
-                    )
-            else:
-                pending_orders = [
-                    p
-                    for p in orders
-                    if p.executable and p.side is not None and p.delta_shares != 0
-                ]
-                pending_hard_stop_codes = {
-                    p.code
-                    for p in pending_orders
-                    if p.side == OrderSide.SELL and p.code in day_hard_stop_codes
-                }
+            pending_orders = [
+                p
+                for p in orders
+                if p.executable and p.side is not None and p.delta_shares != 0
+            ]
+            pending_hard_stop_codes = {
+                p.code
+                for p in pending_orders
+                if p.side == OrderSide.SELL and p.code in day_hard_stop_codes
+            }
 
             # 6. End-of-day mark-to-market & long-suspension tracking
             post_mv = 0.0
@@ -3393,17 +3608,100 @@ class BacktestEngine:
 
         regime_breakdown = compute_regime_breakdown(equity_curve)
         stress_scenarios = compute_stress_scenarios(equity_curve)
+        extra_risk_stats: dict[str, dict[str, Any]] | None = None
+        if fast_pretrade_days:
+            eff_horizon = 10
+            cal_last_idx = n_days - 1
+            pre_bars = prepared.preindexed_risk_bars
+            trig_cnt = 0
+            tot_not = 0.0
+            eval_c_parts: list[np.ndarray] = []
+            eval_i_parts: list[np.ndarray] = []
+            eval_n_parts: list[np.ndarray] = []
+            for d_cidx, b_arr, b_not in fast_pretrade_days:
+                n_b = len(b_arr)
+                trig_cnt += n_b
+                b_not_pos = max(0.0, float(b_not))
+                tot_not += b_not_pos * n_b
+                if d_cidx + eff_horizon <= cal_last_idx:
+                    eval_c_parts.append(np.full(n_b, d_cidx, dtype=np.int32))
+                    eval_i_parts.append(b_arr)
+                    eval_n_parts.append(np.full(n_b, b_not_pos, dtype=float))
+            eval_cnt = 0
+            avoided_amt = 0.0
+            missed_amt = 0.0
+            win_cnt = 0
+            if eval_i_parts and pre_bars:
+                ev_c = np.concatenate(eval_c_parts)
+                ev_i = np.concatenate(eval_i_parts)
+                ev_n = np.concatenate(eval_n_parts)
+                order = np.argsort(ev_i, kind="mergesort")
+                ev_i = ev_i[order]
+                ev_c = ev_c[order]
+                ev_n = ev_n[order]
+                uniq_items, split_idx = np.unique(ev_i, return_index=True)
+                cal_np = np.asarray(calendar, dtype=str)
+                n_u = len(uniq_items)
+                for u_pos in range(n_u):
+                    i_idx = int(uniq_items[u_pos])
+                    s_p = int(split_idx[u_pos])
+                    e_p = int(split_idx[u_pos + 1]) if u_pos + 1 < n_u else len(ev_i)
+                    sym_entry = pre_bars.get(items[i_idx].code)
+                    if sym_entry is None:
+                        continue
+                    sym_dates, sym_prices, _ = sym_entry
+                    sym_last_idx = len(sym_dates) - 1
+                    if sym_last_idx <= 0:
+                        continue
+                    sd_np = np.asarray(sym_dates, dtype=str)
+                    c_sl = ev_c[s_p:e_p]
+                    n_sl = ev_n[s_p:e_p]
+                    t_dates = cal_np[c_sl]
+                    s_idx = np.searchsorted(sd_np, t_dates)
+                    valid = (s_idx < sym_last_idx) & (sd_np[np.minimum(s_idx, sym_last_idx)] == t_dates)
+                    if not np.any(valid):
+                        continue
+                    s_idx = s_idx[valid]
+                    c_v = c_sl[valid]
+                    n_v = n_sl[valid]
+                    tgt_dates = cal_np[c_v + eff_horizon]
+                    f_idx = np.searchsorted(sd_np, tgt_dates, side="right") - 1
+                    valid2 = f_idx > s_idx
+                    if not np.any(valid2):
+                        continue
+                    px_np = np.asarray(sym_prices, dtype=float)
+                    p0 = px_np[s_idx[valid2]]
+                    pf = px_np[f_idx[valid2]]
+                    nv = n_v[valid2]
+                    fwd_ret = (pf / p0) - 1.0
+                    eval_cnt += len(fwd_ret)
+                    neg = fwd_ret < 0.0
+                    pos = fwd_ret > 0.0
+                    if np.any(neg):
+                        avoided_amt += float(np.sum(nv[neg] * (-fwd_ret[neg])))
+                        win_cnt += int(np.count_nonzero(neg))
+                    if np.any(pos):
+                        missed_amt += float(np.sum(nv[pos] * fwd_ret[pos]))
+            extra_risk_stats = {
+                "PRETRADE_GATE": {
+                    "trigger_count": trig_cnt,
+                    "total_notional": tot_not,
+                    "evaluated_count": eval_cnt,
+                    "avoided_loss_amount": avoided_amt,
+                    "missed_gain_amount": missed_amt,
+                    "win_count": win_cnt,
+                }
+            }
         risk_attribution = compute_risk_attribution(
             events=risk_events,
             bars_by_code=prepared.symbol_dfs,
             calendar=calendar,
             horizon_days=10,
             preindexed_bars=prepared.preindexed_risk_bars or None,
+            extra_rule_stats=extra_risk_stats,
         )
 
-        if fill_mode == "close":
-            execution_bias_note = "close 模式假设 14:30 决策可按当日收盘价成交，存在尾盘执行滑点与同bar乐观偏差，请结合 next_open 结果评估。"
-        elif fill_mode == "next_vwap":
+        if fill_mode == "next_vwap":
             execution_bias_note = "next_vwap 模式采用次日全日成交均价近似（amount/(volume*100)），严格因果但不可等同于 14:35–14:50 分钟级可执行 VWAP。"
         else:
             execution_bias_note = ""
@@ -3443,8 +3741,8 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
-        fill_mode: str = "close",
+        initial_capital: float = 100000.0,
+        fill_mode: str = "next_open",
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
         profile_override: RiskProfile | None = None,
@@ -3506,8 +3804,8 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
-        fill_mode: str = "close",
+        initial_capital: float = 100000.0,
+        fill_mode: str = "next_open",
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
         profile_override: RiskProfile | None = None,
@@ -3519,7 +3817,7 @@ class BacktestEngine:
         pit_financials: list[dict[str, object]] | None = None,
         earnings_forecasts: list[Any] | None = None,
     ) -> tuple[BacktestResult, BacktestResult]:
-        """Run alpha_static_pit and alpha_static backtests sharing one data preparation pass."""
+        """Run alpha_static_pit and alpha_ml backtests sharing one data preparation pass."""
         if end_date and start_date > end_date:
             raise ValueError(f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})")
         profile = self._resolve_profile(profile_name, profile_override)
@@ -3552,12 +3850,12 @@ class BacktestEngine:
                 earnings_forecasts=earnings_forecasts,
             )
 
-        res_pit, res_static = _run_parallel_backtests(
+        res_pit, res_ml = _run_parallel_backtests(
             _run_mode,
-            [("alpha_static_pit",), ("alpha_static",)],
+            [("alpha_static_pit",), ("alpha_ml",)],
             max_workers=2,
         )
-        return res_pit, res_static
+        return res_pit, res_ml
 
     def compare_fill_modes(
         self,
@@ -3566,7 +3864,7 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
+        initial_capital: float = 100000.0,
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
         profile_override: RiskProfile | None = None,
@@ -3579,7 +3877,7 @@ class BacktestEngine:
         pit_financials: list[dict[str, object]] | None = None,
         earnings_forecasts: list[Any] | None = None,
     ) -> tuple[BacktestResult, BacktestResult]:
-        """Run close and next_open backtests sharing one data preparation and score pass."""
+        """Run next_open and next_vwap backtests sharing one data preparation and score pass."""
         if end_date and start_date > end_date:
             raise ValueError(f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})")
         profile = self._resolve_profile(profile_name, profile_override)
@@ -3627,12 +3925,12 @@ class BacktestEngine:
                 earnings_forecasts=earnings_forecasts,
             )
 
-        res_close, res_open = _run_parallel_backtests(
+        res_open, res_vwap = _run_parallel_backtests(
             _run_fill,
-            [("close",), ("next_open",)],
+            [("next_open",), ("next_vwap",)],
             max_workers=2,
         )
-        return res_close, res_open
+        return res_open, res_vwap
 
     def compare_execution_modes(
         self,
@@ -3641,7 +3939,7 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
+        initial_capital: float = 100000.0,
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
         style_benchmark_dfs: dict[str, pd.DataFrame] | None = None,
@@ -3652,7 +3950,7 @@ class BacktestEngine:
         pit_financials: list[dict[str, object]] | None = None,
         earnings_forecasts: list[Any] | None = None,
     ) -> ExecutionGapComparison:
-        """Compare close vs next_open fills with and without intraday stop path simulation."""
+        """Compare next_open vs next_vwap fills with and without intraday stop path simulation."""
         if end_date and start_date > end_date:
             raise ValueError(f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})")
         profile = self._resolve_profile(profile_name, None)
@@ -3681,10 +3979,10 @@ class BacktestEngine:
                 earnings_forecasts=earnings_forecasts,
             )
         variants = [
-            ("close (尾盘成交)", "close", False),
-            ("close + 盘中止损", "close", True),
             ("next_open (次日开盘)", "next_open", False),
             ("next_open + 盘中止损", "next_open", True),
+            ("next_vwap (次日均价)", "next_vwap", False),
+            ("next_vwap + 盘中止损", "next_vwap", True),
         ]
 
         def _run_variant(f_mode: str, intra_stop: bool) -> BacktestResult:
@@ -3731,29 +4029,29 @@ class BacktestEngine:
                 )
             )
 
-        res_c = results_by_key[("close", False)]
-        res_cs = results_by_key[("close", True)]
         res_o = results_by_key[("next_open", False)]
-        decay = round(res_o.metrics.total_return - res_c.metrics.total_return, 6)
-        stop_drag = round(res_cs.metrics.total_return - res_c.metrics.total_return, 6)
+        res_os = results_by_key[("next_open", True)]
+        res_v = results_by_key[("next_vwap", False)]
+        decay = round(res_v.metrics.total_return - res_o.metrics.total_return, 6)
+        stop_drag = round(res_os.metrics.total_return - res_o.metrics.total_return, 6)
         survives = all(r.excess_return > 0.0 for r in rows)
         summary = (
-            f"次日开盘相对尾盘收益衰减 {decay:+.2%}；开启盘中止损路径近似影响 {stop_drag:+.2%}；"
-            f"4种执行假设下历史样本内基准超额"
-            f"{'均保持为正（仅反映执行敏感性，不代表样本外稳健性）' if survives else '存在转负场景，需警惕尾盘执行滑点与过拟合风险'}。"
+            f"次日均价(next_vwap)相对次日开盘(next_open)收益差 {decay:+.2%}；开启盘中止损路径近似影响 {stop_drag:+.2%}；"
+            f"4种因果执行假设下历史样本内基准超额"
+            f"{'均保持为正（仅反映执行敏感性，不代表样本外稳健性）' if survives else '存在转负场景，需警惕次日执行滑点与过拟合风险'}。"
         )
         return ExecutionGapComparison(
-            start_date=res_c.start_date,
-            end_date=res_c.end_date,
+            start_date=res_o.start_date,
+            end_date=res_o.end_date,
             profile_name=profile_name,
             scoring_mode=eff_mode,
             rows=rows,
-            close_vs_next_open_return_decay=decay,
+            next_open_vs_next_vwap_return_decay=decay,
             intraday_stop_return_drag=stop_drag,
             excess_survives=survives,
             summary=summary,
-            close_result=res_c,
             next_open_result=res_o,
+            next_vwap_result=res_v,
         )
 
     def run_parameter_sensitivity(
@@ -3763,8 +4061,8 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
-        fill_mode: str = "close",
+        initial_capital: float = 100000.0,
+        fill_mode: str = "next_open",
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
         style_benchmark_dfs: dict[str, pd.DataFrame] | None = None,
@@ -3920,8 +4218,8 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
-        fill_mode: str = "close",
+        initial_capital: float = 100000.0,
+        fill_mode: str = "next_open",
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
         style_benchmark_dfs: dict[str, pd.DataFrame] | None = None,
@@ -4014,7 +4312,7 @@ class BacktestEngine:
             start_date=start_date,
             end_date=end_date,
             initial_capital=initial_capital,
-            fill_mode="close",
+            fill_mode="next_open",
             profile_name=profile_name,
             profile=l1_profile,
             fee_config=zero_fees,
@@ -4035,7 +4333,7 @@ class BacktestEngine:
             start_date=start_date,
             end_date=end_date,
             initial_capital=initial_capital,
-            fill_mode="close",
+            fill_mode="next_open",
             profile_name=profile_name,
             profile=profile,
             fee_config=zero_fees,
@@ -4085,7 +4383,7 @@ class BacktestEngine:
 
         layers = [
             _to_layer("L1_SIGNAL", "Layer 1 · 纯信号层 (无风控/零成本)", res_l1),
-            _to_layer("L2_RISK_OVERLAY", "Layer 2 · 信号+风控层 (零成本收盘)", res_l2),
+            _to_layer("L2_RISK_OVERLAY", "Layer 2 · 信号+风控层 (零成本次日开盘)", res_l2),
             _to_layer("L3_EXECUTION_NET", f"Layer 3 · 执行净值层 ({fill_mode}+真实成本)", res_l3),
         ]
         risk_ret_delta = round(res_l2.metrics.total_return - res_l1.metrics.total_return, 6)
@@ -4137,7 +4435,7 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
+        initial_capital: float = 100000.0,
         fill_mode: str = "next_open",
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
@@ -4226,7 +4524,7 @@ class BacktestEngine:
         benchmark_df: pd.DataFrame,
         start_date: str,
         end_date: str | None = None,
-        initial_capital: float = 200000.0,
+        initial_capital: float = 100000.0,
         fill_mode: str = "next_open",
         profile_name: str = "aggressive",
         fee_config: FeeConfig | None = None,
@@ -4242,8 +4540,8 @@ class BacktestEngine:
         """Unified L3 robustness audit sharing one data preparation and score pass."""
         if end_date and start_date > end_date:
             raise ValueError(f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})")
-        if fill_mode not in ("close", "next_open", "next_vwap"):
-            raise ValueError(f"Unsupported fill_mode: {fill_mode!r}")
+        if fill_mode not in ("next_open", "next_vwap"):
+            raise ValueError(f"Unsupported fill_mode: {fill_mode!r}; expected 'next_open' or 'next_vwap'")
 
         base_profile = self._resolve_profile(profile_name, None)
         eff_fees = fee_config or self.config.get_account_config("paper").fees
@@ -4271,10 +4569,10 @@ class BacktestEngine:
             )
 
         variants = [
-            ("close (尾盘成交)", "close", False),
-            ("close + 盘中止损", "close", True),
             ("next_open (次日开盘)", "next_open", False),
             ("next_open + 盘中止损", "next_open", True),
+            ("next_vwap (次日均价)", "next_vwap", False),
+            ("next_vwap + 盘中止损", "next_vwap", True),
         ]
         mult_list = sorted({round(float(x), 4) for x in slippage_multipliers if float(x) >= 0.0})
         extra_mults = [m for m in mult_list if abs(m - 1.0) > 1e-6]
@@ -4380,30 +4678,30 @@ class BacktestEngine:
                 )
             )
 
-        res_c = results_by_key[("close", False)]
-        res_cs = results_by_key[("close", True)]
         res_o = results_by_key[("next_open", False)]
+        res_os = results_by_key[("next_open", True)]
+        res_v = results_by_key[("next_vwap", False)]
         res_primary = results_by_key[(fill_mode, False)]
-        decay = round(res_o.metrics.total_return - res_c.metrics.total_return, 6)
-        stop_drag = round(res_cs.metrics.total_return - res_c.metrics.total_return, 6)
+        decay = round(res_v.metrics.total_return - res_o.metrics.total_return, 6)
+        stop_drag = round(res_os.metrics.total_return - res_o.metrics.total_return, 6)
         survives = all(r.excess_return > 0.0 for r in gap_rows)
         gap_summary = (
-            f"次日开盘相对尾盘收益衰减 {decay:+.2%}；开启盘中止损路径近似影响 {stop_drag:+.2%}；"
-            f"4种执行假设下历史样本内基准超额"
-            f"{'均保持为正（仅反映执行敏感性，不代表样本外稳健性）' if survives else '存在转负场景，需警惕尾盘执行滑点与过拟合风险'}。"
+            f"次日均价(next_vwap)相对次日开盘(next_open)收益差 {decay:+.2%}；开启盘中止损路径近似影响 {stop_drag:+.2%}；"
+            f"4种因果执行假设下历史样本内基准超额"
+            f"{'均保持为正（仅反映执行敏感性，不代表样本外稳健性）' if survives else '存在转负场景，需警惕次日执行滑点与过拟合风险'}。"
         )
         execution_gap = ExecutionGapComparison(
-            start_date=res_c.start_date,
-            end_date=res_c.end_date,
+            start_date=res_o.start_date,
+            end_date=res_o.end_date,
             profile_name=profile_name,
             scoring_mode=eff_mode,
             rows=gap_rows,
-            close_vs_next_open_return_decay=decay,
+            next_open_vs_next_vwap_return_decay=decay,
             intraday_stop_return_drag=stop_drag,
             excess_survives=survives,
             summary=gap_summary,
-            close_result=res_c,
             next_open_result=res_o,
+            next_vwap_result=res_v,
         )
 
         slip_results_map[1.0] = res_primary

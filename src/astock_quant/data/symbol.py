@@ -110,6 +110,11 @@ def to_baostock_code(code: str) -> str:
     return f"{ex.lower()}.{digits}"
 
 
+def to_hithink_code(code: str) -> str:
+    ex, digits = split_code(code)
+    return f"{digits}.{ex.upper()}"
+
+
 def detect_asset_type(code: str, is_index: bool = False) -> AssetType:
     norm = normalize_code(code, is_index=is_index)
     ex, digits = norm[:2], norm[2:]

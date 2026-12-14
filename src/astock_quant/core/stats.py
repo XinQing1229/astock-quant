@@ -216,3 +216,201 @@ def compute_moving_block_bootstrap_sharpe(
         "ci_high_95": round(ci_high, 4),
         "mean_sharpe": round(mean_sr, 4),
     }
+
+
+def _average_ranks_1d(values: np.ndarray) -> np.ndarray:
+    """Return 1-based average ranks (ascending) for a 1D array without scipy."""
+    n = len(values)
+    order = np.argsort(values, kind="mergesort")
+    sorted_v = values[order]
+    ranks = np.empty(n, dtype=float)
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and sorted_v[j + 1] == sorted_v[i]:
+            j += 1
+        avg_rank = 0.5 * (i + j) + 1.0
+        ranks[order[i : j + 1]] = avg_rank
+        i = j + 1
+    return ranks
+
+
+def compute_cscv_pbo(
+    return_matrix: np.ndarray,
+    *,
+    n_splits: int = 8,
+    max_combinations: int = 1000,
+    risk_free_annual: float = 0.02,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Combinatorially Symmetric Cross-Validation (CSCV) / Probability of Backtest Overfitting (PBO).
+
+    Implements Bailey, Borwein, López de Prado & Zhu (2015) using block sufficient statistics
+    for exact, fast evaluation over C(S, S/2) symmetric IS/OOS partitions.
+    """
+    from itertools import combinations
+
+    arr = np.asarray(return_matrix, dtype=float)
+    if arr.ndim != 2:
+        return {
+            "sufficient_data": False,
+            "reason": "收益矩阵必须为二维 (T, N)",
+            "n_obs": 0,
+            "n_trials": 0,
+            "n_splits": 0,
+            "n_combinations": 0,
+            "pbo": 1.0,
+            "oos_prob_loss": 1.0,
+            "is_oos_rank_corr": 0.0,
+            "is_mean_sharpe": 0.0,
+            "oos_mean_sharpe": 0.0,
+            "sharpe_degradation": 0.0,
+            "logit_mean": 0.0,
+            "logit_median": 0.0,
+            "logit_p10": 0.0,
+            "logit_p90": 0.0,
+        }
+
+    # Keep only rows where all trials have finite returns
+    finite_rows = np.all(np.isfinite(arr), axis=1)
+    clean = arr[finite_rows]
+    t_total, n_trials = clean.shape
+
+    if n_trials < 2:
+        return {
+            "sufficient_data": False,
+            "reason": f"候选配置数不足（需要 >= 2，当前 {n_trials}）",
+            "n_obs": int(t_total),
+            "n_trials": int(n_trials),
+            "n_splits": 0,
+            "n_combinations": 0,
+            "pbo": 1.0,
+            "oos_prob_loss": 1.0,
+            "is_oos_rank_corr": 0.0,
+            "is_mean_sharpe": 0.0,
+            "oos_mean_sharpe": 0.0,
+            "sharpe_degradation": 0.0,
+            "logit_mean": 0.0,
+            "logit_median": 0.0,
+            "logit_p10": 0.0,
+            "logit_p90": 0.0,
+        }
+
+    # Resolve even S such that each block has >= 10 trading days (minimum 4 blocks => >= 40 days)
+    req_s = max(4, int(n_splits))
+    if req_s % 2 == 1:
+        req_s -= 1
+    max_feasible_s = t_total // 10
+    if max_feasible_s % 2 == 1:
+        max_feasible_s -= 1
+    eff_s = min(req_s, max_feasible_s, 16)
+    if eff_s < 4:
+        return {
+            "sufficient_data": False,
+            "reason": f"有效对齐交易日不足（需要 >= 40 天以构建至少 4 个子块，当前 {t_total} 天）",
+            "n_obs": int(t_total),
+            "n_trials": int(n_trials),
+            "n_splits": 0,
+            "n_combinations": 0,
+            "pbo": 1.0,
+            "oos_prob_loss": 1.0,
+            "is_oos_rank_corr": 0.0,
+            "is_mean_sharpe": 0.0,
+            "oos_mean_sharpe": 0.0,
+            "sharpe_degradation": 0.0,
+            "logit_mean": 0.0,
+            "logit_median": 0.0,
+            "logit_p10": 0.0,
+            "logit_p90": 0.0,
+        }
+
+    block_len = t_total // eff_s
+    t_eff = block_len * eff_s
+    trimmed = clean[t_total - t_eff :]
+    rf_daily = float(risk_free_annual) / 252.0
+    excess = trimmed - rf_daily
+
+    # Block sufficient statistics: (S, N)
+    blocks = excess.reshape(eff_s, block_len, n_trials)
+    block_sum = np.sum(blocks, axis=1)
+    block_sumsq = np.sum(blocks * blocks, axis=1)
+    total_sum = np.sum(block_sum, axis=0)
+    total_sumsq = np.sum(block_sumsq, axis=0)
+
+    half_s = eff_s // 2
+    half_len = float(half_s * block_len)
+    ann_sqrt = math.sqrt(252.0)
+
+    all_combos = list(combinations(range(eff_s), half_s))
+    eff_cap = max(20, int(max_combinations))
+    if len(all_combos) > eff_cap:
+        rng = np.random.default_rng(int(seed))
+        pick = rng.choice(len(all_combos), size=eff_cap, replace=False)
+        combos = [all_combos[int(i)] for i in sorted(pick)]
+    else:
+        combos = all_combos
+
+    n_comb = len(combos)
+    logits = np.empty(n_comb, dtype=float)
+    is_best_sr = np.empty(n_comb, dtype=float)
+    oos_selected_sr = np.empty(n_comb, dtype=float)
+    rank_corrs: list[float] = []
+
+    def _sharpe_from_sums(s1: np.ndarray, s2: np.ndarray) -> np.ndarray:
+        mu = s1 / half_len
+        var = (s2 - half_len * mu * mu) / max(1.0, half_len - 1.0)
+        std = np.sqrt(np.maximum(var, 0.0))
+        return np.where(std > 1e-12, (mu / np.where(std > 1e-12, std, 1.0)) * ann_sqrt, 0.0)
+
+    for c_idx, is_blocks in enumerate(combos):
+        idx_arr = np.array(is_blocks, dtype=np.int64)
+        is_s1 = np.sum(block_sum[idx_arr], axis=0)
+        is_s2 = np.sum(block_sumsq[idx_arr], axis=0)
+        oos_s1 = total_sum - is_s1
+        oos_s2 = total_sumsq - is_s2
+
+        sr_is = _sharpe_from_sums(is_s1, is_s2)
+        sr_oos = _sharpe_from_sums(oos_s1, oos_s2)
+
+        best_n = int(np.argmax(sr_is))
+        is_best_sr[c_idx] = float(sr_is[best_n])
+        oos_selected_sr[c_idx] = float(sr_oos[best_n])
+
+        oos_ranks = _average_ranks_1d(sr_oos)
+        w_bar = float(oos_ranks[best_n]) / float(n_trials + 1)
+        w_bar = max(1e-6, min(1.0 - 1e-6, w_bar))
+        logits[c_idx] = math.log(w_bar / (1.0 - w_bar))
+
+        if n_trials >= 3:
+            is_ranks = _average_ranks_1d(sr_is)
+            std_is = float(np.std(is_ranks))
+            std_oos = float(np.std(oos_ranks))
+            if std_is > 1e-12 and std_oos > 1e-12:
+                corr = float(np.corrcoef(is_ranks, oos_ranks)[0, 1])
+                if math.isfinite(corr):
+                    rank_corrs.append(corr)
+
+    pbo = float(np.mean(logits <= 0.0))
+    oos_prob_loss = float(np.mean(oos_selected_sr <= 0.0))
+    mean_is_sr = float(np.mean(is_best_sr))
+    mean_oos_sr = float(np.mean(oos_selected_sr))
+    mean_rank_corr = float(np.mean(rank_corrs)) if rank_corrs else 0.0
+
+    return {
+        "sufficient_data": True,
+        "reason": "",
+        "n_obs": int(t_eff),
+        "n_trials": int(n_trials),
+        "n_splits": int(eff_s),
+        "n_combinations": int(n_comb),
+        "pbo": round(pbo, 4),
+        "oos_prob_loss": round(oos_prob_loss, 4),
+        "is_oos_rank_corr": round(mean_rank_corr, 4),
+        "is_mean_sharpe": round(mean_is_sr, 4),
+        "oos_mean_sharpe": round(mean_oos_sr, 4),
+        "sharpe_degradation": round(mean_oos_sr - mean_is_sr, 4),
+        "logit_mean": round(float(np.mean(logits)), 4),
+        "logit_median": round(float(np.median(logits)), 4),
+        "logit_p10": round(float(np.percentile(logits, 10)), 4),
+        "logit_p90": round(float(np.percentile(logits, 90)), 4),
+    }

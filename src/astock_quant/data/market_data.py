@@ -719,10 +719,16 @@ class MarketDataService:
         )
 
         eff_preferred = preferred_source
+        top_hist_provider = (
+            getattr(self.provider.history_providers[0], "name", "").lower()
+            if getattr(self.provider, "history_providers", None)
+            else ""
+        )
         if (
             eff_preferred is None
             and not force_full
             and getattr(self.config.market, "source_stickiness", True)
+            and not (resolved_type == AssetType.STOCK and top_hist_provider == "hithink")
         ):
             st = self.db.get_sync_state(norm_code)
             if st and st.last_source:

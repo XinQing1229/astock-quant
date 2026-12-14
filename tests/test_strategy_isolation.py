@@ -262,12 +262,13 @@ def test_admin_api_multi_strategy_contracts(tmp_path: Path) -> None:
     app = create_app(db_path=db_path, ops_db_path=ops_db_path, infra_config=cfg)
     client = TestClient(app)
 
-    # 1. List strategies materializes all 3 registered strategies
+    # 1. List strategies materializes all registered strategies
     r_strats = client.get("/api/admin/strategies")
     assert r_strats.status_code == 200
     lines = r_strats.json()
     keys = {s["strategy_key"] for s in lines}
-    assert {"alpha_static_pit", "alpha_static", "alpha_ml"}.issubset(keys)
+    assert {"alpha_static_pit", "alpha_ml"}.issubset(keys)
+    assert "alpha_static" not in keys
     assert lines[0]["strategy_key"] == "alpha_static_pit"
     assert lines[0]["is_active_strategy"] is True
 

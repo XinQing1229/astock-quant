@@ -19,6 +19,10 @@ class JobType(str, Enum):
     SENSITIVITY = "sensitivity"
     RUN_FACTOR_LAB = "run_factor_lab"
     RUN_WALK_FORWARD = "run_walk_forward"
+    RUN_CSCV_PBO = "run_cscv_pbo"
+    RUN_CAPACITY_ESTIMATION = "run_capacity_estimation"
+    RUN_MULTI_STRATEGY_EVAL = "run_multi_strategy_eval"
+    RUN_PAPER_DRIFT_MONITOR = "run_paper_drift_monitor"
     DATA_BACKUP = "data_backup"
     DATA_PRUNE = "data_prune"
     DATA_VACUUM = "data_vacuum"
@@ -56,6 +60,22 @@ JOB_SPECS: tuple[JobSpec, ...] = (
         JobType.RUN_WALK_FORWARD,
         JobLockClass.CPU_READONLY,
         aliases=("walk_forward",),
+    ),
+    JobSpec(JobType.RUN_CSCV_PBO, JobLockClass.CPU_READONLY, aliases=("cscv_pbo",)),
+    JobSpec(
+        JobType.RUN_CAPACITY_ESTIMATION,
+        JobLockClass.CPU_READONLY,
+        aliases=("capacity_estimation",),
+    ),
+    JobSpec(
+        JobType.RUN_MULTI_STRATEGY_EVAL,
+        JobLockClass.CPU_READONLY,
+        aliases=("multi_strategy_eval",),
+    ),
+    JobSpec(
+        JobType.RUN_PAPER_DRIFT_MONITOR,
+        JobLockClass.CPU_READONLY,
+        aliases=("paper_drift_monitor",),
     ),
     JobSpec(JobType.DATA_BACKUP, JobLockClass.DATA_WRITE),
     JobSpec(JobType.DATA_PRUNE, JobLockClass.MAINTENANCE_EXCLUSIVE),

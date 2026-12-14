@@ -35,9 +35,10 @@ dev = [
 
 [project.scripts]
 astock = "astock_quant.cli.app:main"
+etf-quant = "etf_quant.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/astock_quant"]
+packages = ["src/astock_quant", "src/etf_quant"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

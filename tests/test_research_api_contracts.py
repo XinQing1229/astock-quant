@@ -109,7 +109,7 @@ def test_alpha_models_and_diagnostics_api(tmp_path: Path) -> None:
     assert resp_models.status_code == 200
     models_data = resp_models.json()["models"]
     names = [m["name"] for m in models_data]
-    assert "alpha_static" in names
+    assert "alpha_static_pit" in names
 
     # Release diagnostics with 120d range
     resp_diag = client.get(
@@ -156,8 +156,8 @@ def test_research_async_jobs_and_experiments_api(tmp_path: Path) -> None:
             "payload": {
                 "source": "draft",
                 "start_date": "2024-04-01",
-                "fill_mode": "close",
-                "scoring_mode": "alpha_static",
+                "fill_mode": "next_open",
+                "scoring_mode": "alpha_static_pit",
                 "use_pit_snapshots": False,
                 "save_experiment": True,
                 "exp_tag": "p3_contract_bt",
@@ -189,7 +189,7 @@ def test_research_async_jobs_and_experiments_api(tmp_path: Path) -> None:
             "payload": {
                 "source": "release",
                 "start_date": "2024-04-01",
-                "scoring_mode": "alpha_static",
+                "scoring_mode": "alpha_static_pit",
                 "use_pit_snapshots": False,
             },
         },
@@ -210,7 +210,7 @@ def test_research_async_jobs_and_experiments_api(tmp_path: Path) -> None:
             "payload": {
                 "source": "release",
                 "start_date": "2024-04-01",
-                "scoring_mode": "alpha_static",
+                "scoring_mode": "alpha_static_pit",
                 "include_zoo": False,
             },
         },

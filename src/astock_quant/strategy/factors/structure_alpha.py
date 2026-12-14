@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from astock_quant.strategy.factors.registry import FactorInputs, register_factor
+from astock_quant.strategy.factors.registry import FactorInputs, fast_rolling_cov_series, register_factor
 
 
 def _tradable_mask(inputs: FactorInputs) -> pd.DataFrame:
@@ -90,7 +90,7 @@ def calc_neg_idio_vol60(inputs: FactorInputs) -> pd.DataFrame:
 
     var_i = r_i.rolling(window=60, min_periods=30).var()
     var_m = r_m.rolling(window=60, min_periods=30).var()
-    cov_im = r_i.rolling(window=60, min_periods=30).cov(r_m)
+    cov_im = fast_rolling_cov_series(r_i, r_m, window=60, min_periods=30)
 
     explained = (cov_im**2).div(var_m + 1e-12, axis=0)
     idio_var = (var_i - explained).clip(lower=0.0)

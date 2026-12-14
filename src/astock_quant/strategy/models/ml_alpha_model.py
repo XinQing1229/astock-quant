@@ -114,6 +114,7 @@ class MLAlphaModel(BaseAlphaModel):
             ),
             vol_adjust_label=bool(ml_ov.get("ml_vol_adjust_label", False)),
             ridge_alpha_per_row=ml_ov.get("ml_ridge_alpha_per_row"),
+            weight_ema_alpha=float(ml_ov.get("ml_weight_ema_alpha", 1.0)),
         )
         comp = ml_out.pred_z.where(ml_out.pred_z.notna(), static_fallback)
         return EquityAlphaResult(

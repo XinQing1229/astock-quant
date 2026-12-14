@@ -276,9 +276,9 @@ class TestAllocatorRiskAndRules:
         assert buy.action == SignalAction.BUY
         assert buy.executable is True
         assert buy.delta_shares % 100 == 0
-        # 25% of 200,000 = 50,000 -> floor(50000 / 413) * 100 = 12100 shares
-        assert buy.delta_shares == 12100
-        assert buy.target_weight <= 0.25 + 1e-9
+        # 30% of 200,000 = 60,000 -> floor(60000 / 413) * 100 = 14500 shares
+        assert buy.delta_shares == 14500
+        assert buy.target_weight <= 0.30 + 1e-9
 
     def test_score_priority_when_cash_constrained(self) -> None:
         cfg = load_config()

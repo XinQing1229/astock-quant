@@ -420,7 +420,7 @@ def test_r1_3_config_no_strategy_import_and_zero_duplicate_utils() -> None:
 
     # 4. bootstrap_strategies, DecisionPipeline, strategy/execution
     loaded = bootstrap_strategies()
-    assert "alpha_static" in loaded
+    assert "alpha_static_pit" in loaded
     assert hasattr(DecisionPipeline, "evaluate_regime")
     assert is_closing_call_auction_window("SH600519", "14:58:00") is True
     q = RealtimeQuote(
@@ -588,7 +588,7 @@ def test_r1_6_service_single_init_and_dashboard_clean_boundary(tmp_path: Path) -
     assert svc.resolve_item_benchmark(tracked[0])
 
     names, labels = svc.list_alpha_models()
-    assert "alpha_static" in names and "alpha_static" in labels
+    assert "alpha_static_pit" in names and "alpha_static_pit" in labels
 
     df, sig, pos = svc.diagnose_symbol("SH600519", account="paper")
     assert not df.empty

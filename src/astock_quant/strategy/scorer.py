@@ -67,23 +67,25 @@ def decide_action(
     risk_time_stop: bool,
     can_buy_today: bool,
     is_defensive: bool = False,
+    ma_defensive_ok: bool | None = None,
 ) -> SignalAction:
+    eff_def_ma_ok = (adj_close >= ma20) if ma_defensive_ok is None else bool(ma_defensive_ok)
     is_held = position is not None and position.total_shares > 0
     if is_held:
         if risk_hard_stop or risk_trailing_stop or risk_time_stop:
             return SignalAction.SELL
         if total_score < sell_threshold and adj_close < ma20:
             return SignalAction.SELL
-        if is_defensive and adj_close < ma20 and total_score < max(45.0, sell_threshold + 5.0):
+        if is_defensive and (not eff_def_ma_ok) and total_score < max(45.0, sell_threshold + 5.0):
             return SignalAction.SELL
-        if not is_crash_blocked and total_score >= buy_threshold and (not is_defensive or adj_close >= ma20):
+        if not is_crash_blocked and total_score >= buy_threshold and (not is_defensive or eff_def_ma_ok):
             return SignalAction.BUY
         return SignalAction.HOLD
 
     if (
         not is_crash_blocked
         and total_score >= buy_threshold
-        and (not is_defensive or adj_close >= ma20)
+        and (not is_defensive or eff_def_ma_ok)
         and can_buy_today
     ):
         return SignalAction.BUY
@@ -324,6 +326,14 @@ def build_signal_result(
 
     adj_close = _safe_float(latest.get("adj_close"), 0.0)
     ma20 = _safe_float(latest.get("ma20"), adj_close)
+    ma_defensive_ok: bool | None = None
+    if (
+        not item.use_market_regime
+        and config is not None
+        and str(getattr(config.strategy, "defensive_etf_scoring_mode", "legacy") or "legacy") == "trend_ma60"
+    ):
+        ma60 = _safe_float(latest.get("ma60"), adj_close)
+        ma_defensive_ok = adj_close >= ma60
     action = decide_action(
         total_score=bd.total_score,
         adj_close=adj_close,
@@ -337,6 +347,7 @@ def build_signal_result(
         risk_time_stop=risk.time_stop_triggered,
         can_buy_today=risk.can_buy_today,
         is_defensive=not item.use_market_regime,
+        ma_defensive_ok=ma_defensive_ok,
     )
 
     next_buy: float | None = None

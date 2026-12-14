@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from astock_quant.strategy.factors.registry import FactorInputs, register_factor
+from astock_quant.strategy.factors.registry import FactorInputs, fast_rolling_corr_df, register_factor
 
 
 def _rolling_log_slope_r2(close: pd.DataFrame, win: int = 60) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -50,7 +50,7 @@ def _rolling_log_slope_r2(close: pd.DataFrame, win: int = 60) -> tuple[pd.DataFr
 def calc_qlib_neg_cord20(inputs: FactorInputs) -> pd.DataFrame:
     v_ratio = (inputs.volume / inputs.volume.shift(1).replace(0.0, np.nan)).clip(lower=1e-4)
     vol_chg = np.log(v_ratio + 1.0)
-    return -inputs.ret1.rolling(window=20, min_periods=12).corr(vol_chg)
+    return -fast_rolling_corr_df(inputs.ret1, vol_chg, window=20, min_periods=12)
 
 
 @register_factor(

@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from astock_quant.strategy.factors.registry import FactorInputs, register_factor
+from astock_quant.strategy.factors.registry import FactorInputs, fast_rolling_corr_df, register_factor
 
 
 @register_factor(
@@ -30,7 +30,7 @@ def calc_gtja_neg_tp_ma20(inputs: FactorInputs) -> pd.DataFrame:
 def calc_gtja_neg_hl_vol20(inputs: FactorInputs) -> pd.DataFrame:
     hl_ratio = inputs.high / inputs.low.replace(0.0, np.nan)
     log_vol = np.log(inputs.volume.clip(lower=1.0))
-    return -hl_ratio.rolling(window=20, min_periods=12).corr(log_vol)
+    return -fast_rolling_corr_df(hl_ratio, log_vol, window=20, min_periods=12)
 
 
 @register_factor(

@@ -207,12 +207,12 @@ def test_metrics_direct_calculations_and_fifo_attribution() -> None:
     assert np.isfinite(m.sharpe_ratio)
 
 
-def test_close_vs_next_open_fill_modes_and_zero_lookahead() -> None:
+def test_next_open_vs_next_vwap_fill_modes_and_zero_lookahead() -> None:
     cfg = load_config()
     engine = BacktestEngine(cfg)
 
     dates, closes, volumes, bench_closes = _build_rally_then_crash_series()
-    # Introduce deliberate open/close gaps so next_open prices differ from close prices
+    # Introduce deliberate open/close gaps so next_open prices differ from next_vwap prices
     opens = [closes[0]] + [round(closes[i - 1] * 1.012, 4) for i in range(1, len(closes))]
 
     item = WatchlistItem(
@@ -226,15 +226,17 @@ def test_close_vs_next_open_fill_modes_and_zero_lookahead() -> None:
     bench_df = _build_bars_from_closes("SH000300", dates, bench_closes)
 
     start_date = dates[68]
-    res_close = engine.run(
-        items=[item],
-        bars_by_code={item.code: sym_df},
-        benchmark_df=bench_df,
-        start_date=start_date,
-        initial_capital=200000.0,
-        fill_mode="close",
-        profile_name="aggressive",
-    )
+    with pytest.raises(ValueError, match="Unsupported fill_mode"):
+        engine.run(
+            items=[item],
+            bars_by_code={item.code: sym_df},
+            benchmark_df=bench_df,
+            start_date=start_date,
+            initial_capital=200000.0,
+            fill_mode="close",
+            profile_name="aggressive",
+        )
+
     res_open = engine.run(
         items=[item],
         bars_by_code={item.code: sym_df},
@@ -244,24 +246,33 @@ def test_close_vs_next_open_fill_modes_and_zero_lookahead() -> None:
         fill_mode="next_open",
         profile_name="aggressive",
     )
+    res_vwap = engine.run(
+        items=[item],
+        bars_by_code={item.code: sym_df},
+        benchmark_df=bench_df,
+        start_date=start_date,
+        initial_capital=200000.0,
+        fill_mode="next_vwap",
+        profile_name="aggressive",
+    )
 
-    assert len(res_close.trades) >= 2
     assert len(res_open.trades) >= 2
+    assert len(res_vwap.trades) >= 2
 
-    first_buy_close = next(t for t in res_close.trades if t.side == OrderSide.BUY)
     first_buy_open = next(t for t in res_open.trades if t.side == OrderSide.BUY)
+    first_buy_vwap = next(t for t in res_vwap.trades if t.side == OrderSide.BUY)
 
-    # next_open executes one trading day after close mode signal at next day's raw_open + slippage
-    close_idx = dates.index(first_buy_close.trade_date)
+    # Both causal modes fill on day t+1; next_open uses raw_open while next_vwap uses amount/(volume*100)
     open_idx = dates.index(first_buy_open.trade_date)
-    assert open_idx == close_idx + 1
+    vwap_idx = dates.index(first_buy_vwap.trade_date)
+    assert open_idx == vwap_idx
 
     slip = cfg.backtest.slippage_rate
-    expected_close_px = round(closes[close_idx] * (1.0 + slip), 4)
     expected_open_px = round(opens[open_idx] * (1.0 + slip), 4)
-    assert first_buy_close.price == pytest.approx(expected_close_px, abs=1e-4)
+    expected_vwap_px = round(closes[vwap_idx] * (1.0 + slip), 4)
     assert first_buy_open.price == pytest.approx(expected_open_px, abs=1e-4)
-    assert first_buy_open.price != first_buy_close.price
+    assert first_buy_vwap.price == pytest.approx(expected_vwap_px, abs=1e-4)
+    assert first_buy_open.price != first_buy_vwap.price
 
     # Zero-lookahead verification: severely corrupt future bars after cutoff_date
     cutoff_idx = 95
@@ -299,7 +310,7 @@ def test_t_plus_1_enforcement_blocks_same_day_sell() -> None:
     dates, closes, volumes, bench_closes = _build_rally_then_crash_series(
         n_warmup=70, n_rally=15, n_crash=10
     )
-    # First discover which day triggers BUY in close mode
+    # First discover which day fills BUY in next_open mode
     item = WatchlistItem(
         code="SZ002594",
         name="比亚迪",
@@ -316,10 +327,10 @@ def test_t_plus_1_enforcement_blocks_same_day_sell() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
-    first_sig_idx = dates.index(probe.trades[0].trade_date)
-    fill_idx = first_sig_idx + 1  # day when next_open fills the BUY
+    fill_idx = dates.index(probe.trades[0].trade_date)
+    first_sig_idx = fill_idx - 1
 
     # On fill_idx: open normal (so BUY fills at open), then crash intraday (-9.2%, not limit-down)
     # with a tightened hard_stop_pct (5%) so hard stop triggers on fill_idx close!
@@ -378,7 +389,7 @@ def test_limit_up_limit_down_and_suspension_skip_trades() -> None:
     )
     bench_df = _build_bars_from_closes("SH000300", dates, bench_closes)
 
-    # Probe exact BUY and SELL signal days on clean data
+    # Probe exact BUY and SELL fill days in next_open mode on clean data
     clean_df = _build_bars_from_closes(item.code, dates, closes, volumes=volumes)
     clean_res = engine.run(
         items=[item],
@@ -386,14 +397,14 @@ def test_limit_up_limit_down_and_suspension_skip_trades() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
-    buy_sig_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.BUY).trade_date)
-    sell_sig_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.SELL).trade_date)
+    buy_fill_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.BUY).trade_date)
+    sell_fill_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.SELL).trade_date)
 
-    # 1. Limit-up on buy_sig_idx + 1 open in next_open mode skips BUY
+    # 1. Limit-up on buy_fill_idx open in next_open mode skips BUY
     lu_opens = [closes[0]] + [closes[i - 1] for i in range(1, len(closes))]
-    lu_opens[buy_sig_idx + 1] = round(closes[buy_sig_idx] * 1.10, 4)
+    lu_opens[buy_fill_idx] = round(closes[buy_fill_idx - 1] * 1.10, 4)
     lu_df = _build_bars_from_closes(item.code, dates, closes, opens=lu_opens, volumes=volumes)
     lu_res = engine.run(
         items=[item],
@@ -404,29 +415,31 @@ def test_limit_up_limit_down_and_suspension_skip_trades() -> None:
         fill_mode="next_open",
     )
     assert all(
-        not (t.side == OrderSide.BUY and t.trade_date == dates[buy_sig_idx + 1])
+        not (t.side == OrderSide.BUY and t.trade_date == dates[buy_fill_idx])
         for t in lu_res.trades
     )
 
-    # 2. Limit-down on sell_sig_idx in close mode skips SELL on that day, then executes on next day
+    # 2. Limit-down on sell_fill_idx open in next_open mode skips SELL on that day, then executes later
+    ld_opens = [closes[0]] + [closes[i - 1] for i in range(1, len(closes))]
     ld_closes = list(closes)
-    ld_closes[sell_sig_idx] = round(ld_closes[sell_sig_idx - 1] * 0.90, 4)  # -10% limit down
-    ld_closes[sell_sig_idx + 1] = round(ld_closes[sell_sig_idx] * 0.97, 4)  # tradable -3%
-    ld_df = _build_bars_from_closes(item.code, dates, ld_closes, volumes=volumes)
+    ld_opens[sell_fill_idx] = round(closes[sell_fill_idx - 1] * 0.90, 4)  # -10% limit down open
+    ld_closes[sell_fill_idx] = ld_opens[sell_fill_idx]
+    ld_opens[sell_fill_idx + 1] = round(ld_closes[sell_fill_idx] * 0.97, 4)  # tradable -3%
+    ld_df = _build_bars_from_closes(item.code, dates, ld_closes, opens=ld_opens, volumes=volumes)
     ld_res = engine.run(
         items=[item],
         bars_by_code={item.code: ld_df},
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
     assert all(
-        not (t.side == OrderSide.SELL and t.trade_date == dates[sell_sig_idx])
+        not (t.side == OrderSide.SELL and t.trade_date == dates[sell_fill_idx])
         for t in ld_res.trades
     )
     later_sells = [
-        t for t in ld_res.trades if t.side == OrderSide.SELL and t.trade_date > dates[sell_sig_idx]
+        t for t in ld_res.trades if t.side == OrderSide.SELL and t.trade_date > dates[sell_fill_idx]
     ]
     assert len(later_sells) >= 1
 
@@ -436,7 +449,7 @@ def test_limit_up_limit_down_and_suspension_skip_trades() -> None:
         dates,
         closes,
         volumes=volumes,
-        suspended_indices={buy_sig_idx, sell_sig_idx},
+        suspended_indices={buy_fill_idx, sell_fill_idx},
     )
     susp_res = engine.run(
         items=[item],
@@ -444,9 +457,9 @@ def test_limit_up_limit_down_and_suspension_skip_trades() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
-    assert all(t.trade_date not in {dates[buy_sig_idx], dates[sell_sig_idx]} for t in susp_res.trades)
+    assert all(t.trade_date not in {dates[buy_fill_idx], dates[sell_fill_idx]} for t in susp_res.trades)
 
 
 def test_stock_and_etf_fee_deduction_accuracy() -> None:
@@ -483,7 +496,7 @@ def test_stock_and_etf_fee_deduction_accuracy() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         fee_config=fee_cfg,
     )
     etf_res = engine.run(
@@ -492,7 +505,7 @@ def test_stock_and_etf_fee_deduction_accuracy() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         fee_config=fee_cfg,
     )
 
@@ -560,7 +573,7 @@ def test_equity_curve_baselines_and_in_out_sample_split() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],  # 82 trading days
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
     assert len(res_long.equity_curve) >= 60
     required_keys = {
@@ -600,7 +613,7 @@ def test_equity_curve_baselines_and_in_out_sample_split() -> None:
         benchmark_df=bench_df,
         start_date=dates[110],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
     assert len(res_short.equity_curve) < 60
     assert res_short.in_sample_metrics is None
@@ -630,7 +643,7 @@ def test_run_parameter_sensitivity_returns_six_grid_rows() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         profile_name="aggressive",
     )
 
@@ -685,16 +698,16 @@ def test_next_open_limit_down_volume_zero_and_gap_up_cash_recheck() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=20000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
-    buy_sig_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.BUY).trade_date)
-    sell_sig_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.SELL).trade_date)
+    buy_fill_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.BUY).trade_date)
+    sell_fill_idx = dates.index(next(t for t in clean_res.trades if t.side == OrderSide.SELL).trade_date)
 
     # Gap up +8% on buy fill open (below 10% limit-up) with tight capital so shares must shrink,
     # and gap down -10% on sell fill open (limit-down) so pending sell is blocked!
     opens = [closes[0]] + [closes[i - 1] for i in range(1, len(closes))]
-    opens[buy_sig_idx + 1] = round(closes[buy_sig_idx] * 1.08, 4)
-    opens[sell_sig_idx + 1] = round(closes[sell_sig_idx] * 0.90, 4)
+    opens[buy_fill_idx] = round(closes[buy_fill_idx - 1] * 1.08, 4)
+    opens[sell_fill_idx] = round(closes[sell_fill_idx - 1] * 0.90, 4)
 
     mod_df = _build_bars_from_closes(item.code, dates, closes, opens=opens, volumes=volumes)
     res_open = engine.run(
@@ -710,23 +723,23 @@ def test_next_open_limit_down_volume_zero_and_gap_up_cash_recheck() -> None:
         if t.side == OrderSide.BUY:
             assert t.shares % 100 == 0
     assert all(
-        not (t.side == OrderSide.SELL and t.trade_date == dates[sell_sig_idx + 1])
+        not (t.side == OrderSide.SELL and t.trade_date == dates[sell_fill_idx])
         for t in res_open.trades
     )
 
-    # Volume == 0 (even with is_suspended=False) must skip BUY on buy_sig_idx
+    # Volume == 0 (even with is_suspended=False) must skip BUY on buy_fill_idx
     zero_vol_df = clean_df.copy()
-    zero_vol_df.loc[buy_sig_idx, "volume"] = 0.0
-    zero_vol_df.loc[buy_sig_idx, "is_suspended"] = False
+    zero_vol_df.loc[buy_fill_idx, "volume"] = 0.0
+    zero_vol_df.loc[buy_fill_idx, "is_suspended"] = False
     res_zero_vol = engine.run(
         items=[item],
         bars_by_code={item.code: zero_vol_df},
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
     )
-    assert all(t.trade_date != dates[buy_sig_idx] for t in res_zero_vol.trades)
+    assert all(t.trade_date != dates[buy_fill_idx] for t in res_zero_vol.trades)
 
 
 def test_metrics_and_engine_empty_and_flat_edge_cases() -> None:
@@ -972,7 +985,7 @@ def test_compare_scoring_and_fill_modes_match_standalone_run() -> None:
     assert pit_s.trades == pit_ref.trades
     assert static_s.trades == static_ref.trades
 
-    c_s, o_s = engine.compare_fill_modes(
+    o_s, v_s = engine.compare_fill_modes(
         items=[item],
         bars_by_code={item.code: sym_df},
         benchmark_df=bench_df,
@@ -985,6 +998,14 @@ def test_compare_scoring_and_fill_modes_match_standalone_run() -> None:
         start_date=dates[68],
         fill_mode="next_open",
     )
-    assert c_s.metrics == static_ref.metrics
+    v_ref = engine.run(
+        items=[item],
+        bars_by_code={item.code: sym_df},
+        benchmark_df=bench_df,
+        start_date=dates[68],
+        fill_mode="next_vwap",
+    )
     assert o_s.metrics == o_ref.metrics
+    assert v_s.metrics == v_ref.metrics
     assert o_s.trades == o_ref.trades
+    assert v_s.trades == v_ref.trades

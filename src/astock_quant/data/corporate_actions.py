@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 
+import numpy as np
 import pandas as pd
 
 from astock_quant.models import CorporateAction, DailyBar
@@ -34,8 +35,8 @@ def validate_corporate_action(
         if bonus < _MIN_INFERRED_BONUS_RATIO or bonus > _MAX_INFERRED_BONUS_RATIO:
             return False, f"inferred bonus_shares_ratio out of bounds [0, 5.0]: {bonus}"
     else:
-        if bonus < -0.5 or bonus > 5.0:
-            return False, f"bonus_shares_ratio out of bounds [-0.5, 5.0]: {bonus}"
+        if bonus < -0.9 or bonus > 5.0:
+            return False, f"bonus_shares_ratio out of bounds [-0.9, 5.0]: {bonus}"
     if prev_raw_close is not None and prev_raw_close > 0.0 and cash > prev_raw_close * _MAX_DIV_PRICE_RATIO:
         return False, f"cash dividend {cash} exceeds 50% of prev_raw_close {prev_raw_close}"
     return True, ""
@@ -196,6 +197,9 @@ def _confirm_split_candidate_arrays(
     return True
 
 
+_INFER_CA_CACHE: dict[tuple[object, ...], list[CorporateAction]] = {}
+
+
 def infer_corporate_actions_from_bars(
     code: str,
     df: pd.DataFrame,
@@ -217,8 +221,9 @@ def infer_corporate_actions_from_bars(
     if df is None or df.empty:
         return []
 
-    td_s = df["trade_date"]
-    if len(df) >= 2 and td_s.is_monotonic_increasing and td_s.is_unique:
+    if df.attrs.get("_bars_sorted_unique") or (
+        len(df) >= 2 and df["trade_date"].is_monotonic_increasing and df["trade_date"].is_unique
+    ):
         ordered = df
     else:
         ordered = (
@@ -229,43 +234,93 @@ def infer_corporate_actions_from_bars(
     if len(ordered) < 2:
         return []
 
-    first_valid: int | None = None
-    rc_arr = ordered["raw_close"].to_numpy()
-    ac_arr = ordered["adj_close"].to_numpy()
-    rh_arr = ordered["raw_high"].to_numpy()
-    rl_arr = ordered["raw_low"].to_numpy()
-    ah_arr = ordered["adj_high"].to_numpy()
-    al_arr = ordered["adj_low"].to_numpy()
-    ro_arr = ordered["raw_open"].to_numpy()
-    ao_arr = ordered["adj_open"].to_numpy()
+    rc_arr = ordered["raw_close"].to_numpy(dtype=float, copy=False)
+    ac_arr = ordered["adj_close"].to_numpy(dtype=float, copy=False)
     td_arr = ordered["trade_date"].to_numpy()
     n_ord = len(ordered)
 
-    for idx in range(n_ord):
-        rc = float(rc_arr[idx])
-        ac = float(ac_arr[idx])
-        if math.isfinite(rc) and math.isfinite(ac) and rc > 0.0 and ac > 0.0:
-            first_valid = idx
-            break
+    cache_key = (
+        code,
+        exclude_last_bar,
+        n_ord,
+        str(td_arr[0]),
+        str(td_arr[-1]),
+        float(rc_arr[0]),
+        float(rc_arr[-1]),
+        float(ac_arr[0]),
+        float(ac_arr[-1]),
+    )
+    cached_ca = _INFER_CA_CACHE.get(cache_key)
+    if cached_ca is not None:
+        return list(cached_ca)
+
+    rh_arr = ordered["raw_high"].to_numpy(dtype=float, copy=False)
+    rl_arr = ordered["raw_low"].to_numpy(dtype=float, copy=False)
+    ah_arr = ordered["adj_high"].to_numpy(dtype=float, copy=False)
+    al_arr = ordered["adj_low"].to_numpy(dtype=float, copy=False)
+    ro_arr = ordered["raw_open"].to_numpy(dtype=float, copy=False)
+    ao_arr = ordered["adj_open"].to_numpy(dtype=float, copy=False)
 
     upper_bound = (n_ord - 1) if exclude_last_bar else n_ord
-    if first_valid is None or first_valid >= upper_bound - 1:
+    if upper_bound < 2:
         return []
 
-    prev_rc = float(rc_arr[first_valid])
-    prev_ac = float(ac_arr[first_valid])
-    prev_af = prev_ac / prev_rc
+    rc_sub = rc_arr[:upper_bound]
+    ac_sub = ac_arr[:upper_bound]
+    valid_mask = np.isfinite(rc_sub) & np.isfinite(ac_sub) & (rc_sub > 0.0) & (ac_sub > 0.0)
+    v_idx = np.flatnonzero(valid_mask)
+    if len(v_idx) < 2:
+        return []
+
+    first_valid = int(v_idx[0])
+    v_rc = rc_sub[v_idx]
+    v_ac = ac_sub[v_idx]
+    v_af = v_ac / v_rc
+    jump_positions = np.flatnonzero(np.abs(v_af[1:] / v_af[:-1] - 1.0) >= 1e-5) + 1
+    if len(jump_positions) == 0:
+        return []
+
     prev_m = _estimate_initial_slope_arrays(
         rc_arr, ac_arr, rh_arr, rl_arr, ah_arr, al_arr, ro_arr, ao_arr, first_valid, n_ord
     )
-    prev_d = prev_ac - prev_m * prev_rc
+    prev_d = float(v_ac[0]) - prev_m * float(v_rc[0])
+    prev_visited_pos = 0
 
     actions: list[CorporateAction] = []
-    for idx in range(first_valid + 1, upper_bound):
-        rc = float(rc_arr[idx])
-        ac = float(ac_arr[idx])
-        if not (math.isfinite(rc) and math.isfinite(ac) and rc > 0.0 and ac > 0.0):
-            continue
+    for jp in jump_positions:
+        j_pos = int(jp)
+        # Fast-forward resync over skipped no-CA bars (prev_visited_pos < k < j_pos):
+        # only the last bar with intraday slope matching af_k affects (prev_m, prev_d).
+        for k_pos in range(j_pos - 1, prev_visited_pos, -1):
+            k_idx = int(v_idx[k_pos])
+            k_af = float(v_af[k_pos])
+            k_hl = float(rh_arr[k_idx]) - float(rl_arr[k_idx])
+            k_ahl = float(ah_arr[k_idx]) - float(al_arr[k_idx])
+            k_mraw: float | None = None
+            if k_hl > _SLOPE_EPS and k_ahl > 0.0:
+                sl = k_ahl / k_hl
+                if math.isfinite(sl) and sl > 0.0:
+                    k_mraw = sl
+            if k_mraw is None:
+                k_oc = abs(float(v_rc[k_pos]) - float(ro_arr[k_idx]))
+                k_aoc = abs(float(v_ac[k_pos]) - float(ao_arr[k_idx]))
+                if k_oc > _SLOPE_EPS and k_aoc > 0.0:
+                    sl = k_aoc / k_oc
+                    if math.isfinite(sl) and sl > 0.0:
+                        k_mraw = sl
+            if k_mraw is not None and abs(k_mraw / k_af - 1.0) < 1e-3:
+                prev_m = k_af
+                prev_d = 0.0
+                break
+
+        prev_rc = float(v_rc[j_pos - 1])
+        prev_ac = float(v_ac[j_pos - 1])
+        prev_af = float(v_af[j_pos - 1])
+        prev_visited_pos = j_pos
+
+        idx = int(v_idx[j_pos])
+        rc = float(v_rc[j_pos])
+        ac = float(v_ac[j_pos])
 
         raw_hl_span = float(rh_arr[idx]) - float(rl_arr[idx])
         adj_hl_span = float(ah_arr[idx]) - float(al_arr[idx])
@@ -282,18 +337,7 @@ def infer_corporate_actions_from_bars(
                 if math.isfinite(slope) and slope > 0.0:
                     m_raw = slope
         m_i = m_raw if m_raw is not None else prev_m
-        af_i = ac / rc
-
-        # Pure multiplicative no-CA bar: adj_factor unchanged to 1e-5 => cannot be an ex-date.
-        # Resync prev_m/prev_d when intraday slope matches af_i so drift never fabricates dividends.
-        if prev_af > 0.0 and abs(af_i / prev_af - 1.0) < 1e-5:
-            if m_raw is not None and abs(m_raw / af_i - 1.0) < 1e-3:
-                prev_m = af_i
-                prev_d = 0.0
-            prev_rc = rc
-            prev_ac = ac
-            prev_af = af_i
-            continue
+        af_i = float(v_af[j_pos])
 
         split_ratio = (m_i / prev_m) if (prev_m > 0.0 and m_i > 0.0) else 1.0
         d_no_split = ac - prev_m * rc
@@ -406,6 +450,9 @@ def infer_corporate_actions_from_bars(
         prev_ac = ac
         prev_af = af_i
 
+    if len(_INFER_CA_CACHE) >= 4096:
+        _INFER_CA_CACHE.clear()
+    _INFER_CA_CACHE[cache_key] = list(actions)
     return actions
 
 

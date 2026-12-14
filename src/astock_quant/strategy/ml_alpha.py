@@ -312,6 +312,7 @@ def _run_rolling_ml_horizons(
     head_focused_ranker: bool = False,
     vol_adjust_label: bool = False,
     ridge_alpha_per_row: float | None = None,
+    weight_ema_alpha: float = 1.0,
     n_jobs: int | None = None,
 ) -> list[MLAlphaOutput]:
     T, N, F = X_clean.shape
@@ -543,13 +544,30 @@ def _run_rolling_ml_horizons(
                         imp_vec = np.zeros(F, dtype=float)
                         imp_vec[sel_idx] = c_abs / s_c
 
+        ema_a = float(np.clip(weight_ema_alpha, 0.05, 1.0))
+        use_coef_ema = (ema_a < 1.0 - 1e-9) and (sel_idx is None)
+        ridge_coef_raw: np.ndarray | None = None
+        if use_coef_ema:
+            raw_c = getattr(ridge_model, "coef_", None)
+            if raw_c is not None and len(raw_c) == F:
+                ridge_coef_raw = np.asarray(raw_c, dtype=float).copy()
+
         pred_end = min(T, t_anchor + step)
         preds_out: list[tuple[int, np.ndarray]] = []
+        lgb_preds_out: list[tuple[int, np.ndarray]] | None = [] if (use_coef_ema and lgb_model is not None) else None
         for t_p in range(t_anchor, pred_end):
             row_mask = mask_arr[t_p]
             if not np.any(row_mask):
                 continue
             X_te = X_clean[t_p, row_mask, :] if sel_idx is None else X_clean[t_p, row_mask, :][:, sel_idx]
+
+            if use_coef_ema and ridge_coef_raw is not None:
+                if lgb_model is not None and lgb_preds_out is not None:
+                    p_lgb_sub = np.asarray(lgb_model.predict(X_te), dtype=float)
+                    p_lgb_full = np.full(N, np.nan, dtype=float)
+                    p_lgb_full[row_mask] = p_lgb_sub
+                    lgb_preds_out.append((t_p, _zscore_row(p_lgb_full, row_mask)))
+                continue
 
             p_ridge_sub = np.asarray(ridge_model.predict(X_te), dtype=float)
             p_ridge_full = np.full(N, np.nan, dtype=float)
@@ -566,7 +584,7 @@ def _run_rolling_ml_horizons(
             else:
                 preds_out.append((t_p, z_ridge))
 
-        return (h_idx, t_anchor, dates[t_anchor], preds_out, imp_vec)
+        return (h_idx, t_anchor, dates[t_anchor], preds_out, imp_vec, ridge_coef_raw, lgb_preds_out)
 
     if win_workers > 1:
         with ThreadPoolExecutor(max_workers=win_workers) as pool:
@@ -579,17 +597,43 @@ def _run_rolling_ml_horizons(
     retrain_dates_list: list[list[str]] = [[] for _ in range(n_horizons)]
     imp_accums = [np.zeros(F, dtype=float) for _ in range(n_horizons)]
     imp_counts = [0 for _ in range(n_horizons)]
+    prev_smooth_coefs: list[np.ndarray | None] = [None for _ in range(n_horizons)]
+    ema_a = float(np.clip(weight_ema_alpha, 0.05, 1.0))
 
     for item in task_results:
         if item is None:
             continue
-        h_idx, _, dt_str, preds_out, imp_vec = item
+        h_idx, t_anchor, dt_str, preds_out, imp_vec, ridge_coef_raw, lgb_preds_out = item
         retrain_dates_list[h_idx].append(dt_str)
+        if ridge_coef_raw is not None:
+            prev_c = prev_smooth_coefs[h_idx]
+            smooth_c = ridge_coef_raw if prev_c is None else (ema_a * ridge_coef_raw + (1.0 - ema_a) * prev_c)
+            prev_smooth_coefs[h_idx] = smooth_c
+            if imp_vec is None:
+                c_abs = np.abs(smooth_c)
+                s_c = float(np.sum(c_abs))
+                if s_c > 0:
+                    imp_vec = c_abs / s_c
+            lgb_map = dict(lgb_preds_out) if lgb_preds_out is not None else {}
+            pred_end = min(T, t_anchor + step)
+            for t_p in range(t_anchor, pred_end):
+                row_mask = mask_arr[t_p]
+                if not np.any(row_mask):
+                    continue
+                p_ridge_full = np.full(N, np.nan, dtype=float)
+                p_ridge_full[row_mask] = X_clean[t_p, row_mask, :] @ smooth_c
+                z_ridge = _zscore_row(p_ridge_full, row_mask)
+                if t_p in lgb_map:
+                    blended = w_lgb * lgb_map[t_p] + (1.0 - w_lgb) * z_ridge
+                    pred_arrs[h_idx][t_p] = _zscore_row(blended, row_mask)
+                else:
+                    pred_arrs[h_idx][t_p] = z_ridge
+        else:
+            for t_p, row_pred in preds_out:
+                pred_arrs[h_idx][t_p] = row_pred
         if imp_vec is not None:
             imp_accums[h_idx] += imp_vec
             imp_counts[h_idx] += 1
-        for t_p, row_pred in preds_out:
-            pred_arrs[h_idx][t_p] = row_pred
 
     outputs: list[MLAlphaOutput] = []
     for h_idx in range(n_horizons):
@@ -635,6 +679,7 @@ def run_rolling_ml_alpha(
     head_focused_ranker: bool = False,
     vol_adjust_label: bool = False,
     ridge_alpha_per_row: float | None = None,
+    weight_ema_alpha: float = 1.0,
     n_jobs: int | None = None,
 ) -> MLAlphaOutput:
     """Strictly causal rolling LightGBM + Ridge excess-return predictor with H+1 embargo."""
@@ -684,6 +729,7 @@ def run_rolling_ml_alpha(
         head_focused_ranker=head_focused_ranker,
         vol_adjust_label=vol_adjust_label,
         ridge_alpha_per_row=ridge_alpha_per_row,
+        weight_ema_alpha=weight_ema_alpha,
         n_jobs=n_jobs,
     )
     primary_out = outputs[0]

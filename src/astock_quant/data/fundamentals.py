@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
+import mmap
+import os
+import sys
+import threading
 from datetime import date
 from typing import Any, Callable
 
@@ -20,11 +24,23 @@ logger = logging.getLogger(__name__)
 def _safe_float(val: Any) -> float | None:
     if val is None:
         return None
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, int):
+        return float(val)
     try:
         f = float(val)
     except (TypeError, ValueError):
         return None
     return f if math.isfinite(f) else None
+
+
+def _clip_scalar(val: float, lo: float, hi: float) -> float:
+    return lo if val < lo else (hi if val > hi else val)
+
+
+def _date_str_to_int(s: str) -> int:
+    return int(s[0:4]) * 10000 + int(s[5:7]) * 100 + int(s[8:10])
 
 
 def _statutory_deadline(report_date: str) -> str:
@@ -41,15 +57,16 @@ def _statutory_deadline(report_date: str) -> str:
 
 
 def _parse_announce_date(raw: Any, report_date: str) -> str:
+    deadline = _statutory_deadline(report_date)
     s = str(raw or "").strip()[:10]
     if len(s) == 10 and s[4] == "-" and s[7] == "-":
         try:
             date.fromisoformat(s)
-            if s >= report_date:
+            if report_date <= s <= deadline:
                 return s
         except ValueError:
             pass
-    return _statutory_deadline(report_date)
+    return deadline
 
 
 def _pick_col(cols: list[str], candidates: tuple[str, ...]) -> str | None:
@@ -474,6 +491,7 @@ def build_pit_fundamental_panels(
     raw_close: pd.DataFrame,
     corporate_actions_by_code: dict[str, list[Any]] | None = None,
     earnings_forecasts: list[Any] | None = None,
+    needed_fields: set[str] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Build strictly causal (T x N) daily PIT fundamental panels aligned to `announce_date <= trade_date`.
 
@@ -498,17 +516,87 @@ def build_pit_fundamental_panels(
         return out_empty
 
     code_to_col = {c: j for j, c in enumerate(codes)}
-    dates_arr = np.array(dates, dtype="<U10")
-    rc_arr = raw_close.reindex(index=dates, columns=codes).to_numpy(dtype=float)
+    dates_int = np.array([_date_str_to_int(d) for d in dates], dtype=np.int32)
+    if len(raw_close.index) == T and len(raw_close.columns) == N and list(raw_close.columns) == codes:
+        rc_arr = raw_close.to_numpy(dtype=float, copy=False)
+    else:
+        rc_arr = raw_close.reindex(index=dates, columns=codes).to_numpy(dtype=float)
 
-    roe_arr = np.full((T, N), np.nan, dtype=float)
-    droe_arr = np.full((T, N), np.nan, dtype=float)
-    dgm_arr = np.full((T, N), np.nan, dtype=float)
-    npg_arr = np.full((T, N), np.nan, dtype=float)
-    cfo_ni_arr = np.full((T, N), np.nan, dtype=float)
-    ep_arr = np.full((T, N), np.nan, dtype=float)
+    # Fast path when only log_mkt_cap is needed (e.g. price-volume strategies using PIT size neutralization)
+    if needed_fields is not None and needed_fields == {"log_mkt_cap"} and earnings_forecasts is None:
+        log_mc_arr = np.full((T, N), np.nan, dtype=float)
+        by_code_mc: dict[str, list[dict[str, object]]] = {}
+        for row in pit_rows:
+            c = str(row.get("code") or "")
+            if c in code_to_col:
+                by_code_mc.setdefault(c, []).append(row)
+        for code, rows in by_code_mc.items():
+            j = code_to_col[code]
+            rows_sorted = sorted(
+                rows,
+                key=lambda r: (str(r.get("announce_date") or ""), str(r.get("report_date") or "")),
+            )
+            latest_key: tuple[int, int] | None = None
+            latest_shares: float | None = None
+            ev_dates_i: list[int] = []
+            ev_shares: list[float] = []
+            ev_rep_i: list[int] = []
+            for r in rows_sorted:
+                rep_dt = str(r.get("report_date") or "")[:10]
+                ann_dt = str(r.get("announce_date") or "")[:10]
+                qk = _quarter_key(rep_dt)
+                if qk is None or len(ann_dt) != 10:
+                    continue
+                sh_val = _safe_float(r.get("total_shares"))
+                if latest_key is None or qk >= latest_key:
+                    latest_key = qk
+                    latest_shares = sh_val
+                sh_out = latest_shares if (latest_shares is not None and latest_shares > 0.0) else np.nan
+                ann_i = _date_str_to_int(ann_dt)
+                rep_i = _date_str_to_int(rep_dt)
+                if ev_dates_i and ev_dates_i[-1] == ann_i:
+                    ev_shares[-1] = sh_out
+                    ev_rep_i[-1] = rep_i
+                else:
+                    ev_dates_i.append(ann_i)
+                    ev_shares.append(sh_out)
+                    ev_rep_i.append(rep_i)
+            if not ev_dates_i:
+                continue
+            ev_dates_arr = np.asarray(ev_dates_i, dtype=np.int32)
+            idx = np.searchsorted(ev_dates_arr, dates_int, side="right") - 1
+            valid_t = idx >= 0
+            if not np.any(valid_t):
+                continue
+            ev_idx = idx[valid_t]
+            shares_vec = np.asarray(ev_shares, dtype=float)[ev_idx]
+            rc_vec = rc_arr[valid_t, j]
+            if corporate_actions_by_code and code in corporate_actions_by_code:
+                cas = corporate_actions_by_code[code]
+                bonus_evs = []
+                for ca in cas:
+                    ratio = float(getattr(ca, "bonus_shares_ratio", 0.0) or 0.0)
+                    if ratio > 0.0:
+                        ex_s = str(getattr(ca, "ex_date", "") or "")[:10]
+                        if len(ex_s) == 10:
+                            bonus_evs.append((_date_str_to_int(ex_s), ratio))
+                if bonus_evs:
+                    rep_vec = np.asarray(ev_rep_i, dtype=np.int32)[ev_idx]
+                    t_dates_v = dates_int[valid_t]
+                    mult = np.ones(len(ev_idx), dtype=float)
+                    for ex_i, ratio in bonus_evs:
+                        hit = (ex_i > rep_vec) & (ex_i <= t_dates_v)
+                        if np.any(hit):
+                            mult[hit] *= (1.0 + ratio)
+                    shares_vec = shares_vec * mult
+            mc_vec = shares_vec * rc_vec
+            ok_mc = np.isfinite(mc_vec) & (mc_vec > 1e6) & np.isfinite(rc_vec) & (rc_vec > 0.0)
+            if np.any(ok_mc):
+                t_positions = np.flatnonzero(valid_t)[ok_mc]
+                log_mc_arr[t_positions, j] = np.log(mc_vec[ok_mc])
+        return {"log_mkt_cap": pd.DataFrame(log_mc_arr, index=dates, columns=codes)}
+
     div_arr = np.full((T, N), np.nan, dtype=float)
-    log_mc_arr = np.full((T, N), np.nan, dtype=float)
 
     # Group PIT financial rows by code
     by_code: dict[str, list[dict[str, object]]] = {}
@@ -517,7 +605,20 @@ def build_pit_fundamental_panels(
         if c in code_to_col:
             by_code.setdefault(c, []).append(row)
 
-    for code, rows in by_code.items():
+    _nan = float("nan")
+    by_code_items = list(by_code.items())
+
+    def _process_code_slice(
+        code_slice: list[tuple[str, list[dict[str, object]]]],
+        roe_out: np.ndarray,
+        droe_out: np.ndarray,
+        dgm_out: np.ndarray,
+        npg_out: np.ndarray,
+        cfo_ni_out: np.ndarray,
+        ep_out: np.ndarray,
+        log_mc_out: np.ndarray,
+    ) -> None:
+      for code, rows in code_slice:
         j = code_to_col[code]
         rows_sorted = sorted(
             rows,
@@ -528,7 +629,7 @@ def build_pit_fundamental_panels(
         known_np_ttm: dict[tuple[int, int], float] = {}
         latest_key: tuple[int, int] | None = None
 
-        ev_dates: list[str] = []
+        ev_dates_i: list[int] = []
         ev_roe: list[float] = []
         ev_droe: list[float] = []
         ev_dgm: list[float] = []
@@ -536,7 +637,7 @@ def build_pit_fundamental_panels(
         ev_cfo_ni: list[float] = []
         ev_np_ttm: list[float] = []
         ev_shares: list[float] = []
-        ev_rep_dates: list[str] = []
+        ev_rep_i: list[int] = []
 
         for r in rows_sorted:
             rep_dt = str(r.get("report_date") or "")[:10]
@@ -563,93 +664,101 @@ def build_pit_fundamental_panels(
             eps_ttm = _compute_ttm_value(known, latest_key, "eps")
             ocfps_ttm = _compute_ttm_value(known, latest_key, "ocfps")
             cur_meta = known[latest_key]
-            eq_mrq = cur_meta.get("total_equity")
-            bps_mrq = cur_meta.get("bps")
-            shares_mrq = cur_meta.get("total_shares")
+            eq_mrq = cur_meta["total_equity"]
+            bps_mrq = cur_meta["bps"]
+            shares_mrq = cur_meta["total_shares"]
 
             # 1. ROE TTM
-            roe_val = np.nan
+            roe_val = _nan
             if np_ttm is not None and eq_mrq is not None and eq_mrq > 0.0:
-                roe_val = float(np.clip(np_ttm / eq_mrq, -1.0, 1.5))
+                roe_val = _clip_scalar(np_ttm / eq_mrq, -1.0, 1.5)
             elif eps_ttm is not None and bps_mrq is not None and bps_mrq > 0.05:
-                roe_val = float(np.clip(eps_ttm / bps_mrq, -1.0, 1.5))
-            if math.isfinite(roe_val):
+                roe_val = _clip_scalar(eps_ttm / bps_mrq, -1.0, 1.5)
+            roe_finite = math.isfinite(roe_val)
+            if roe_finite:
                 known_roe_ttm[latest_key] = roe_val
 
             # 2. Delta ROE YoY (same quarter prior year)
-            droe_val = np.nan
+            droe_val = _nan
             prev_yr_key = (latest_key[0] - 1, latest_key[1])
-            if math.isfinite(roe_val) and prev_yr_key in known_roe_ttm:
-                droe_val = float(np.clip(roe_val - known_roe_ttm[prev_yr_key], -1.0, 1.0))
+            if roe_finite and prev_yr_key in known_roe_ttm:
+                droe_val = _clip_scalar(roe_val - known_roe_ttm[prev_yr_key], -1.0, 1.0)
 
             # 2b. Delta Gross Margin YoY (pricing power / prosperity improvement)
-            dgm_val = np.nan
-            cur_gm = cur_meta.get("gross_margin")
-            prev_gm = known.get(prev_yr_key, {}).get("gross_margin")
+            dgm_val = _nan
+            cur_gm = cur_meta["gross_margin"]
+            prev_rec = known.get(prev_yr_key)
+            prev_gm = prev_rec["gross_margin"] if prev_rec is not None else None
             if cur_gm is not None and prev_gm is not None:
-                dgm_val = float(np.clip(float(cur_gm) - float(prev_gm), -0.5, 0.5))
+                dgm_val = _clip_scalar(cur_gm - prev_gm, -0.5, 0.5)
 
             # 2c. Net Profit TTM YoY Growth (stabilized by equity floor to avoid tiny-base explosion)
-            npg_val = np.nan
+            npg_val = _nan
             if np_ttm is not None and math.isfinite(np_ttm):
-                known_np_ttm[latest_key] = float(np_ttm)
+                known_np_ttm[latest_key] = np_ttm
                 prev_np = known_np_ttm.get(prev_yr_key)
                 if prev_np is not None and math.isfinite(prev_np):
                     denom = abs(prev_np)
                     if eq_mrq is not None and eq_mrq > 0.0:
-                        denom = max(denom, 0.05 * float(eq_mrq))
+                        floor_d = 0.05 * eq_mrq
+                        if floor_d > denom:
+                            denom = floor_d
                     if denom > 1e-6:
-                        npg_val = float(np.clip((float(np_ttm) - prev_np) / denom, -2.0, 3.0))
+                        npg_val = _clip_scalar((np_ttm - prev_np) / denom, -2.0, 3.0)
 
             # 3. CFO / Net Income TTM (earnings cash-conversion quality)
-            cfo_ni_val = np.nan
+            cfo_ni_val = _nan
             if cfo_ttm is not None and np_ttm is not None:
                 if np_ttm > 0.0:
-                    cfo_ni_val = float(np.clip(cfo_ttm / np_ttm, -3.0, 3.0))
+                    cfo_ni_val = _clip_scalar(cfo_ttm / np_ttm, -3.0, 3.0)
                 elif eq_mrq is not None and eq_mrq > 0.0:
-                    cfo_ni_val = float(np.clip(cfo_ttm / eq_mrq, -1.0, 0.0)) - 1.0
+                    cfo_ni_val = _clip_scalar(cfo_ttm / eq_mrq, -1.0, 0.0) - 1.0
             elif ocfps_ttm is not None and eps_ttm is not None:
                 if eps_ttm > 0.02:
-                    cfo_ni_val = float(np.clip(ocfps_ttm / eps_ttm, -3.0, 3.0))
+                    cfo_ni_val = _clip_scalar(ocfps_ttm / eps_ttm, -3.0, 3.0)
                 elif bps_mrq is not None and bps_mrq > 0.05:
-                    cfo_ni_val = float(np.clip(ocfps_ttm / bps_mrq, -1.0, 0.0)) - 1.0
+                    cfo_ni_val = _clip_scalar(ocfps_ttm / bps_mrq, -1.0, 0.0) - 1.0
 
+            ann_i = _date_str_to_int(ann_dt)
+            rep_i = _date_str_to_int(rep_dt)
+            np_out = np_ttm if np_ttm is not None else _nan
+            sh_out = shares_mrq if (shares_mrq is not None and shares_mrq > 0.0) else _nan
             # Collapse same-day multiple announcements by keeping latest
-            if ev_dates and ev_dates[-1] == ann_dt:
+            if ev_dates_i and ev_dates_i[-1] == ann_i:
                 ev_roe[-1] = roe_val
                 ev_droe[-1] = droe_val
                 ev_dgm[-1] = dgm_val
                 ev_npg[-1] = npg_val
                 ev_cfo_ni[-1] = cfo_ni_val
-                ev_np_ttm[-1] = np_ttm if np_ttm is not None else np.nan
-                ev_shares[-1] = shares_mrq if (shares_mrq is not None and shares_mrq > 0.0) else np.nan
-                ev_rep_dates[-1] = rep_dt
+                ev_np_ttm[-1] = np_out
+                ev_shares[-1] = sh_out
+                ev_rep_i[-1] = rep_i
             else:
-                ev_dates.append(ann_dt)
+                ev_dates_i.append(ann_i)
                 ev_roe.append(roe_val)
                 ev_droe.append(droe_val)
                 ev_dgm.append(dgm_val)
                 ev_npg.append(npg_val)
                 ev_cfo_ni.append(cfo_ni_val)
-                ev_np_ttm.append(np_ttm if np_ttm is not None else np.nan)
-                ev_shares.append(shares_mrq if (shares_mrq is not None and shares_mrq > 0.0) else np.nan)
-                ev_rep_dates.append(rep_dt)
+                ev_np_ttm.append(np_out)
+                ev_shares.append(sh_out)
+                ev_rep_i.append(rep_i)
 
-        if not ev_dates:
+        if not ev_dates_i:
             continue
 
-        ev_dates_arr = np.array(ev_dates, dtype="<U10")
-        idx = np.searchsorted(ev_dates_arr, dates_arr, side="right") - 1
+        ev_dates_arr = np.asarray(ev_dates_i, dtype=np.int32)
+        idx = np.searchsorted(ev_dates_arr, dates_int, side="right") - 1
         valid_t = idx >= 0
         if not np.any(valid_t):
             continue
 
         ev_idx = idx[valid_t]
-        roe_arr[valid_t, j] = np.asarray(ev_roe, dtype=float)[ev_idx]
-        droe_arr[valid_t, j] = np.asarray(ev_droe, dtype=float)[ev_idx]
-        dgm_arr[valid_t, j] = np.asarray(ev_dgm, dtype=float)[ev_idx]
-        npg_arr[valid_t, j] = np.asarray(ev_npg, dtype=float)[ev_idx]
-        cfo_ni_arr[valid_t, j] = np.asarray(ev_cfo_ni, dtype=float)[ev_idx]
+        roe_out[valid_t, j] = np.asarray(ev_roe, dtype=float)[ev_idx]
+        droe_out[valid_t, j] = np.asarray(ev_droe, dtype=float)[ev_idx]
+        dgm_out[valid_t, j] = np.asarray(ev_dgm, dtype=float)[ev_idx]
+        npg_out[valid_t, j] = np.asarray(ev_npg, dtype=float)[ev_idx]
+        cfo_ni_out[valid_t, j] = np.asarray(ev_cfo_ni, dtype=float)[ev_idx]
 
         np_ttm_vec = np.asarray(ev_np_ttm, dtype=float)[ev_idx]
         shares_vec = np.asarray(ev_shares, dtype=float)[ev_idx]
@@ -658,17 +767,19 @@ def build_pit_fundamental_panels(
         # Adjust shares for any stock splits/bonuses occurring after report_date and <= trade_date
         if corporate_actions_by_code and code in corporate_actions_by_code:
             cas = corporate_actions_by_code[code]
-            bonus_evs = [
-                (str(getattr(ca, "ex_date", "") or "")[:10], float(getattr(ca, "bonus_shares_ratio", 0.0) or 0.0))
-                for ca in cas
-                if float(getattr(ca, "bonus_shares_ratio", 0.0) or 0.0) > 0.0
-            ]
+            bonus_evs = []
+            for ca in cas:
+                ratio = float(getattr(ca, "bonus_shares_ratio", 0.0) or 0.0)
+                if ratio > 0.0:
+                    ex_s = str(getattr(ca, "ex_date", "") or "")[:10]
+                    if len(ex_s) == 10:
+                        bonus_evs.append((_date_str_to_int(ex_s), ratio))
             if bonus_evs:
-                rep_vec = np.asarray(ev_rep_dates, dtype="<U10")[ev_idx]
-                t_dates_v = dates_arr[valid_t]
+                rep_vec = np.asarray(ev_rep_i, dtype=np.int32)[ev_idx]
+                t_dates_v = dates_int[valid_t]
                 mult = np.ones(len(ev_idx), dtype=float)
-                for ex_dt, ratio in bonus_evs:
-                    hit = (ex_dt > rep_vec) & (ex_dt <= t_dates_v)
+                for ex_i, ratio in bonus_evs:
+                    hit = (ex_i > rep_vec) & (ex_i <= t_dates_v)
                     if np.any(hit):
                         mult[hit] *= (1.0 + ratio)
                 shares_vec = shares_vec * mult
@@ -677,11 +788,83 @@ def build_pit_fundamental_panels(
         ok_mc = np.isfinite(mc_vec) & (mc_vec > 1e6) & np.isfinite(rc_vec) & (rc_vec > 0.0)
         if np.any(ok_mc):
             t_positions = np.flatnonzero(valid_t)[ok_mc]
-            log_mc_arr[t_positions, j] = np.log(mc_vec[ok_mc])
+            log_mc_out[t_positions, j] = np.log(mc_vec[ok_mc])
             ep_raw = np_ttm_vec[ok_mc] / mc_vec[ok_mc]
             ok_ep = np.isfinite(ep_raw)
             if np.any(ok_ep):
-                ep_arr[t_positions[ok_ep], j] = np.clip(ep_raw[ok_ep], -0.5, 0.5)
+                ep_out[t_positions[ok_ep], j] = np.clip(ep_raw[ok_ep], -0.5, 0.5)
+
+    use_fork = (
+        os.name == "posix"
+        and hasattr(os, "fork")
+        and hasattr(mmap, "MAP_ANON")
+        and len(by_code_items) >= 64
+        and T >= 100
+        and threading.active_count() == 1
+        and "lightgbm" not in sys.modules
+        and os.environ.get("ASTOCK_DISABLE_FORK_NORM") != "1"
+    )
+    fork_ok = False
+    if use_fork:
+        n_workers = min(8, max(2, (os.cpu_count() or 4) - 2))
+        buf: mmap.mmap | None = None
+        pids: list[int] = []
+        try:
+            buf = mmap.mmap(-1, 7 * T * N * 8, flags=mmap.MAP_SHARED | mmap.MAP_ANON)
+            shm = np.ndarray((7, T, N), dtype=np.float64, buffer=buf)
+            shm.fill(np.nan)
+            bounds = np.linspace(0, len(by_code_items), n_workers + 1, dtype=int)
+            slices = [
+                by_code_items[int(bounds[w]) : int(bounds[w + 1])]
+                for w in range(n_workers)
+                if int(bounds[w]) < int(bounds[w + 1])
+            ]
+            for sl in slices[:-1]:
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        _process_code_slice(sl, shm[0], shm[1], shm[2], shm[3], shm[4], shm[5], shm[6])
+                        os._exit(0)
+                    except BaseException:
+                        os._exit(1)
+                pids.append(pid)
+            _process_code_slice(slices[-1], shm[0], shm[1], shm[2], shm[3], shm[4], shm[5], shm[6])
+            all_ok = True
+            for pid in pids:
+                _, st = os.waitpid(pid, 0)
+                if st != 0:
+                    all_ok = False
+            pids.clear()
+            if all_ok:
+                roe_arr = shm[0]
+                droe_arr = shm[1]
+                dgm_arr = shm[2]
+                npg_arr = shm[3]
+                cfo_ni_arr = shm[4]
+                ep_arr = shm[5]
+                log_mc_arr = shm[6]
+                buf = None  # Owned by shm views until GC
+                fork_ok = True
+        except Exception:
+            fork_ok = False
+        finally:
+            for pid in pids:
+                try:
+                    os.waitpid(pid, 0)
+                except ChildProcessError:
+                    pass
+            if buf is not None:
+                buf.close()
+
+    if not fork_ok:
+        roe_arr = np.full((T, N), np.nan, dtype=float)
+        droe_arr = np.full((T, N), np.nan, dtype=float)
+        dgm_arr = np.full((T, N), np.nan, dtype=float)
+        npg_arr = np.full((T, N), np.nan, dtype=float)
+        cfo_ni_arr = np.full((T, N), np.nan, dtype=float)
+        ep_arr = np.full((T, N), np.nan, dtype=float)
+        log_mc_arr = np.full((T, N), np.nan, dtype=float)
+        _process_code_slice(by_code_items, roe_arr, droe_arr, dgm_arr, npg_arr, cfo_ni_arr, ep_arr, log_mc_arr)
 
     # 4. Trailing 365-day Cash Dividend Yield from local corporate_actions
     if corporate_actions_by_code:
@@ -732,3 +915,101 @@ def build_pit_fundamental_panels(
             decay_days=40,
         )
     return out_panels
+
+
+def build_pit_financial_risk_mask(
+    pit_rows: list[dict[str, object]],
+    *,
+    dates: pd.Index,
+    codes: list[str],
+    list_dates_by_code: dict[str, str] | None = None,
+) -> pd.DataFrame:
+    """Strictly causal PIT financial risk mask (True = distressed/excluded on trade_date).
+
+    Triggered on trade_date `t` if either:
+      1) Latest announced report (announce_date <= t) has total_equity <= 0 AND
+         the latest two consecutive announced quarters have negative profit
+         (np_ttm < 0 or net_profit < 0); OR
+      2) The stock has been listed for at least 365 days (`list_date + 365d <= t`)
+         yet has zero announced `pit_financials` records on or before `t`.
+    """
+    from datetime import date, timedelta
+
+    n_days = len(dates)
+    n_codes = len(codes)
+    if n_days == 0 or n_codes == 0:
+        return pd.DataFrame(False, index=dates, columns=codes, dtype=bool)
+
+    date_strs = [str(d)[:10] for d in dates]
+    by_code: dict[str, list[dict[str, object]]] = {}
+    for row in pit_rows or []:
+        c = str(row.get("code", "")).strip()
+        if not c:
+            continue
+        ann = str(row.get("announce_date") or "").strip()[:10]
+        if len(ann) != 10:
+            continue
+        by_code.setdefault(c, []).append(row)
+
+    out_arr = np.zeros((n_days, n_codes), dtype=bool)
+    list_map = list_dates_by_code or {}
+
+    for j, code in enumerate(codes):
+        recs = by_code.get(code)
+        recs_sorted = (
+            sorted(
+                recs,
+                key=lambda r: (
+                    str(r.get("announce_date") or "")[:10],
+                    str(r.get("report_date") or "")[:10],
+                ),
+            )
+            if recs
+            else []
+        )
+        list_cutoff: str | None = None
+        raw_ld = str(list_map.get(code) or "").strip()[:10]
+        if len(raw_ld) == 10:
+            try:
+                ld_dt = date.fromisoformat(raw_ld)
+                list_cutoff = (ld_dt + timedelta(days=365)).isoformat()
+            except ValueError:
+                list_cutoff = None
+
+        ptr = 0
+        m_recs = len(recs_sorted)
+        # Keep chronologically ordered announced reports by report_date
+        seen_by_rep: dict[str, dict[str, object]] = {}
+        seen_rep_order: list[str] = []
+
+        for i, td in enumerate(date_strs):
+            while ptr < m_recs and str(recs_sorted[ptr].get("announce_date") or "")[:10] <= td:
+                rec = recs_sorted[ptr]
+                rep = str(rec.get("report_date") or "")[:10]
+                if rep not in seen_by_rep:
+                    seen_rep_order.append(rep)
+                seen_by_rep[rep] = rec
+                ptr += 1
+
+            if not seen_by_rep:
+                if list_cutoff is not None and td >= list_cutoff:
+                    out_arr[i, j] = True
+                continue
+
+            if len(seen_rep_order) > 1:
+                seen_rep_order.sort()
+            latest_rec = seen_by_rep[seen_rep_order[-1]]
+            eq_val = _safe_float(latest_rec.get("total_equity"))
+            if eq_val is not None and eq_val <= 0.0:
+                neg_count = 0
+                for rep_k in seen_rep_order[-2:]:
+                    rk = seen_by_rep[rep_k]
+                    p_val = _safe_float(rk.get("np_ttm"))
+                    if p_val is None:
+                        p_val = _safe_float(rk.get("net_profit"))
+                    if p_val is not None and p_val < 0.0:
+                        neg_count += 1
+                if neg_count >= 2:
+                    out_arr[i, j] = True
+
+    return pd.DataFrame(out_arr, index=dates, columns=codes, dtype=bool)

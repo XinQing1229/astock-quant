@@ -537,7 +537,7 @@ def test_backtest_engine_pit_snapshots_block_unlisted_and_st() -> None:
         start_date=dates[40],
         end_date=dates[-1],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         profile_name="aggressive",
         scoring_mode="alpha_static",
         instruments_by_code=inst_map,

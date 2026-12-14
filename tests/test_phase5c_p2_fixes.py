@@ -423,10 +423,10 @@ def test_r2_3_backtest_bias_note_execution_comparison_and_sensitivity_dsr(tmp_pa
         profile_name="balanced",
         scoring_mode="alpha_static",
     )
-    assert comp.close_result is not None
     assert comp.next_open_result is not None
-    assert "next_open" in comp.close_result.execution_bias_note
+    assert comp.next_vwap_result is not None
     assert comp.next_open_result.execution_bias_note == ""
+    assert "VWAP" in comp.next_vwap_result.execution_bias_note
     assert ("不代表样本外稳健性" in comp.summary) or ("过拟合风险" in comp.summary)
 
     sens_rows = engine.run_parameter_sensitivity(

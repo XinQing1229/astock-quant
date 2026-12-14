@@ -238,12 +238,12 @@ def compute_shrunk_cov_from_returns(
 
     eff_min_obs = max(2, int(min_obs))
     finite_counts = np.sum(np.isfinite(arr), axis=0)
-    valid_idx = [i for i, cnt in enumerate(finite_counts) if int(cnt) >= eff_min_obs]
-    if not valid_idx:
+    valid_idx = np.flatnonzero(finite_counts >= eff_min_obs)
+    if len(valid_idx) == 0:
         return pd.DataFrame(), 0.0
 
-    valid_codes = [codes[i] for i in valid_idx]
-    sub = arr[:, valid_idx].copy()
+    valid_codes = [codes[int(i)] for i in valid_idx]
+    sub = arr[:, valid_idx]
 
     # Keep rows where at least one valid column has a finite observation
     row_mask = np.any(np.isfinite(sub), axis=1)
@@ -252,12 +252,11 @@ def compute_shrunk_cov_from_returns(
         return pd.DataFrame(), 0.0
 
     # Fill remaining sparse NaNs with column means (demeaned x_{t,j} becomes 0)
-    for j in range(sub.shape[1]):
-        col = sub[:, j]
-        bad = ~np.isfinite(col)
-        if np.any(bad):
-            col_mean = float(np.mean(col[~bad]))
-            col[bad] = col_mean
+    finite_sub = np.isfinite(sub)
+    if not np.all(finite_sub):
+        col_cnt = np.sum(finite_sub, axis=0)
+        col_means = np.sum(np.where(finite_sub, sub, 0.0), axis=0) / np.maximum(col_cnt, 1)
+        sub = np.where(finite_sub, sub, col_means[None, :])
 
     t_obs, p = sub.shape
     if p == 1:
@@ -273,11 +272,15 @@ def compute_shrunk_cov_from_returns(
     d2 = float(np.sum(diff * diff))
 
     # Vectorized b^2 = min(d^2, (1/T^2) * sum_t ||x_t x_t^T - S||_F^2)
-    norm2_sq = np.sum(x * x, axis=1)
-    x_s_x = np.sum((x @ s_mat) * x, axis=1)
-    s_fro_sq = float(np.sum(s_mat * s_mat))
+    # Identity: x_t^T S x_t = (1/T) * sum_s (x_s^T x_t)^2 via T x T Gram matrix G = x @ x.T
+    gram = x @ x.T
+    norm2_sq = np.diag(gram)
+    gram_sq_row = np.sum(gram * gram, axis=1)
+    inv_t = 1.0 / float(t_obs)
+    x_s_x = gram_sq_row * inv_t
+    s_fro_sq = float(np.sum(gram_sq_row)) * (inv_t * inv_t)
     b2_terms = (norm2_sq * norm2_sq) - 2.0 * x_s_x + s_fro_sq
-    b2_raw = float(np.sum(b2_terms)) / float(t_obs * t_obs)
+    b2_raw = float(np.sum(b2_terms)) * (inv_t * inv_t)
     b2 = min(d2, max(0.0, b2_raw))
 
     delta = 1.0 if d2 <= 1e-18 else float(np.clip(b2 / d2, 0.0, 1.0))
@@ -285,7 +288,10 @@ def compute_shrunk_cov_from_returns(
     sigma = (1.0 - delta) * s_mat + delta * f_mat
     sigma = 0.5 * (sigma + sigma.T)
     np.fill_diagonal(sigma, np.maximum(np.diag(sigma), 1e-10))
-    return pd.DataFrame(sigma, index=valid_codes, columns=valid_codes), float(delta)
+    idx_obj = pd.Index(valid_codes)
+    df_out = pd.DataFrame(sigma, index=idx_obj, columns=idx_obj, copy=False)
+    df_out.attrs["_idx_map"] = {c: i for i, c in enumerate(valid_codes)}
+    return df_out, float(delta)
 
 
 def _extract_causal_return_series(
@@ -354,8 +360,13 @@ def compute_vol_target_scale(
     if not weights or cov_matrix is None or cov_matrix.empty or annual_days <= 0:
         return 1.0, 0.0
 
-    idx_map = {str(c): i for i, c in enumerate(cov_matrix.index)}
-    col_map = {str(c): j for j, c in enumerate(cov_matrix.columns)}
+    cached_map = cov_matrix.attrs.get("_idx_map")
+    if isinstance(cached_map, dict) and len(cached_map) == len(cov_matrix.index):
+        idx_map = cached_map
+        col_map = cached_map
+    else:
+        idx_map = {str(c): i for i, c in enumerate(cov_matrix.index)}
+        col_map = {str(c): j for j, c in enumerate(cov_matrix.columns)}
     valid_indices: list[tuple[int, int, float]] = []
     for code, w in weights.items():
         ri = idx_map.get(code)

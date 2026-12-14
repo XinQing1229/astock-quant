@@ -159,6 +159,7 @@ class DecisionPipeline:
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
         earnings_forecasts: list[Any] | None = None,
+        only_total_scores: bool = False,
     ) -> AlphaPanelOutput:
         return self.alpha_engine.compute_panel_scores(
             items=items,
@@ -173,6 +174,7 @@ class DecisionPipeline:
             pit_financials=pit_financials,
             corporate_actions_by_code=corporate_actions_by_code,
             earnings_forecasts=earnings_forecasts,
+            only_total_scores=only_total_scores,
         )
 
     def score_cross_section(

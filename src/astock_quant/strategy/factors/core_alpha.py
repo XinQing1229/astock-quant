@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from astock_quant.strategy.factors.registry import FactorInputs, register_factor
+from astock_quant.strategy.factors.registry import FactorInputs, fast_rolling_corr_df, register_factor
 
 
 @register_factor(
@@ -86,7 +86,7 @@ def calc_downside_vol_ratio60(inputs: FactorInputs) -> pd.DataFrame:
     description="20日收盘价与成交量负相关（识别低位蓄势、回避高位放量派发）",
 )
 def calc_neg_pv_corr20(inputs: FactorInputs) -> pd.DataFrame:
-    return -inputs.close.rolling(window=20, min_periods=12).corr(inputs.volume)
+    return -fast_rolling_corr_df(inputs.close, inputs.volume, window=20, min_periods=12)
 
 
 @register_factor(
@@ -99,7 +99,7 @@ def calc_neg_pv_corr20(inputs: FactorInputs) -> pd.DataFrame:
 )
 def calc_neg_rv_corr20(inputs: FactorInputs) -> pd.DataFrame:
     vol_rel = inputs.volume / (inputs.volume.rolling(window=20, min_periods=12).mean() + 1e-9)
-    return -inputs.ret1.rolling(window=20, min_periods=12).corr(vol_rel)
+    return -fast_rolling_corr_df(inputs.ret1, vol_rel, window=20, min_periods=12)
 
 
 @register_factor(

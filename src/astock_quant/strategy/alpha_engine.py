@@ -368,6 +368,7 @@ def _build_panel_matrices(
     pit_financials: list[dict[str, object]] | None = None,
     corporate_actions_by_code: dict[str, list[Any]] | None = None,
     earnings_forecasts: list[Any] | None = None,
+    needed_fundamental_fields: set[str] | None = None,
 ) -> tuple[FactorInputs, pd.DataFrame, pd.DataFrame, pd.DataFrame | None, pd.DataFrame, pd.DataFrame]:
     """Assemble aligned (T x N) panels and strictly causal pre-scoring tradability mask."""
     codes = [it.code for it in items]
@@ -380,7 +381,15 @@ def _build_panel_matrices(
         if df is None or df.empty:
             continue
         td_s = df["trade_date"]
-        td_list = [str(d) for d in td_s.to_numpy().tolist()]
+        pa_arr = getattr(td_s.array, "_pa_array", None)
+        if pa_arr is not None:
+            td_list = pa_arr.to_pylist()
+        else:
+            td_arr = td_s.to_numpy(copy=False)
+            if td_arr.dtype.kind == "O" or td_arr.dtype.kind == "U":
+                td_list = td_arr.tolist()
+            else:
+                td_list = td_arr.astype(str).tolist()
         all_dates_set.update(td_list)
         sym_payloads.append((col_idx, df, td_list))
 
@@ -396,9 +405,11 @@ def _build_panel_matrices(
         )
         return empty_inputs, empty_df, empty_df, None, empty_df, empty_df
 
-    dates_idx = sorted(all_dates_set)
+    dates_idx = sorted(str(d) for d in all_dates_set)
     n_dates = len(dates_idx)
-    date_to_row = {d: i for i, d in enumerate(dates_idx)}
+    idx_obj = pd.Index(dates_idx, name="trade_date")
+    col_obj = pd.Index(codes, name="code")
+    date_to_pos = {d: i for i, d in enumerate(dates_idx)}
 
     open_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
     high_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
@@ -410,29 +421,30 @@ def _build_panel_matrices(
     susp_arr = np.zeros((n_dates, n_codes), dtype=bool)
 
     for col_idx, df, td_list in sym_payloads:
-        row_idx = np.fromiter((date_to_row[d] for d in td_list), dtype=np.int64, count=len(td_list))
-        open_arr[row_idx, col_idx] = df["adj_open"].to_numpy(dtype=np.float64, copy=False)
-        high_arr[row_idx, col_idx] = df["adj_high"].to_numpy(dtype=np.float64, copy=False)
-        low_arr[row_idx, col_idx] = df["adj_low"].to_numpy(dtype=np.float64, copy=False)
-        c_vals = df["adj_close"].to_numpy(dtype=np.float64, copy=False)
+        row_idx = np.fromiter(map(date_to_pos.__getitem__, td_list), dtype=np.intp, count=len(td_list))
+        col_pos = {c: i for i, c in enumerate(df.columns)}
+        open_arr[row_idx, col_idx] = np.asarray(df._get_column_array(col_pos["adj_open"]), dtype=np.float64)
+        high_arr[row_idx, col_idx] = np.asarray(df._get_column_array(col_pos["adj_high"]), dtype=np.float64)
+        low_arr[row_idx, col_idx] = np.asarray(df._get_column_array(col_pos["adj_low"]), dtype=np.float64)
+        c_vals = np.asarray(df._get_column_array(col_pos["adj_close"]), dtype=np.float64)
         close_arr[row_idx, col_idx] = c_vals
-        if "raw_close" in df.columns:
-            raw_close_arr[row_idx, col_idx] = df["raw_close"].to_numpy(dtype=np.float64, copy=False)
+        rc_p = col_pos.get("raw_close")
+        if rc_p is not None:
+            raw_close_arr[row_idx, col_idx] = np.asarray(df._get_column_array(rc_p), dtype=np.float64)
         else:
             raw_close_arr[row_idx, col_idx] = c_vals
-        v_vals = df["volume"].to_numpy(dtype=np.float64, copy=False)
+        v_vals = np.asarray(df._get_column_array(col_pos["volume"]), dtype=np.float64)
         vol_arr[row_idx, col_idx] = np.where(np.isnan(v_vals), 0.0, v_vals)
-        a_vals = df["amount"].to_numpy(dtype=np.float64, copy=False)
+        a_vals = np.asarray(df._get_column_array(col_pos["amount"]), dtype=np.float64)
         amt_arr[row_idx, col_idx] = np.where(np.isnan(a_vals), 0.0, a_vals)
-        if "is_suspended" in df.columns:
-            s_vals = df["is_suspended"].to_numpy(copy=False)
+        sp_p = col_pos.get("is_suspended")
+        if sp_p is not None:
+            s_vals = np.asarray(df._get_column_array(sp_p))
             if s_vals.dtype == bool:
                 susp_arr[row_idx, col_idx] = s_vals
             else:
                 susp_arr[row_idx, col_idx] = np.nan_to_num(s_vals.astype(np.float64), nan=0.0) != 0.0
 
-    idx_obj = pd.Index(dates_idx, name="trade_date")
-    col_obj = pd.Index(codes, name="code")
     open_ = pd.DataFrame(open_arr, index=idx_obj, columns=col_obj)
     high = pd.DataFrame(high_arr, index=idx_obj, columns=col_obj)
     low = pd.DataFrame(low_arr, index=idx_obj, columns=col_obj)
@@ -447,8 +459,20 @@ def _build_panel_matrices(
     bar_count_per_sym = pd.DataFrame(bar_count_arr, index=idx_obj, columns=col_obj)
     min_bars = 20
     vm_arr = not_na_close & (close_arr > 0.0) & (~susp_arr) & (bar_count_arr >= min_bars)
-    adv20 = amount.rolling(window=20, min_periods=10).mean()
-    log_adv20 = np.log(adv20.clip(lower=1.0))
+
+    # Exact vectorized rolling(window=20, min_periods=10).mean() on NaN-free amt_arr
+    adv20_arr = np.full((n_dates, n_codes), np.nan, dtype=np.float64)
+    if n_dates >= 10:
+        cs = np.empty((n_dates + 1, n_codes), dtype=np.float64)
+        cs[0] = 0.0
+        np.cumsum(amt_arr, axis=0, out=cs[1:])
+        hi_init = min(19, n_dates)
+        if hi_init > 9:
+            denom = np.arange(10, hi_init + 1, dtype=np.float64)[:, None]
+            adv20_arr[9:hi_init] = cs[10 : hi_init + 1] / denom
+        if n_dates >= 20:
+            adv20_arr[19:] = (cs[20:] - cs[:-20]) * 0.05
+    log_adv20 = pd.DataFrame(np.log(np.maximum(adv20_arr, 1.0)), index=idx_obj, columns=col_obj)
 
     # Build optional log(float_mv) panel and apply pre-scoring causal filters
     equity_codes = [it.code for it in items if it.use_market_regime]
@@ -564,23 +588,22 @@ def _build_panel_matrices(
                 if np.any(fin_mv):
                     mv_arr[start_t:end_t, eq_col_idx[fin_mv]] = mv_vec[fin_mv][None, :]
 
-    valid_mask = pd.DataFrame(vm_arr, index=idx_obj, columns=col_obj)
-    mv_panel = pd.DataFrame(mv_arr, index=idx_obj, columns=col_obj)
-
     # Cross-sectional liquidity tail filter (only on large equity pools >= 30 symbols)
     if config is not None and len(equity_codes) >= 30:
         uni_cfg = getattr(config, "universe", None)
         liq_pct = float(getattr(uni_cfg, "liquidity_bottom_pct", 0.0)) if uni_cfg else 0.0
         min_amt = float(getattr(uni_cfg, "min_avg_daily_amount", 0.0)) if uni_cfg else 0.0
-        eq_adv = adv20[equity_codes]
-        eq_valid = valid_mask[equity_codes].copy()
+        eq_col_arr = np.array([code_to_col_idx[c] for c in equity_codes], dtype=np.int64)
+        eq_adv_arr = adv20_arr[:, eq_col_arr]
+        eq_valid_arr = vm_arr[:, eq_col_arr].copy()
         if min_amt > 0.0:
-            has_amt = (eq_adv.fillna(0.0) > 0.0).any(axis=1)
-            eq_valid = eq_valid & (~has_amt.to_numpy()[:, None] | (eq_adv >= min_amt))
+            has_amt = np.any(np.where(np.isnan(eq_adv_arr), 0.0, eq_adv_arr) > 0.0, axis=1)
+            eq_valid_arr &= (~has_amt[:, None]) | (eq_adv_arr >= min_amt)
         if 0.0 < liq_pct < 0.8:
-            q_cut = eq_adv.where(eq_valid).quantile(liq_pct, axis=1)
-            eq_valid = eq_valid & (q_cut.isna().to_numpy()[:, None] | (eq_adv >= q_cut.to_numpy()[:, None]))
-        valid_mask[equity_codes] = eq_valid
+            masked_adv = np.where(eq_valid_arr, eq_adv_arr, np.nan)
+            q_cut = pd.DataFrame(masked_adv).quantile(liq_pct, axis=1).to_numpy(dtype=np.float64)
+            eq_valid_arr &= np.isnan(q_cut)[:, None] | (eq_adv_arr >= q_cut[:, None])
+        vm_arr[:, eq_col_arr] = eq_valid_arr
 
     fundamentals: dict[str, pd.DataFrame] | None = None
     if pit_financials or corporate_actions_by_code or earnings_forecasts:
@@ -593,13 +616,40 @@ def _build_panel_matrices(
             raw_close=raw_close,
             corporate_actions_by_code=corporate_actions_by_code,
             earnings_forecasts=earnings_forecasts,
+            needed_fields=needed_fundamental_fields,
         )
         pit_log_mc = fundamentals.get("log_mkt_cap")
-        if pit_log_mc is not None and pit_log_mc.notna().any().any():
-            mv_panel = mv_panel.combine_first(pit_log_mc)
-            has_any_mv = True
+        if pit_log_mc is not None:
+            pit_mc_arr = pit_log_mc.to_numpy(dtype=np.float64, copy=False)
+            if np.any(np.isfinite(pit_mc_arr)):
+                fill_mask = np.isnan(mv_arr) & np.isfinite(pit_mc_arr)
+                if np.any(fill_mask):
+                    mv_arr[fill_mask] = pit_mc_arr[fill_mask]
+                has_any_mv = True
+    if (
+        config is not None
+        and bool(getattr(config.strategy, "enable_pit_financial_risk_mask", False))
+        and pit_financials
+        and equity_codes
+    ):
+        from astock_quant.data.fundamentals import build_pit_financial_risk_mask
 
-    log_float_mv = mv_panel if has_any_mv else None
+        list_dates_by_code = {
+            c: str(instruments_by_code[c].list_date or "")
+            for c in equity_codes
+            if instruments_by_code and c in instruments_by_code and instruments_by_code[c].list_date
+        }
+        risk_mask = build_pit_financial_risk_mask(
+            pit_financials,
+            dates=dates_idx,
+            codes=equity_codes,
+            list_dates_by_code=list_dates_by_code,
+        )
+        eq_col_arr = np.array([code_to_col_idx[c] for c in equity_codes], dtype=np.int64)
+        vm_arr[:, eq_col_arr] &= ~risk_mask.to_numpy(dtype=bool, copy=False)
+
+    valid_mask = pd.DataFrame(vm_arr, index=idx_obj, columns=col_obj)
+    log_float_mv = pd.DataFrame(mv_arr, index=idx_obj, columns=col_obj) if has_any_mv else None
 
     bench_ret1: pd.Series | None = None
     if benchmark_df is not None and not benchmark_df.empty:
@@ -635,7 +685,7 @@ class AlphaPanelOutput:
     atomic_z: dict[str, pd.DataFrame]
     weights_by_date: dict[str, dict[str, float]] = field(default_factory=dict)
     barra_panels: dict[str, pd.DataFrame] = field(default_factory=dict)
-    scoring_mode: str = "alpha_static"
+    scoring_mode: str = "alpha_static_pit"
     component_scores: dict[str, pd.DataFrame] = field(default_factory=dict)
     component_labels: dict[str, str] = field(default_factory=dict)
     feature_importance: dict[str, float] = field(default_factory=dict)
@@ -676,6 +726,7 @@ class AlphaEngine:
         defensive_codes: list[str],
         atomic_panels: dict[str, pd.DataFrame],
         ema_span: int,
+        scoring_mode: str = "legacy",
     ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
         """Time-series risk-adjusted trend score on [0, 100] for non-regime cross-asset ETFs."""
         dates = list(inputs.close.index)
@@ -684,21 +735,27 @@ class AlphaEngine:
             return empty, {fam: empty.copy() for fam in ALPHA_FAMILIES}
 
         c_def = inputs.close[defensive_codes]
-        ma20_def = c_def.rolling(window=20, min_periods=12).mean()
-        above_ma20 = c_def >= ma20_def
-
         sharpe = atomic_panels["sharpe_60d"][defensive_codes].fillna(0.0)
         er60 = atomic_panels["trend_er60"][defensive_codes].fillna(0.0)
         neg_skew = atomic_panels["neg_skew_60d"][defensive_codes].fillna(0.0)
-        rev10 = atomic_panels["rev_10d"][defensive_codes].fillna(0.0)
 
         tq_score = (50.0 + 30.0 * np.tanh(0.8 * sharpe) + 20.0 * np.clip(er60, -1.0, 1.0)).clip(0.0, 100.0)
         ts_score = (50.0 + 35.0 * np.tanh(0.6 * neg_skew)).clip(0.0, 100.0)
         vp_score = pd.DataFrame(50.0, index=dates, columns=defensive_codes, dtype=float)
-        pb_score = (50.0 + 30.0 * np.tanh(4.0 * rev10)).clip(0.0, 100.0)
 
-        raw_score = (0.55 * tq_score + 0.25 * ts_score + 0.20 * pb_score).clip(0.0, 100.0)
-        gated_score = raw_score.where(above_ma20, np.minimum(raw_score, 44.0))
+        if scoring_mode == "trend_ma60":
+            ma60_def = c_def.rolling(window=60, min_periods=30).mean()
+            above_ma = c_def >= ma60_def
+            pb_score = pd.DataFrame(50.0, index=dates, columns=defensive_codes, dtype=float)
+            raw_score = (0.70 * tq_score + 0.30 * ts_score).clip(0.0, 100.0)
+        else:
+            ma20_def = c_def.rolling(window=20, min_periods=12).mean()
+            above_ma = c_def >= ma20_def
+            rev10 = atomic_panels["rev_10d"][defensive_codes].fillna(0.0)
+            pb_score = (50.0 + 30.0 * np.tanh(4.0 * rev10)).clip(0.0, 100.0)
+            raw_score = (0.55 * tq_score + 0.25 * ts_score + 0.20 * pb_score).clip(0.0, 100.0)
+
+        gated_score = raw_score.where(above_ma, np.minimum(raw_score, 44.0))
         if ema_span > 1:
             gated_score = gated_score.ewm(span=ema_span, min_periods=1, adjust=False).mean()
         gated_score = gated_score.round(2)
@@ -726,14 +783,20 @@ class AlphaEngine:
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
         earnings_forecasts: list[Any] | None = None,
+        only_total_scores: bool = False,
     ) -> AlphaPanelOutput:
         requested_mode = scoring_mode or self.config.strategy.scoring_mode
-        eff_mode = requested_mode if ALPHA_MODEL_REGISTRY.has(requested_mode) else "alpha_static"
+        eff_mode = requested_mode if ALPHA_MODEL_REGISTRY.has(requested_mode) else "alpha_static_pit"
         eff_config = self.config.resolve_effective_config(eff_mode)
         model = ALPHA_MODEL_REGISTRY.create(eff_mode)
         model_spec = model.spec
         active_fams = _active_families(eff_config)
 
+        only_log_mc = (
+            "fundamental_quality" not in active_fams
+            and not model_spec.needs_all_factors
+            and earnings_forecasts is None
+        )
         inputs, valid_mask, log_adv20, log_float_mv, _, _ = _build_panel_matrices(
             items=items,
             bars_by_code=bars_by_code,
@@ -745,6 +808,7 @@ class AlphaEngine:
             pit_financials=pit_financials,
             corporate_actions_by_code=corporate_actions_by_code,
             earnings_forecasts=earnings_forecasts,
+            needed_fundamental_fields={"log_mkt_cap"} if only_log_mc else None,
         )
         dates = [str(d) for d in inputs.close.index]
         codes = [it.code for it in items]
@@ -811,6 +875,9 @@ class AlphaEngine:
 
         equity_codes = [it.code for it in items if it.use_market_regime]
         defensive_codes = [it.code for it in items if not it.use_market_regime]
+        code_to_col = {c: i for i, c in enumerate(codes)}
+        eq_col_idx = np.array([code_to_col[c] for c in equity_codes], dtype=np.int64)
+        def_col_idx = np.array([code_to_col[c] for c in defensive_codes], dtype=np.int64)
         ind_map: dict[str, str] = {}
         if instruments_by_code:
             for c, meta in instruments_by_code.items():
@@ -825,24 +892,25 @@ class AlphaEngine:
         )
         prior_w = _prior_weights(eff_config)
 
-        total_scores = pd.DataFrame(0.0, index=dates, columns=codes, dtype=float)
-        composite_z = pd.DataFrame(0.0, index=dates, columns=codes, dtype=float)
-        family_z: dict[str, pd.DataFrame] = {
-            fam: pd.DataFrame(0.0, index=dates, columns=codes, dtype=float)
-            for fam in active_fams
+        T_len, N_len = len(dates), len(codes)
+        total_scores_arr = np.zeros((T_len, N_len), dtype=np.float64)
+        composite_z_arr = np.zeros((T_len, N_len), dtype=np.float64)
+        family_z_arrs: dict[str, np.ndarray] = {
+            fam: np.zeros((T_len, N_len), dtype=np.float64) for fam in active_fams
         }
-        family_scores: dict[str, pd.DataFrame] = {
-            fam: pd.DataFrame(50.0, index=dates, columns=codes, dtype=float)
-            for fam in active_fams
+        family_scores_arrs: dict[str, np.ndarray] = {
+            fam: np.full((T_len, N_len), 50.0, dtype=np.float64) for fam in active_fams
         }
         atomic_z_out: dict[str, pd.DataFrame] = {}
         weights_by_date: dict[str, dict[str, float]] = {dt: dict(prior_w) for dt in dates}
         component_scores: dict[str, pd.DataFrame] = {}
         component_labels: dict[str, str] = dict(FAMILY_LABELS)
         feature_importance: dict[str, float] = {}
+        pending_extra_comps: dict[str, pd.DataFrame] = {}
 
         if equity_codes:
             eq_mask = valid_mask[equity_codes]
+            eq_mask_arr = eq_mask.to_numpy(dtype=bool, copy=False)
             eq_adv = log_adv20[equity_codes]
             eq_mv = log_float_mv[equity_codes] if (use_mv_neut and log_float_mv is not None) else None
             eq_close = inputs.close[equity_codes]
@@ -853,12 +921,16 @@ class AlphaEngine:
                     defensive_codes=equity_codes,
                     atomic_panels=atomic_raw,
                     ema_span=ema_span,
+                    scoring_mode=str(getattr(eff_config.strategy, "defensive_etf_scoring_mode", "legacy") or "legacy"),
                 )
-                total_scores[equity_codes] = eq_scores.where(eq_mask, 0.0)
+                total_scores_arr[:, eq_col_idx] = np.where(eq_mask_arr, eq_scores.to_numpy(dtype=np.float64, copy=False), 0.0)
                 for fam in ALPHA_FAMILIES:
-                    family_scores[fam][equity_codes] = eq_fam_scores[fam].where(eq_mask, 50.0)
-                    family_z[fam][equity_codes] = ((eq_fam_scores[fam] - 50.0) / 25.0).where(eq_mask, 0.0)
-                composite_z[equity_codes] = ((eq_scores - 50.0) / 25.0).where(eq_mask, 0.0)
+                    fs_a = eq_fam_scores[fam].to_numpy(dtype=np.float64, copy=False)
+                    family_scores_arrs[fam][:, eq_col_idx] = np.where(eq_mask_arr, fs_a, 50.0)
+                    family_z_arrs[fam][:, eq_col_idx] = np.where(eq_mask_arr, (fs_a - 50.0) / 25.0, 0.0)
+                composite_z_arr[:, eq_col_idx] = np.where(
+                    eq_mask_arr, (eq_scores.to_numpy(dtype=np.float64, copy=False) - 50.0) / 25.0, 0.0
+                )
             else:
                 eq_atomic_z: dict[str, pd.DataFrame] = {}
                 unique_active = {n for names in active_map.values() for n in names}
@@ -883,39 +955,82 @@ class AlphaEngine:
                     eff_neut = round(max(0.0, min(1.0, eff_neut)), 6)
                     neut_groups.setdefault(eff_neut, {})[f_name] = atomic_raw[f_name][equity_codes]
 
-                for eff_neut, group_panels in neut_groups.items():
-                    norm_batch = normalize_cross_section_panels_batch(
-                        group_panels,
-                        valid_mask=eq_mask,
-                        log_adv20=eq_adv,
-                        log_float_mv=eq_mv,
-                        industry_map=ind_map,
-                        neutralize_strength=eff_neut,
+                norm_cache_sig = ""
+                cached_norm: dict[str, pd.DataFrame] | None = None
+                if dataset_hash and cache_sig:
+                    uni_cfg = getattr(eff_config, "universe", None)
+                    strat_cfg = getattr(eff_config, "strategy", None)
+                    norm_sig_payload = "|".join(
+                        [
+                            "norm_v1",
+                            cache_sig,
+                            ",".join(f"{k}:{','.join(sorted(v.keys()))}" for k, v in sorted(neut_groups.items())),
+                            f"mv={int(use_mv_neut)}",
+                            f"pit={len(pit_snapshots) if pit_snapshots else 0}",
+                            f"st={len(security_status_history) if security_status_history else 0}",
+                            f"lp={float(getattr(uni_cfg, 'liquidity_bottom_pct', 0.0)) if uni_cfg else 0.0}",
+                            f"ma={float(getattr(uni_cfg, 'min_avg_daily_amount', 0.0)) if uni_cfg else 0.0}",
+                            f"ef={int(bool(getattr(uni_cfg, 'enable_fundamental_filter', True))) if uni_cfg else 1}",
+                            f"bs={int(bool(getattr(strat_cfg, 'block_st_buy', True))) if strat_cfg else 1}",
+                            f"ml={int(getattr(strat_cfg, 'min_listing_days', 0)) if strat_cfg else 0}",
+                            f"pfm={int(bool(getattr(strat_cfg, 'enable_pit_financial_risk_mask', False))) if strat_cfg else 0}",
+                        ]
                     )
-                    for f_name, norm_panel in norm_batch.items():
+                    norm_cache_sig = hashlib.sha256(norm_sig_payload.encode("utf-8")).hexdigest()[:24]
+                    maybe_norm = get_cached_factor_matrix(dataset_hash, norm_cache_sig)
+                    expected_norm_names = [fn for gp in neut_groups.values() for fn in gp.keys()]
+                    if isinstance(maybe_norm, dict) and all(fn in maybe_norm for fn in expected_norm_names):
+                        cached_norm = {fn: maybe_norm[fn] for fn in expected_norm_names}
+
+                if cached_norm is not None:
+                    for f_name, norm_panel in cached_norm.items():
                         eq_atomic_z[f_name] = norm_panel
                         if f_name in unique_active:
                             atomic_z_out[f_name] = norm_panel
+                else:
+                    for eff_neut, group_panels in neut_groups.items():
+                        norm_batch = normalize_cross_section_panels_batch(
+                            group_panels,
+                            valid_mask=eq_mask,
+                            log_adv20=eq_adv,
+                            log_float_mv=eq_mv,
+                            industry_map=ind_map,
+                            neutralize_strength=eff_neut,
+                        )
+                        for f_name, norm_panel in norm_batch.items():
+                            eq_atomic_z[f_name] = norm_panel
+                            if f_name in unique_active:
+                                atomic_z_out[f_name] = norm_panel
+                    if dataset_hash and norm_cache_sig and eq_atomic_z:
+                        set_cached_factor_matrix(dataset_hash, norm_cache_sig, dict(eq_atomic_z))
 
-                eq_family_z: dict[str, pd.DataFrame] = {}
+                fam_raw_batch: dict[str, pd.DataFrame] = {}
                 for fam in active_fams:
                     f_names = active_map[fam]
                     panels = [eq_atomic_z[n] for n in f_names if n in eq_atomic_z]
                     if not panels:
                         fam_raw = pd.DataFrame(0.0, index=dates, columns=equity_codes, dtype=float)
                     else:
-                        stacked = sum(p.fillna(0.0) for p in panels)
-                        cnt = sum(p.notna().astype(float) for p in panels).replace(0.0, np.nan)
-                        fam_raw = stacked / cnt
-                    fam_norm = normalize_cross_section_panel(
-                        fam_raw,
-                        valid_mask=eq_mask,
-                        log_adv20=None,
-                        industry_map=None,
-                        neutralize_strength=0.0,
-                    )
-                    eq_family_z[fam] = fam_norm
-                    family_z[fam][equity_codes] = fam_norm
+                        stacked_arr = np.zeros((T_len, len(equity_codes)), dtype=np.float64)
+                        cnt_arr = np.zeros((T_len, len(equity_codes)), dtype=np.float64)
+                        for p in panels:
+                            pa = p.to_numpy(dtype=np.float64, copy=False)
+                            ok = ~np.isnan(pa)
+                            stacked_arr += np.where(ok, pa, 0.0)
+                            cnt_arr += ok
+                        with np.errstate(divide="ignore", invalid="ignore"):
+                            fam_raw_arr = np.where(cnt_arr > 0.0, stacked_arr / cnt_arr, np.nan)
+                        fam_raw = pd.DataFrame(fam_raw_arr, index=dates, columns=equity_codes)
+                    fam_raw_batch[fam] = fam_raw
+                eq_family_z = normalize_cross_section_panels_batch(
+                    fam_raw_batch,
+                    valid_mask=eq_mask,
+                    log_adv20=None,
+                    industry_map=None,
+                    neutralize_strength=0.0,
+                )
+                for fam, fam_norm in eq_family_z.items():
+                    family_z_arrs[fam][:, eq_col_idx] = fam_norm.to_numpy(dtype=np.float64, copy=False)
 
                 ctx = AlphaContext(
                     dates=dates,
@@ -932,7 +1047,10 @@ class AlphaEngine:
                     neutralize_strength=neutralize_strength,
                 )
                 model_res = model.compute_equity_z(ctx)
-                eq_comp_raw = model_res.raw_composite_z.reindex(index=dates, columns=equity_codes)
+                if model_res.raw_composite_z.index.equals(dates) and list(model_res.raw_composite_z.columns) == equity_codes:
+                    eq_comp_raw = model_res.raw_composite_z
+                else:
+                    eq_comp_raw = model_res.raw_composite_z.reindex(index=dates, columns=equity_codes)
                 if model_res.weights_by_date:
                     weights_by_date = model_res.weights_by_date
                 if model_res.component_labels:
@@ -953,34 +1071,29 @@ class AlphaEngine:
                     eq_comp_smooth = eq_comp_z
 
                 eq_comp_smooth = eq_comp_smooth.where(eq_mask, np.nan)
-                composite_z[equity_codes] = eq_comp_smooth
+                composite_z_arr[:, eq_col_idx] = eq_comp_smooth.to_numpy(dtype=np.float64, copy=False)
                 calibrated_eq = ScoreCalibrator.calibrate(
                     eq_comp_smooth,
                     method=cal_method,
                     valid_mask=eq_mask,
                 )
-                total_scores[equity_codes] = calibrated_eq.where(eq_mask, 0.0)
+                total_scores_arr[:, eq_col_idx] = np.where(
+                    eq_mask_arr, calibrated_eq.to_numpy(dtype=np.float64, copy=False), 0.0
+                )
 
-                for fam in active_fams:
-                    fam_sm = (
-                        eq_family_z[fam].ewm(span=ema_span, min_periods=1, adjust=False).mean()
-                        if ema_span > 1
-                        else eq_family_z[fam]
-                    )
-                    family_scores[fam][equity_codes] = ScoreCalibrator.logistic(fam_sm.fillna(0.0)).where(
-                        eq_mask, 50.0
-                    )
+                if not only_total_scores:
+                    for fam in active_fams:
+                        fam_sm = (
+                            eq_family_z[fam].ewm(span=ema_span, min_periods=1, adjust=False).mean()
+                            if ema_span > 1
+                            else eq_family_z[fam]
+                        )
+                        log_arr = ScoreCalibrator.logistic(fam_sm.fillna(0.0)).to_numpy(dtype=np.float64, copy=False)
+                        family_scores_arrs[fam][:, eq_col_idx] = np.where(eq_mask_arr, log_arr, 50.0)
 
-                # Build generalized dynamic component score panels for any custom/extra dimensions
-                for comp_key, comp_z_df in (model_res.component_z or {}).items():
-                    if comp_key in family_scores:
-                        component_scores[comp_key] = family_scores[comp_key]
-                        continue
-                    c_aligned = comp_z_df.reindex(index=dates, columns=equity_codes)
-                    c_sm = c_aligned.ewm(span=ema_span, min_periods=1, adjust=False).mean() if ema_span > 1 else c_aligned
-                    full_panel = pd.DataFrame(50.0, index=dates, columns=codes, dtype=float)
-                    full_panel[equity_codes] = ScoreCalibrator.logistic(c_sm.fillna(0.0)).where(eq_mask, 50.0)
-                    component_scores[comp_key] = full_panel
+                    for comp_key, comp_z_df in (model_res.component_z or {}).items():
+                        if comp_key not in family_scores_arrs:
+                            pending_extra_comps[comp_key] = comp_z_df
 
         if defensive_codes:
             def_scores, def_fam_scores = self._score_defensive_etfs(
@@ -988,15 +1101,37 @@ class AlphaEngine:
                 defensive_codes=defensive_codes,
                 atomic_panels=atomic_raw,
                 ema_span=ema_span,
+                scoring_mode=str(getattr(eff_config.strategy, "defensive_etf_scoring_mode", "legacy") or "legacy"),
             )
-            def_mask = valid_mask[defensive_codes]
-            total_scores[defensive_codes] = def_scores.where(def_mask, 0.0)
+            def_mask_arr = valid_mask[defensive_codes].to_numpy(dtype=bool, copy=False)
+            def_scores_a = def_scores.to_numpy(dtype=np.float64, copy=False)
+            total_scores_arr[:, def_col_idx] = np.where(def_mask_arr, def_scores_a, 0.0)
             for fam in ALPHA_FAMILIES:
-                family_scores[fam][defensive_codes] = def_fam_scores[fam].where(def_mask, 50.0)
-                family_z[fam][defensive_codes] = ((def_fam_scores[fam] - 50.0) / 25.0).where(def_mask, 0.0)
-            composite_z[defensive_codes] = ((def_scores - 50.0) / 25.0).where(def_mask, 0.0)
+                dfs_a = def_fam_scores[fam].to_numpy(dtype=np.float64, copy=False)
+                family_scores_arrs[fam][:, def_col_idx] = np.where(def_mask_arr, dfs_a, 50.0)
+                family_z_arrs[fam][:, def_col_idx] = np.where(def_mask_arr, (dfs_a - 50.0) / 25.0, 0.0)
+            composite_z_arr[:, def_col_idx] = np.where(def_mask_arr, (def_scores_a - 50.0) / 25.0, 0.0)
 
-        if not component_scores:
+        total_scores = pd.DataFrame(total_scores_arr, index=dates, columns=codes)
+        composite_z = pd.DataFrame(composite_z_arr, index=dates, columns=codes)
+        family_z = {fam: pd.DataFrame(arr, index=dates, columns=codes) for fam, arr in family_z_arrs.items()}
+        family_scores = {fam: pd.DataFrame(arr, index=dates, columns=codes) for fam, arr in family_scores_arrs.items()}
+
+        if pending_extra_comps:
+            for comp_key, comp_z_df in pending_extra_comps.items():
+                c_aligned = comp_z_df.reindex(index=dates, columns=equity_codes)
+                c_sm = c_aligned.ewm(span=ema_span, min_periods=1, adjust=False).mean() if ema_span > 1 else c_aligned
+                full_arr = np.full((T_len, N_len), 50.0, dtype=np.float64)
+                full_arr[:, eq_col_idx] = np.where(
+                    eq_mask_arr,
+                    ScoreCalibrator.logistic(c_sm.fillna(0.0)).to_numpy(dtype=np.float64, copy=False),
+                    50.0,
+                )
+                component_scores[comp_key] = pd.DataFrame(full_arr, index=dates, columns=codes)
+            for fam in active_fams:
+                if fam not in component_scores:
+                    component_scores[fam] = family_scores[fam]
+        else:
             component_scores = {fam: family_scores[fam] for fam in active_fams}
 
         barra_panels: dict[str, pd.DataFrame] = {}

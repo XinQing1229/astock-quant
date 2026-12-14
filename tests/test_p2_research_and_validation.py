@@ -247,7 +247,7 @@ def test_p2_4_intraday_stop_path_and_execution_gap_comparison() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         enable_intraday_stop=False,
     )
     res_with_stop = engine.run(
@@ -256,7 +256,7 @@ def test_p2_4_intraday_stop_path_and_execution_gap_comparison() -> None:
         benchmark_df=bench_df,
         start_date=dates[68],
         initial_capital=200000.0,
-        fill_mode="close",
+        fill_mode="next_open",
         enable_intraday_stop=True,
     )
     intraday_sells = [t for t in res_with_stop.trades if "intraday_" in t.note]
@@ -274,10 +274,10 @@ def test_p2_4_intraday_stop_path_and_execution_gap_comparison() -> None:
     )
     assert len(gap_buy_check.rows) == 4
     assert {r.variant for r in gap_buy_check.rows} == {
-        "close (尾盘成交)",
-        "close + 盘中止损",
         "next_open (次日开盘)",
         "next_open + 盘中止损",
+        "next_vwap (次日均价)",
+        "next_vwap + 盘中止损",
     }
     assert gap_buy_check.summary != ""
 
@@ -337,7 +337,7 @@ def test_p2_3_walk_forward_expanding_and_rolling(tmp_path: Path) -> None:
         test_days=45,
         step_days=45,
         window_mode="expanding",
-        fill_mode="close",
+        fill_mode="next_open",
     )
     assert wf_exp.window_mode == "expanding"
     assert len(wf_exp.windows) >= 3

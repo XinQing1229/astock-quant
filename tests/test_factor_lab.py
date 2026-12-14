@@ -73,16 +73,6 @@ def test_factor_lab_outputs_rank_ic_corr_and_quantiles() -> None:
     }
     bench_df = _make_bars("SH000300", dates, drift=0.0005, vol=0.008, seed=99)
 
-    res_static = run_factor_research(
-        items=items,
-        bars_by_code=bars_by_code,
-        benchmark_dfs={"SH000300": bench_df, "SZ399006": bench_df},
-        config=cfg,
-        start_date=dates[65],
-        end_date=dates[-1],
-        scoring_mode="alpha_static",
-        include_zoo=True,
-    )
     res_pit = run_factor_research(
         items=items,
         bars_by_code=bars_by_code,
@@ -91,18 +81,18 @@ def test_factor_lab_outputs_rank_ic_corr_and_quantiles() -> None:
         start_date=dates[65],
         end_date=dates[-1],
         scoring_mode="alpha_static_pit",
+        include_zoo=True,
     )
 
-    assert res_static.scoring_mode == "alpha_static"
     assert res_pit.scoring_mode == "alpha_static_pit"
-    assert res_static.symbol_count == 5
-    assert res_static.sample_days > 30
-    assert len(res_static.factor_metrics) == 5 * 3  # 5 factors x 3 horizons (5, 10, 20)
-    assert len(res_static.zoo_metrics) >= 25
-    assert "barra_beta60" in res_static.barra_exposures
+    assert res_pit.symbol_count == 5
+    assert res_pit.sample_days > 30
+    assert len(res_pit.factor_metrics) == 5 * 3  # 5 factors x 3 horizons (5, 10, 20)
+    assert len(res_pit.zoo_metrics) >= 25
+    assert "barra_beta60" in res_pit.barra_exposures
 
     # 4x4 factor correlation matrix must be symmetric with 1.0 diagonal
-    corr = res_static.factor_correlation
+    corr = res_pit.factor_correlation
     assert set(corr.keys()) == {
         "trend_quality_score",
         "tail_stability_score",
@@ -116,16 +106,16 @@ def test_factor_lab_outputs_rank_ic_corr_and_quantiles() -> None:
             assert -1.0 <= corr[f1][f2] <= 1.0
 
     # Quantile returns populated for horizons 5, 10, 20
-    assert 20 in res_static.quantile_returns
-    q20 = res_static.quantile_returns[20]
+    assert 20 in res_pit.quantile_returns
+    q20 = res_pit.quantile_returns[20]
     assert {"Q1_low", "Q2_mid", "Q3_high", "spread_high_minus_low"}.issubset(q20.keys())
 
     # L0: Long-Only head excess buckets (top_1pct / top_2pct / top_k x 3 horizons) & structured gate
-    assert len(res_static.long_only_head) == 3 * 3
-    assert {b.bucket for b in res_static.long_only_head} == {"top_1pct", "top_2pct", "top_k"}
-    assert res_static.l0_gate is not None
-    assert res_static.l0_gate.primary_horizon == 10
-    assert res_static.l0_gate.head_bucket_used == "top_k"  # small 5-symbol pool falls back to top_k
+    assert len(res_pit.long_only_head) == 3 * 3
+    assert {b.bucket for b in res_pit.long_only_head} == {"top_1pct", "top_2pct", "top_k"}
+    assert res_pit.l0_gate is not None
+    assert res_pit.l0_gate.primary_horizon == 10
+    assert res_pit.l0_gate.head_bucket_used == "top_k"  # small 5-symbol pool falls back to top_k
 
 
 def test_long_only_head_buckets_math_and_l0_gate_rules() -> None:

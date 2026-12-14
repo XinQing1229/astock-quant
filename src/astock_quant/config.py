@@ -57,8 +57,15 @@ class MarketConfig(BaseModel):
     request_timeout_sec: float = Field(default=10.0, gt=0.0, le=120.0)
     request_delay_sec: float = Field(default=0.25, ge=0.0, le=30.0)
     history_provider_order: list[str] = Field(
-        default_factory=lambda: ["tencent", "akshare", "baostock"]
+        default_factory=lambda: ["hithink", "tencent", "akshare", "baostock"]
     )
+    realtime_provider_order: list[str] = Field(
+        default_factory=lambda: ["tencent", "sina", "hithink"]
+    )
+    hithink_base_url: str = "https://fuyao.aicubes.cn"
+    hithink_api_key: str = ""
+    hithink_dump_cache_dir: str = "data/cache/hithink"
+    hithink_dump_cache_ttl_sec: int = Field(default=14400, ge=60, le=86400)
     source_stickiness: bool = True
     cooldown_ttl_sec: int = Field(default=600, ge=0, le=86400)
     sync_max_workers: int = Field(default=8, ge=1, le=32)
@@ -143,13 +150,22 @@ class StrategyConfig(BaseModel):
     no_average_down_pnl: float = -0.03
     rebalance_deadband: float = Field(default=0.06, ge=0.0, le=1.0)
     etf_rebalance_deadband: float | None = Field(default=None, ge=0.0, le=1.0)
+    etf_min_avg_daily_amount: float | None = Field(default=None, ge=0.0)
+    defensive_etf_scoring_mode: Literal["legacy", "trend_ma60"] = "legacy"
+    enable_pit_financial_risk_mask: bool = False
+    missing_fundamental_penalty: float = Field(default=0.0, ge=-3.0, le=0.0)
+    enable_same_day_defensive_takeover: bool = False
+    same_day_defensive_min_freed_weight: float = Field(default=0.15, ge=0.0, le=1.0)
+    enable_right_side_early_refill: bool = False
+    right_side_refill_min_score_jump: float = Field(default=0.25, ge=0.0, le=1.0)
+    right_side_refill_min_gap: float = Field(default=0.20, ge=0.0, le=1.0)
     deleverage_deadband: float = Field(default=0.10, ge=0.0, le=1.0)
     trim_deadband: float = Field(default=0.03, ge=0.0, le=1.0)
     enable_single_weight_trim: bool = True
     enable_style_bucket_caps: bool = True
     max_correlated_cluster_mult: float = Field(default=1.25, gt=0.0)
     max_industry_weight: float = Field(default=0.30, gt=0.0, le=1.0)
-    max_positions: int = Field(default=8, ge=1)
+    max_positions: int = Field(default=5, ge=1)
     max_positions_per_industry: int = Field(default=2, ge=1)
     enable_rank_hysteresis: bool = True
     enter_rank_top_k: int = Field(default=12, ge=1)
@@ -297,7 +313,7 @@ class AppConfig(BaseModel):
     def get_account_config(self, account: str) -> AccountConfig:
         if account in self.accounts:
             return self.accounts[account]
-        default_cap = 200000.0 if account == "paper" else 100000.0
+        default_cap = 100000.0
         return AccountConfig(label=account, initial_capital=default_cap)
 
     def resolve_effective_config(self, scoring_mode: str | None = None) -> AppConfig:

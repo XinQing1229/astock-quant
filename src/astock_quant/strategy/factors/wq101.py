@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from astock_quant.strategy.factors.registry import FactorInputs, register_factor
+from astock_quant.strategy.factors.registry import FactorInputs, fast_rolling_corr_df, register_factor
 
 
 @register_factor(
@@ -28,7 +28,7 @@ def calc_wq012_s20(inputs: FactorInputs) -> pd.DataFrame:
     description="WQ Alpha#006平滑版：-corr(open, volume, 20)",
 )
 def calc_wq006_open_vol20(inputs: FactorInputs) -> pd.DataFrame:
-    return -inputs.open_.rolling(window=20, min_periods=12).corr(inputs.volume)
+    return -fast_rolling_corr_df(inputs.open_, inputs.volume, window=20, min_periods=12)
 
 
 @register_factor(

@@ -488,7 +488,7 @@ def test_p2_1_layered_attribution_backtest() -> None:
     assert layered.layers[1].total_fees == pytest.approx(0.0)
     assert layered.risk_attribution is not None
     assert layered.l1_l2_gate is not None
-    assert layered.l1_l2_gate.fill_mode == "close"
+    assert layered.l1_l2_gate.fill_mode == "next_open"
 
 
 def test_l1_l2_gate_rules_and_fail_closed_blocks() -> None:
@@ -750,8 +750,8 @@ def test_l3_gate_rules_and_fail_closed_blocks() -> None:
         scoring_mode="alpha_static_pit",
         rows=[
             ExecutionGapRow(
-                variant="close",
-                fill_mode="close",
+                variant="next_vwap",
+                fill_mode="next_vwap",
                 intraday_stop=False,
                 total_return=0.60,
                 annual_return=0.125,

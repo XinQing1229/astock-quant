@@ -30,8 +30,8 @@ class TestDualAccountIsolation:
         paper_sum = ledger.get_account_summary("paper", {})
         alt_sum = ledger.get_account_summary("paper_alt", {})
 
-        assert paper_sum.initial_capital == 200000.0
-        assert paper_sum.cash == 200000.0
+        assert paper_sum.initial_capital == 100000.0
+        assert paper_sum.cash == 100000.0
         assert alt_sum.initial_capital == 100000.0
         assert alt_sum.cash == 100000.0
 
@@ -219,7 +219,7 @@ class TestImportCorporateActionAndNav:
             shares=10000,
             avg_cost=6.0,
             entry_date="2026-02-20",
-            set_cash=140000.0,
+            set_cash=40000.0,
             entry_atr=0.12,
             peak_price=6.2,
         )
@@ -233,12 +233,12 @@ class TestImportCorporateActionAndNav:
         assert ledger.db.get_position("paper", "SH518880").peak_price == 6.5
 
         summary = ledger.get_account_summary("paper", {"SH518880": 6.6})
-        assert summary.cash == 140000.0
+        assert summary.cash == 40000.0
         assert summary.market_value == 66000.0
-        assert summary.total_equity == 206000.0
+        assert summary.total_equity == 106000.0
         assert summary.total_pnl == 6000.0
-        assert summary.total_pnl_pct == pytest.approx(0.03)
-        assert summary.position_ratio == pytest.approx(66000.0 / 206000.0)
+        assert summary.total_pnl_pct == pytest.approx(0.06)
+        assert summary.position_ratio == pytest.approx(66000.0 / 106000.0)
         assert summary.positions[0].unrealized_pnl == 6000.0
         assert summary.positions[0].unrealized_pnl_pct == pytest.approx(0.10)
 
@@ -289,26 +289,26 @@ class TestImportCorporateActionAndNav:
             code="510300",
             name="沪深300ETF",
             asset_type=AssetType.ETF,
-            shares=25000,
+            shares=10000,
             avg_cost=4.0,
             entry_date="2026-03-01",
-            set_cash=100000.0,
+            set_cash=60000.0,
         )
         ledger.record_nav_snapshot("paper", "2026-03-02", {"SH510300": 4.2})
         ledger.record_nav_snapshot("paper", "2026-03-03", {"SH510300": 4.4})
 
         nav_df = ledger.db.list_nav("paper")
         assert len(nav_df) == 2
-        assert nav_df.iloc[0]["total_equity"] == 205000.0
-        assert nav_df.iloc[0]["daily_return"] == pytest.approx(5000.0 / 200000.0)
-        assert nav_df.iloc[1]["total_equity"] == 210000.0
-        assert nav_df.iloc[1]["daily_return"] == pytest.approx(5000.0 / 205000.0)
+        assert nav_df.iloc[0]["total_equity"] == 102000.0
+        assert nav_df.iloc[0]["daily_return"] == pytest.approx(2000.0 / 100000.0)
+        assert nav_df.iloc[1]["total_equity"] == 104000.0
+        assert nav_df.iloc[1]["daily_return"] == pytest.approx(2000.0 / 102000.0)
 
         ledger.adjust_cash("paper", 120000.0)
         assert ledger.db.get_account("paper")["cash"] == 120000.0
 
         ledger.reset_account("paper")
         reset_sum = ledger.get_account_summary("paper", {})
-        assert reset_sum.cash == 200000.0
+        assert reset_sum.cash == 100000.0
         assert reset_sum.positions == []
         assert ledger.db.list_nav("paper").empty

@@ -90,16 +90,16 @@ def _make_synthetic_universe(n_syms: int = 16, n_days: int = 140) -> tuple[list[
 
 def test_builtin_models_registered_in_single_source_of_truth() -> None:
     names = ALPHA_MODEL_REGISTRY.all_names()
-    assert "alpha_static" in names
+    assert "alpha_static" not in names
     assert "alpha_static_pit" in names
     assert "alpha_ml" in names
     assert "alpha_icir" not in names
 
     labels = ALPHA_MODEL_REGISTRY.labels_map()
-    assert "alpha_static" in labels
+    assert "alpha_static_pit" in labels
     assert "alpha_ml" in labels
     assert ALPHA_MODEL_REGISTRY.get_spec("alpha_ml").needs_all_factors is True
-    assert ALPHA_MODEL_REGISTRY.get_spec("alpha_static").needs_all_factors is False
+    assert ALPHA_MODEL_REGISTRY.get_spec("alpha_static_pit").needs_all_factors is False
 
 
 def test_custom_alpha_model_plugin_and_dynamic_components() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 
 import pandas as pd
@@ -94,6 +95,28 @@ def _format_deadband_reason(deadband: float) -> str:
     return f"调仓幅度低于{pct_str}防抖阈值，维持持仓省手续费"
 
 
+@dataclass(slots=True)
+class _FastRiskEvent:
+    trade_date: str
+    code: str
+    rule_name: str
+    action_taken: str
+    ref_price: float = 0.0
+    notional_amount: float = 0.0
+    detail: str = ""
+
+    def model_dump(self) -> dict[str, object]:
+        return {
+            "trade_date": self.trade_date,
+            "code": self.code,
+            "rule_name": self.rule_name,
+            "action_taken": self.action_taken,
+            "ref_price": self.ref_price,
+            "notional_amount": self.notional_amount,
+            "detail": self.detail,
+        }
+
+
 def _record_risk_event(
     risk_events: list[RiskEventRecord] | None,
     *,
@@ -110,7 +133,7 @@ def _record_risk_event(
         return
     if fast_construct:
         risk_events.append(
-            RiskEventRecord.model_construct(
+            _FastRiskEvent(
                 trade_date=trade_date,
                 code=code,
                 rule_name=rule_name,
@@ -118,7 +141,7 @@ def _record_risk_event(
                 ref_price=round(float(ref_price), 4),
                 notional_amount=round(float(notional_amount), 2),
                 detail=detail,
-            )
+            )  # type: ignore[arg-type]
         )
         return
     risk_events.append(
@@ -251,6 +274,7 @@ def allocate_orders(
     quotes: dict[str, RealtimeQuote] | None = None,
     executable_only: bool = False,
     is_rebalance_day: bool = True,
+    early_refill_triggered: bool = False,
     position_held_days: dict[str, int] | None = None,
     protected_codes: set[str] | None = None,
     rank_map_override: dict[str, int] | None = None,
@@ -762,6 +786,7 @@ def allocate_orders(
                 )
 
     # ---------- Step 1.5: Style Bucket & Primary Regime De-leveraging ----------
+    deleverage_freed_weight = 0.0
     if style_by_bm:
         bucket_groups: dict[str, list[Position]] = {}
         bucket_regimes: dict[str, RegimeStatus] = {}
@@ -862,6 +887,7 @@ def allocate_orders(
                 )
                 bucket_excess = max(0.0, bucket_excess - sold_weight)
                 sell_weight_used += sold_weight
+                deleverage_freed_weight += sold_weight
                 _record_risk_event(
                     risk_events,
                     trade_date=(sig.trade_date if sig is not None else "") or event_trade_date,
@@ -949,6 +975,7 @@ def allocate_orders(
             )
             excess = max(0.0, excess - sold_weight)
             sell_weight_used += sold_weight
+            deleverage_freed_weight += sold_weight
             _record_risk_event(
                 risk_events,
                 trade_date=(sig.trade_date if sig is not None else "") or event_trade_date,
@@ -1047,6 +1074,7 @@ def allocate_orders(
                     )
                     vol_excess = max(0.0, vol_excess - sold_weight)
                     sell_weight_used += sold_weight
+                    deleverage_freed_weight += sold_weight
                     _record_risk_event(
                         risk_events,
                         trade_date=(sig.trade_date if sig is not None else "") or event_trade_date,
@@ -1059,13 +1087,20 @@ def allocate_orders(
                     )
 
     # ---------- Step 1.55: Symmetric defensive sleeve rebalance trim ----------
+    allow_equity_buy = bool(is_rebalance_day or early_refill_triggered)
+    same_day_def_active = (
+        (not allow_equity_buy)
+        and bool(getattr(config.strategy, "enable_same_day_defensive_takeover", False))
+        and (deleverage_freed_weight >= float(getattr(config.strategy, "same_day_defensive_min_freed_weight", 0.15)))
+    )
+    allow_defensive_buy = bool(allow_equity_buy or same_day_def_active)
     has_equity_signals = (
         bool(has_equity_signals_override)
         if has_equity_signals_override is not None
         else any(s.use_market_regime for s in signals)
     )
     if (
-        is_rebalance_day
+        allow_equity_buy
         and has_equity_signals
         and not (drawdown_guard is not None and drawdown_guard.halt_new_buys)
         and total_equity > 0.0
@@ -1243,7 +1278,11 @@ def allocate_orders(
             post_sell_weights[sig.code] = current_weight
             post_sell_use_regime[sig.code] = bool(sig.use_market_regime)
 
-        if is_rebalance_day and sig.action == SignalAction.BUY and sig.risk.can_buy_today:
+        if (
+            ((sig.use_market_regime and allow_equity_buy) or ((not sig.use_market_regime) and allow_defensive_buy))
+            and sig.action == SignalAction.BUY
+            and sig.risk.can_buy_today
+        ):
             if sig.code in protected_set:
                 prot_msg = "脱池保护态持仓：禁止新增买入或加仓，仅允许风控止损/减仓退出"
                 if not fast_mode:
@@ -1906,6 +1945,11 @@ def allocate_orders(
     max_daily_turnover = max(0.0, float(config.strategy.max_daily_turnover))
     # Enforce strict two-sided daily turnover cap: sell_weight_used + buy_weight_used <= max_daily_turnover
     remaining_buy_turnover = max(0.0, max_daily_turnover - sell_weight_used)
+    if same_day_def_active:
+        remaining_buy_turnover = max(
+            remaining_buy_turnover,
+            min(deleverage_freed_weight, remaining_defensive_budget),
+        )
 
     active_weights: dict[str, float] = {
         code: w for code, w in post_sell_weights.items() if w > 1e-9

@@ -90,14 +90,122 @@ class ResearchServiceMixin:
         bench_df = style_benchmark_dfs.get(primary_bench, pd.DataFrame())
         bars_by_code = {it.code: all_bars.get(it.code, pd.DataFrame()) for it in items}
         ca_batch = self.db.list_corporate_actions_batch(item_codes)
-        corporate_actions_by_code = {
-            item.code: (
-                {a.ex_date: a for a in ca_batch[item.code]}
-                if ca_batch.get(item.code)
-                else self._get_merged_corporate_actions(item.code, bars_by_code[item.code])
+        missing_ca_codes = [item.code for item in items if not ca_batch.get(item.code)]
+        sync_states_batch = (
+            self.db.get_sync_states_batch(missing_ca_codes) if missing_ca_codes else {}
+        )
+        from astock_quant.data.corporate_actions import (
+            infer_corporate_actions_from_bars,
+            merge_corporate_actions,
+        )
+
+        corporate_actions_by_code: dict[str, dict[str, CorporateAction]] = {}
+        need_infer_codes: list[str] = []
+        for item in items:
+            code = item.code
+            stored = ca_batch.get(code)
+            if stored:
+                corporate_actions_by_code[code] = {a.ex_date: a for a in stored}
+            else:
+                sync_st = sync_states_batch.get(code)
+                if sync_st is not None and sync_st.status == "ok":
+                    corporate_actions_by_code[code] = {}
+                else:
+                    df_bar = bars_by_code[code]
+                    if df_bar.empty:
+                        corporate_actions_by_code[code] = {}
+                    else:
+                        need_infer_codes.append(code)
+
+        if need_infer_codes:
+            import os
+            import pickle
+            import sys
+            import threading
+
+            use_fork_ca = (
+                os.name == "posix"
+                and hasattr(os, "fork")
+                and len(need_infer_codes) >= 24
+                and threading.active_count() == 1
+                and "lightgbm" not in sys.modules
+                and os.environ.get("ASTOCK_DISABLE_FORK_NORM") != "1"
             )
-            for item in items
-        }
+            inferred_results: dict[str, list[CorporateAction]] | None = None
+            if use_fork_ca:
+                n_w = min(8, max(2, (os.cpu_count() or 4) - 2))
+                buckets: list[list[str]] = [[] for _ in range(n_w)]
+                for idx_c, c in enumerate(need_infer_codes):
+                    buckets[idx_c % n_w].append(c)
+                buckets = [b for b in buckets if b]
+                pipes: list[tuple[int, int]] = []
+                pids: list[int] = []
+                try:
+                    for b in buckets[:-1]:
+                        r_fd, w_fd = os.pipe()
+                        pid = os.fork()
+                        if pid == 0:
+                            os.close(r_fd)
+                            try:
+                                part = {c: infer_corporate_actions_from_bars(c, bars_by_code[c]) for c in b}
+                                payload = pickle.dumps(part, protocol=pickle.HIGHEST_PROTOCOL)
+                                with os.fdopen(w_fd, "wb") as wf:
+                                    wf.write(payload)
+                                os._exit(0)
+                            except BaseException:
+                                try:
+                                    os.close(w_fd)
+                                except OSError:
+                                    pass
+                                os._exit(1)
+                        os.close(w_fd)
+                        pipes.append((pid, r_fd))
+                        pids.append(pid)
+                    merged_inf: dict[str, list[CorporateAction]] = {
+                        c: infer_corporate_actions_from_bars(c, bars_by_code[c]) for c in buckets[-1]
+                    }
+                    ok_all = True
+                    for pid, r_fd in pipes:
+                        with os.fdopen(r_fd, "rb") as rf:
+                            raw_bytes = rf.read()
+                        _, st = os.waitpid(pid, 0)
+                        if st == 0 and raw_bytes:
+                            merged_inf.update(pickle.loads(raw_bytes))
+                        else:
+                            ok_all = False
+                    pids.clear()
+                    if ok_all:
+                        inferred_results = merged_inf
+                except Exception:
+                    inferred_results = None
+                finally:
+                    for pid in pids:
+                        try:
+                            os.waitpid(pid, 0)
+                        except ChildProcessError:
+                            pass
+
+            if inferred_results is None:
+                for code in need_infer_codes:
+                    inferred = infer_corporate_actions_from_bars(code, bars_by_code[code])
+                    corporate_actions_by_code[code] = merge_corporate_actions(inferred, [])
+            else:
+                from astock_quant.data.corporate_actions import _INFER_CA_CACHE
+
+                for code in need_infer_codes:
+                    inferred = inferred_results.get(code, [])
+                    corporate_actions_by_code[code] = merge_corporate_actions(inferred, [])
+                    # Populate parent process cache so engine._infer_actions_map hits cache
+                    df_bar = bars_by_code[code]
+                    if len(df_bar) >= 2:
+                        rc_a = df_bar["raw_close"].to_numpy(dtype=float, copy=False)
+                        ac_a = df_bar["adj_close"].to_numpy(dtype=float, copy=False)
+                        td_a = df_bar["trade_date"].to_numpy()
+                        ck = (
+                            code, True, len(df_bar), str(td_a[0]), str(td_a[-1]),
+                            float(rc_a[0]), float(rc_a[-1]), float(ac_a[0]), float(ac_a[-1]),
+                        )
+                        _INFER_CA_CACHE[ck] = list(inferred)
         instruments_by_code = self.db.get_instruments_batch(item_codes)
         fee_cfg: FeeConfig = self.ledger.get_account_fees(account_for_fees)
         capital = (
@@ -259,7 +367,7 @@ class ResearchServiceMixin:
         start_date: str | None = None,
         end_date: str | None = None,
         initial_capital: float | None = None,
-        fill_mode: str = "close",
+        fill_mode: str = "next_open",
         profile_name: str | None = None,
         account_for_fees: str = "paper",
         codes: list[str] | None = None,
@@ -289,7 +397,7 @@ class ResearchServiceMixin:
         start_date: str | None = None,
         end_date: str | None = None,
         initial_capital: float | None = None,
-        fill_mode: str = "close",
+        fill_mode: str = "next_open",
         profile_name: str | None = None,
         account_for_fees: str = "paper",
         codes: list[str] | None = None,
@@ -320,7 +428,7 @@ class ResearchServiceMixin:
         start_date: str | None = None,
         end_date: str | None = None,
         initial_capital: float | None = None,
-        fill_mode: str = "close",
+        fill_mode: str = "next_open",
         profile_name: str | None = None,
         account_for_fees: str = "paper",
         codes: list[str] | None = None,
@@ -406,7 +514,7 @@ class ResearchServiceMixin:
         step_days: int = 126,
         window_mode: str = "expanding",
         initial_capital: float | None = None,
-        fill_mode: str = "close",
+        fill_mode: str = "next_open",
         profile_name: str | None = None,
         account_for_fees: str = "paper",
         codes: list[str] | None = None,
@@ -448,7 +556,7 @@ class ResearchServiceMixin:
         start_date: str | None = None,
         end_date: str | None = None,
         initial_capital: float | None = None,
-        fill_mode: str = "close",
+        fill_mode: str = "next_open",
         profile_name: str | None = None,
         account_for_fees: str = "paper",
         scoring_mode: str | None = None,
@@ -729,3 +837,231 @@ class ResearchServiceMixin:
 
     def delete_experiment(self, exp_id: int) -> bool:
         return self.db.delete_experiment(exp_id)
+
+    # ---------- Strategy Evaluation System (Phase 1 & Phase 2) ----------
+
+    def run_cscv_pbo(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "next_open",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        scoring_mode: str | None = None,
+        codes: list[str] | None = None,
+        use_pit_snapshots: bool = True,
+        n_splits: int = 8,
+        max_combinations: int = 1000,
+    ) -> Any:
+        """Phase 1.1: Run CSCV / Probability of Backtest Overfitting (PBO) audit."""
+        from astock_quant.research.evaluation import run_cscv_pbo_backtest
+
+        ctx = self._prepare_backtest_context(
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            profile_name=profile_name,
+            account_for_fees=account_for_fees,
+            codes=codes,
+            use_pit_snapshots=use_pit_snapshots,
+            scoring_mode=scoring_mode,
+            empty_error_msg="自选池为空，无法运行 CSCV/PBO 过拟合检验。",
+        )
+        return run_cscv_pbo_backtest(
+            self._make_backtest_engine(),
+            **ctx,
+            fill_mode=fill_mode,
+            scoring_mode=scoring_mode,
+            n_splits=n_splits,
+            max_combinations=max_combinations,
+        )
+
+    def run_capacity_estimation(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "next_open",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        scoring_mode: str | None = None,
+        codes: list[str] | None = None,
+        use_pit_snapshots: bool = True,
+        capital_tiers: list[float] | tuple[float, ...] | None = None,
+        impact_coeff: float = 0.5,
+        max_adv_participation_limit: float = 0.10,
+    ) -> Any:
+        """Phase 1.2: Estimate square-root market impact drag and capital capacity ceiling."""
+        from astock_quant.research.evaluation import estimate_strategy_capacity
+
+        ctx = self._prepare_backtest_context(
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            profile_name=profile_name,
+            account_for_fees=account_for_fees,
+            codes=codes,
+            use_pit_snapshots=use_pit_snapshots,
+            scoring_mode=scoring_mode,
+            empty_error_msg="自选池为空，无法运行策略容量与冲击成本估算。",
+        )
+        res = self._make_backtest_engine().run(
+            **ctx,
+            fill_mode=fill_mode,
+            scoring_mode=scoring_mode,
+        )
+        return estimate_strategy_capacity(
+            res,
+            ctx["bars_by_code"],
+            capital_tiers=capital_tiers,
+            impact_coeff=impact_coeff,
+            max_adv_participation_limit=max_adv_participation_limit,
+        )
+
+    def run_multi_strategy_evaluation(
+        self,
+        *,
+        strategy_keys: list[str] | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        initial_capital: float | None = None,
+        fill_mode: str = "next_open",
+        profile_name: str | None = None,
+        account_for_fees: str = "paper",
+        codes: list[str] | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> Any:
+        """Phase 2.1: Evaluate multi-strategy correlation, tail correlation, marginal alpha & weights."""
+        from astock_quant.research.evaluation import evaluate_multi_strategy_portfolio
+
+        all_models, model_labels = self.list_alpha_models(factor_lab_only=False)
+        keys = [str(k).strip() for k in (strategy_keys or all_models) if str(k).strip()]
+        keys = list(dict.fromkeys(keys))
+        if len(keys) < 2:
+            raise ValueError("多策略评估至少需要 2 个不同的策略标识（例如 alpha_static_pit 与 alpha_ml）。")
+
+        results_map: dict[str, BacktestResult] = {}
+        if set(keys) == {"alpha_static_pit", "alpha_ml"} and len(keys) == 2:
+            res_pit, res_ml = self.compare_scoring_modes(
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                fill_mode=fill_mode,
+                profile_name=profile_name,
+                account_for_fees=account_for_fees,
+                codes=codes,
+                use_pit_snapshots=use_pit_snapshots,
+            )
+            results_map["alpha_static_pit"] = res_pit
+            results_map["alpha_ml"] = res_ml
+            ordered_results = {k: results_map[k] for k in keys}
+        else:
+            ordered_results = {}
+            for sk in keys:
+                ordered_results[sk] = self.run_backtest(
+                    start_date=start_date,
+                    end_date=end_date,
+                    initial_capital=initial_capital,
+                    fill_mode=fill_mode,
+                    profile_name=profile_name,
+                    account_for_fees=account_for_fees,
+                    codes=codes,
+                    scoring_mode=sk,
+                    use_pit_snapshots=use_pit_snapshots,
+                )
+
+        return evaluate_multi_strategy_portfolio(
+            ordered_results,
+            labels=model_labels,
+        )
+
+    def run_paper_drift_monitor(
+        self,
+        *,
+        account: str = "paper",
+        start_date: str | None = None,
+        end_date: str | None = None,
+        fill_mode: str = "next_open",
+        profile_name: str | None = None,
+        scoring_mode: str | None = None,
+        use_pit_snapshots: bool = True,
+    ) -> Any:
+        """Phase 2.2: Compare paper account NAV against shadow next_open backtest for drift & decay."""
+        from astock_quant.models import PaperDriftMonitorResult
+        from astock_quant.research.evaluation import evaluate_paper_drift_and_decay
+
+        acct_row = self.db.get_account(account)
+        if acct_row is None:
+            raise ValueError(f"模拟盘账户不存在: {account!r}")
+
+        eff_strategy = (
+            scoring_mode
+            or acct_row.get("strategy_key")
+            or self.config.strategy.scoring_mode
+        )
+        eff_profile = (
+            profile_name
+            or acct_row.get("profile_name")
+            or self.config.strategy.active_profile
+        )
+        assumed_slip_bps = float(self.config.backtest.slippage_rate) * 10000.0
+
+        nav_df = self.db.list_nav(account)
+        if nav_df is not None and not nav_df.empty:
+            nav_df = nav_df.copy()
+            nav_df["trade_date"] = nav_df["trade_date"].astype(str)
+            if start_date:
+                nav_df = nav_df[nav_df["trade_date"] >= start_date]
+            if end_date:
+                nav_df = nav_df[nav_df["trade_date"] <= end_date]
+
+        if nav_df is None or len(nav_df) < 2:
+            return PaperDriftMonitorResult(
+                account=account,
+                strategy_key=str(eff_strategy),
+                profile_name=str(eff_profile),
+                fill_mode=fill_mode,
+                aligned_days=0 if nav_df is None else len(nav_df),
+                assumed_slippage_bps=round(assumed_slip_bps, 2),
+                status="INSUFFICIENT_DATA",
+                summary=f"模拟盘账户 {account} 净值记录不足 2 个交易日，暂无法计算实盘漂移。",
+            )
+
+        eff_start = str(nav_df["trade_date"].iloc[0])
+        eff_end = str(nav_df["trade_date"].iloc[-1])
+        init_cap = float(acct_row.get("initial_capital") or nav_df["total_equity"].iloc[0] or 100000.0)
+
+        shadow_bt = self.run_backtest(
+            start_date=eff_start,
+            end_date=eff_end,
+            initial_capital=init_cap,
+            fill_mode=fill_mode,
+            profile_name=str(eff_profile),
+            account_for_fees=account,
+            scoring_mode=str(eff_strategy),
+            use_pit_snapshots=use_pit_snapshots,
+        )
+
+        shortfall = None
+        if hasattr(self, "compute_execution_shortfall"):
+            try:
+                shortfall = self.compute_execution_shortfall(
+                    account=account,
+                    start_date=eff_start,
+                    end_date=eff_end,
+                    mode=None,
+                )
+            except Exception:
+                shortfall = None
+
+        return evaluate_paper_drift_and_decay(
+            account=account,
+            strategy_key=str(eff_strategy),
+            profile_name=str(eff_profile),
+            fill_mode=fill_mode,
+            paper_nav_df=nav_df,
+            shadow_backtest=shadow_bt,
+            shortfall_report=shortfall,
+            assumed_slippage_bps=assumed_slip_bps,
+        )

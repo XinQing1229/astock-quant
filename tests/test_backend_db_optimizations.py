@@ -119,14 +119,14 @@ def test_p1_list_pending_corporate_actions_public_service_and_route(tmp_path: Pa
     svc = QuantService(config=infra, db_path=db_path)
     svc.init_workspace(seed_watchlist=False)
 
-    svc.db.upsert_bars([_make_bar("SH600519", "2026-12-08", 1500.0)])
+    svc.db.upsert_bars([_make_bar("SH600519", "2026-12-08", 500.0)])
     svc.record_trade(
         account="paper",
         trade_date="2026-12-01",
         code="SH600519",
         side=OrderSide.BUY,
         shares=100,
-        price=1500.0,
+        price=500.0,
         name="贵州茅台",
         _skip_auto_backup=True,
     )

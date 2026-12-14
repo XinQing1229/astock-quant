@@ -55,7 +55,10 @@ from astock_quant.portfolio.risk_model import (
 from astock_quant.strategy.bootstrap import bootstrap_strategies
 from astock_quant.strategy.models import ALPHA_MODEL_REGISTRY
 from astock_quant.strategy.pipeline import DecisionPipeline
-from astock_quant.strategy.rebalance import resolve_rebalance_day_live
+from astock_quant.strategy.rebalance import (
+    resolve_rebalance_day_live,
+    should_trigger_right_side_refill,
+)
 from astock_quant.strategy.regime import compute_market_breadth_series
 from astock_quant.strategy.scorer import build_signal_result
 
@@ -652,6 +655,7 @@ class DecisionServiceMixin:
             float(getattr(eff_config.strategy.weights, "fundamental_quality", 0.0)) > 0.0
             or bool(getattr(eff_config.universe, "use_float_mv_neutralize", False))
             or eff_config.strategy.scoring_mode == "alpha_ml"
+            or bool(getattr(eff_config.strategy, "enable_pit_financial_risk_mask", False))
         )
         if need_pit_fin and hasattr(self.db, "list_pit_financials"):
             loaded_pit = self.db.list_pit_financials(codes=[it.code for it in scoring_items])
@@ -877,6 +881,47 @@ class DecisionServiceMixin:
             enable_continuous=bool(getattr(eff_config.strategy, "enable_continuous_regime", True)),
         )
         regime = regime.model_copy(update={"is_rebalance_day": is_rebal_day})
+        early_refill_triggered = False
+        if (
+            bool(getattr(eff_config.strategy, "enable_right_side_early_refill", False))
+            and not is_rebal_day
+            and bench_dfs
+        ):
+            prev_bench_dfs = {
+                k: v.iloc[:-5]
+                for k, v in bench_dfs.items()
+                if v is not None and len(v) > 5
+            }
+            if primary_bench in prev_bench_dfs:
+                prev_reg, _ = pipeline.evaluate_style_regimes(
+                    benchmark_dfs=prev_bench_dfs,
+                    profile=effective_profile,
+                    primary_benchmark=primary_bench,
+                    style_weights=style_weights or None,
+                    enable_continuous=bool(getattr(eff_config.strategy, "enable_continuous_regime", True)),
+                )
+                item_use_map = {it.code: bool(it.use_market_regime) for it in items}
+                held_eq_w = (
+                    sum(
+                        p.market_value
+                        for p in summary.positions
+                        if item_use_map.get(p.code, True)
+                    ) / float(summary.total_equity)
+                    if float(summary.total_equity) > 0.0
+                    else 0.0
+                )
+                early_refill_triggered = should_trigger_right_side_refill(
+                    enabled=True,
+                    is_rebalance_day=is_rebal_day,
+                    current_regime_score=float(regime.continuous_score),
+                    prev_5d_regime_score=float(prev_reg.continuous_score),
+                    target_equity_exposure=float(regime.max_total_exposure),
+                    held_equity_weight=held_eq_w,
+                    is_crash=(regime.regime == MarketRegime.CRASH),
+                    drawdown_halted=bool(drawdown_guard is not None and drawdown_guard.halt_new_buys),
+                    min_score_jump=float(getattr(eff_config.strategy, "right_side_refill_min_score_jump", 0.25)),
+                    min_gap=float(getattr(eff_config.strategy, "right_side_refill_min_gap", 0.20)),
+                )
 
         cal_date_set_all: list[str] = []
         if pos_map:
@@ -1096,6 +1141,7 @@ class DecisionServiceMixin:
             max_order_notionals=max_order_notionals or None,
             quotes=quotes if (mode == "preclose" and quotes) else None,
             is_rebalance_day=is_rebal_day,
+            early_refill_triggered=early_refill_triggered,
             position_held_days=position_held_days,
             protected_codes=protected_codes or None,
         )

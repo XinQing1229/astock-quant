@@ -84,3 +84,31 @@ def resolve_rebalance_day_backtest(
     if rebal_freq == "biweekly":
         return days_since >= max(8, eff_interval * 2)
     return days_since >= eff_interval
+
+
+def should_trigger_right_side_refill(
+    *,
+    enabled: bool,
+    is_rebalance_day: bool,
+    current_regime_score: float,
+    prev_5d_regime_score: float | None,
+    target_equity_exposure: float,
+    held_equity_weight: float,
+    is_crash: bool,
+    drawdown_halted: bool,
+    min_score_jump: float = 0.25,
+    min_gap: float = 0.20,
+) -> bool:
+    """Pure causal rule for right-side early equity refill on non-rebalance days.
+
+    Shared by live decision_service and backtest engine so both behave identically.
+    Triggers when market regime recovers sharply (+min_score_jump in 5 trading days)
+    while current equity weight lags target exposure by at least min_gap.
+    """
+    if not enabled or is_rebalance_day or is_crash or drawdown_halted:
+        return False
+    if prev_5d_regime_score is None:
+        return False
+    score_jump = float(current_regime_score) - float(prev_5d_regime_score)
+    exposure_gap = float(target_equity_exposure) - float(held_equity_weight)
+    return (score_jump >= float(min_score_jump)) and (exposure_gap >= float(min_gap))

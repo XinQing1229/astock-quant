@@ -178,7 +178,7 @@ class LedgerServiceMixin:
         *,
         account: str,
         label: str,
-        initial_capital: float = 200000.0,
+        initial_capital: float = 100000.0,
         strategy_key: str | None = None,
         release_id: int | None = None,
         profile_name: str | None = None,

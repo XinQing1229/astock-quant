@@ -612,6 +612,7 @@ def audit_database_quality(
                 SELECT COUNT(*) FROM daily_bars
                 WHERE code NOT LIKE 'SH000%' AND code NOT LIKE 'SZ399%'
                   AND volume > 0 AND amount > 0 AND raw_low > 0 AND raw_high > 0
+                  AND ABS(amount - volume * 100.0 * raw_close) > 100.0
                   AND (
                       (amount / (volume * 100.0)) < raw_low * 0.98
                       OR (amount / (volume * 100.0)) > raw_high * 1.02
