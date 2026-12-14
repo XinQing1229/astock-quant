@@ -10,7 +10,7 @@ import threading
 from bisect import bisect_left, bisect_right
 from itertools import repeat
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -807,6 +807,187 @@ class _PreparedBacktestData:
     score_cache_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
+@dataclass(frozen=True)
+class _PreparedRunParams:
+    """Shared parameters for parallel backtest variant runs."""
+
+    items: list[WatchlistItem]
+    prepared: _PreparedBacktestData
+    start_date: str
+    end_date: str | None
+    initial_capital: float
+    fill_mode: str
+    profile_name: str
+    profile: RiskProfile
+    fee_config: FeeConfig
+    scoring_mode: str | None = None
+    instruments_by_code: dict[str, InstrumentMeta] | None = None
+    enable_intraday_stop: bool | None = None
+    pit_snapshots: dict[str, dict[str, UniverseSnapshotRow]] | None = None
+    pit_financials: list[dict[str, object]] | None = None
+    earnings_forecasts: list[Any] | None = None
+
+
+def _build_pit_status_lookup(
+    status_history: list[SecurityStatusRecord] | None,
+):
+    """Build a fast (code, trade_date) -> status_type lookup closure."""
+    status_records_by_code: dict[str, list[SecurityStatusRecord]] = {}
+    if status_history:
+        for rec in status_history:
+            status_records_by_code.setdefault(rec.code, []).append(rec)
+        for recs in status_records_by_code.values():
+            recs.sort(key=lambda r: (str(r.effective_from), str(r.updated_at)))
+
+    def _pit_status_on(code: str, td: str) -> str | None:
+        recs = status_records_by_code.get(code)
+        if not recs:
+            return None
+        td_s = str(td)[:10]
+        for rec in reversed(recs):
+            eff_from = str(rec.effective_from or "")[:10]
+            eff_to = str(rec.effective_to or "9999-12-31")[:10]
+            if eff_from <= td_s <= eff_to:
+                return str(rec.status_type or "").upper()
+        return None
+
+    return status_records_by_code, _pit_status_on
+
+
+def _compute_fast_pretrade_stats(
+    fast_pretrade_days: list[tuple[int, np.ndarray, float]],
+    calendar: list[str],
+    items: list[WatchlistItem],
+    pre_bars: dict[str, Any] | None,
+    *,
+    horizon_days: int = 10,
+) -> dict[str, dict[str, Any]]:
+    """Compute vectorized pretrade-gate attribution stats over blocked buy days."""
+    cal_last_idx = len(calendar) - 1
+    trig_cnt = 0
+    tot_not = 0.0
+    eval_c_parts: list[np.ndarray] = []
+    eval_i_parts: list[np.ndarray] = []
+    eval_n_parts: list[np.ndarray] = []
+    for d_cidx, b_arr, b_not in fast_pretrade_days:
+        n_b = len(b_arr)
+        trig_cnt += n_b
+        b_not_pos = max(0.0, float(b_not))
+        tot_not += b_not_pos * n_b
+        if d_cidx + horizon_days <= cal_last_idx:
+            eval_c_parts.append(np.full(n_b, d_cidx, dtype=np.int32))
+            eval_i_parts.append(b_arr)
+            eval_n_parts.append(np.full(n_b, b_not_pos, dtype=float))
+
+    eval_cnt = 0
+    avoided_amt = 0.0
+    missed_amt = 0.0
+    win_cnt = 0
+    if eval_i_parts and pre_bars:
+        ev_c = np.concatenate(eval_c_parts)
+        ev_i = np.concatenate(eval_i_parts)
+        ev_n = np.concatenate(eval_n_parts)
+        order = np.argsort(ev_i, kind="mergesort")
+        ev_i = ev_i[order]
+        ev_c = ev_c[order]
+        ev_n = ev_n[order]
+        uniq_items, split_idx = np.unique(ev_i, return_index=True)
+        cal_np = np.asarray(calendar, dtype=str)
+        n_u = len(uniq_items)
+        for u_pos in range(n_u):
+            i_idx = int(uniq_items[u_pos])
+            s_p = int(split_idx[u_pos])
+            e_p = int(split_idx[u_pos + 1]) if u_pos + 1 < n_u else len(ev_i)
+            sym_entry = pre_bars.get(items[i_idx].code)
+            if sym_entry is None:
+                continue
+            sym_dates, sym_prices, _ = sym_entry
+            sym_last_idx = len(sym_dates) - 1
+            if sym_last_idx <= 0:
+                continue
+            sd_np = np.asarray(sym_dates, dtype=str)
+            c_sl = ev_c[s_p:e_p]
+            n_sl = ev_n[s_p:e_p]
+            t_dates = cal_np[c_sl]
+            s_idx = np.searchsorted(sd_np, t_dates)
+            valid = (s_idx < sym_last_idx) & (sd_np[np.minimum(s_idx, sym_last_idx)] == t_dates)
+            if not np.any(valid):
+                continue
+            s_idx = s_idx[valid]
+            c_v = c_sl[valid]
+            n_v = n_sl[valid]
+            tgt_dates = cal_np[c_v + horizon_days]
+            f_idx = np.searchsorted(sd_np, tgt_dates, side="right") - 1
+            valid2 = f_idx > s_idx
+            if not np.any(valid2):
+                continue
+            px_np = np.asarray(sym_prices, dtype=float)
+            p0 = px_np[s_idx[valid2]]
+            pf = px_np[f_idx[valid2]]
+            nv = n_v[valid2]
+            fwd_ret = (pf / p0) - 1.0
+            eval_cnt += len(fwd_ret)
+            neg = fwd_ret < 0.0
+            pos = fwd_ret > 0.0
+            if np.any(neg):
+                avoided_amt += float(np.sum(nv[neg] * (-fwd_ret[neg])))
+                win_cnt += int(np.count_nonzero(neg))
+            if np.any(pos):
+                missed_amt += float(np.sum(nv[pos] * fwd_ret[pos]))
+
+    return {
+        "PRETRADE_GATE": {
+            "trigger_count": trig_cnt,
+            "total_notional": tot_not,
+            "evaluated_count": eval_cnt,
+            "avoided_loss_amount": avoided_amt,
+            "missed_gain_amount": missed_amt,
+            "win_count": win_cnt,
+        }
+    }
+
+
+def _compute_is_oos_metrics(
+    equity_curve: list[dict[str, Any]],
+    trades: list[BacktestTrade],
+    initial_capital: float,
+    split_idx: int,
+    corporate_actions: dict[str, dict[str, CorporateAction]],
+) -> tuple[Any, Any]:
+    """Split equity curve and trades at `split_idx` and compute IS/OOS metrics."""
+    is_curve = equity_curve[:split_idx]
+    oos_curve = equity_curve[split_idx:]
+    split_date = is_curve[-1]["trade_date"]
+    boundary_pt = equity_curve[split_idx - 1]
+
+    is_trades = [tr for tr in trades if tr.trade_date <= split_date]
+    oos_trades = [tr for tr in trades if tr.trade_date > split_date]
+
+    def _rel_ret(end_pt: dict[str, Any], base_pt: dict[str, Any], key: str) -> float:
+        base_val = float(base_pt[key])
+        return (float(end_pt[key]) / base_val) - 1.0 if base_val > 0.0 else 0.0
+
+    in_sample_metrics = compute_backtest_metrics(
+        equity_curve=is_curve,
+        trades=is_trades,
+        initial_capital=initial_capital,
+        benchmark_return=_rel_ret(is_curve[-1], is_curve[0], "benchmark_nav"),
+        buy_and_hold_return=_rel_ret(is_curve[-1], is_curve[0], "buy_hold_nav"),
+        ma20_baseline_return=_rel_ret(is_curve[-1], is_curve[0], "ma20_nav"),
+        corporate_actions_by_code=corporate_actions,
+    )
+    out_of_sample_metrics = compute_backtest_metrics(
+        equity_curve=oos_curve,
+        trades=oos_trades,
+        initial_capital=float(boundary_pt["equity"]),
+        benchmark_return=_rel_ret(oos_curve[-1], boundary_pt, "benchmark_nav"),
+        buy_and_hold_return=_rel_ret(oos_curve[-1], boundary_pt, "buy_hold_nav"),
+        ma20_baseline_return=_rel_ret(oos_curve[-1], boundary_pt, "ma20_nav"),
+        corporate_actions_by_code=corporate_actions,
+    )
+    return in_sample_metrics, out_of_sample_metrics
+
+
 class BacktestEngine:
     """Strictly causal day-by-day A-share backtesting engine (zero lookahead)."""
 
@@ -815,10 +996,12 @@ class BacktestEngine:
         config: AppConfig,
         *,
         security_status_history: list[SecurityStatusRecord] | None = None,
+        industry_history: list[dict[str, str]] | None = None,
         dataset_hash: str | None = None,
     ) -> None:
         self.config = config
         self._default_security_status_history = list(security_status_history) if security_status_history else None
+        self._default_industry_history = list(industry_history) if industry_history else None
         self._default_dataset_hash = dataset_hash
 
     def _prepare_data(
@@ -1075,15 +1258,22 @@ class BacktestEngine:
         dataset_hash: str | None = None,
         pit_financials: list[dict[str, object]] | None = None,
         earnings_forecasts: list[Any] | None = None,
+        industry_history: list[dict[str, str]] | None = None,
     ) -> dict[str, np.ndarray]:
         cfg = eff_config or self.config.resolve_effective_config(scoring_mode)
         w = cfg.strategy.weights
+        eff_industry_history = (
+            industry_history
+            if industry_history is not None
+            else self._default_industry_history
+        )
         pit_key = (
             (len(pit_snapshots), max(pit_snapshots.keys()))
             if pit_snapshots
             else None
         )
         status_key = len(security_status_history) if security_status_history else 0
+        ih_key = len(eff_industry_history) if eff_industry_history else 0
         pit_fin_key = len(pit_financials) if pit_financials else 0
         ef_key = len(earnings_forecasts) if earnings_forecasts else 0
         fam_neut_key = tuple(
@@ -1123,6 +1313,7 @@ class BacktestEngine:
             bool(getattr(uni_cfg, "use_float_mv_neutralize", True)) if uni_cfg else True,
             pit_key,
             status_key,
+            ih_key,
             pit_fin_key,
             ef_key,
             bool(getattr(cfg.strategy, "enable_pit_financial_risk_mask", False)),
@@ -1170,6 +1361,7 @@ class BacktestEngine:
                 pit_financials=pit_financials,
                 corporate_actions_by_code=ca_lists,
                 earnings_forecasts=earnings_forecasts,
+                industry_history=eff_industry_history,
                 only_total_scores=True,
             )
             ts_df = panel.total_scores
@@ -1404,6 +1596,7 @@ class BacktestEngine:
         pending_sell_ttl_days: int | None = None,
         slippage_override: float | None = None,
         config_override: AppConfig | None = None,
+        industry_history: list[dict[str, str]] | None = None,
     ) -> BacktestResult:
         if fill_mode not in ("next_open", "next_vwap"):
             raise ValueError(f"Unsupported fill_mode: {fill_mode!r}; expected 'next_open' or 'next_vwap'")
@@ -1419,24 +1612,7 @@ class BacktestEngine:
             else self._default_security_status_history
         )
         eff_dataset_hash = dataset_hash if dataset_hash is not None else self._default_dataset_hash
-        status_records_by_code: dict[str, list[SecurityStatusRecord]] = {}
-        if eff_status_history:
-            for rec in eff_status_history:
-                status_records_by_code.setdefault(rec.code, []).append(rec)
-            for recs in status_records_by_code.values():
-                recs.sort(key=lambda r: (str(r.effective_from), str(r.updated_at)))
-
-        def _pit_status_on(code: str, td: str) -> str | None:
-            recs = status_records_by_code.get(code)
-            if not recs:
-                return None
-            td_s = str(td)[:10]
-            for rec in reversed(recs):
-                eff_from = str(rec.effective_from or "")[:10]
-                eff_to = str(rec.effective_to or "9999-12-31")[:10]
-                if eff_from <= td_s <= eff_to:
-                    return str(rec.status_type or "").upper()
-            return None
+        status_records_by_code, _pit_status_on = _build_pit_status_lookup(eff_status_history)
 
         calendar = prepared.calendar
         if not calendar:
@@ -1520,6 +1696,7 @@ class BacktestEngine:
             dataset_hash=eff_dataset_hash,
             pit_financials=pit_financials,
             earnings_forecasts=earnings_forecasts,
+            industry_history=industry_history,
         )
 
         bench_nav, bh_nav, ma20_nav = self._build_comparison_curves(
@@ -3547,151 +3724,27 @@ class BacktestEngine:
         out_of_sample_metrics: BacktestMetrics | None = None
         if len(equity_curve) >= 60:
             split_idx = int(len(equity_curve) * 0.6)
-            is_curve = equity_curve[:split_idx]
-            oos_curve = equity_curve[split_idx:]
-            split_date = is_curve[-1]["trade_date"]
-            boundary_pt = equity_curve[split_idx - 1]
-
-            is_trades = [tr for tr in trades if tr.trade_date <= split_date]
-            oos_trades = [tr for tr in trades if tr.trade_date > split_date]
-
-            is_bench_ret = (
-                (is_curve[-1]["benchmark_nav"] / is_curve[0]["benchmark_nav"]) - 1.0
-                if is_curve[0]["benchmark_nav"] > 0.0
-                else 0.0
-            )
-            is_bh_ret = (
-                (is_curve[-1]["buy_hold_nav"] / is_curve[0]["buy_hold_nav"]) - 1.0
-                if is_curve[0]["buy_hold_nav"] > 0.0
-                else 0.0
-            )
-            is_ma20_ret = (
-                (is_curve[-1]["ma20_nav"] / is_curve[0]["ma20_nav"]) - 1.0
-                if is_curve[0]["ma20_nav"] > 0.0
-                else 0.0
-            )
-            in_sample_metrics = compute_backtest_metrics(
-                equity_curve=is_curve,
-                trades=is_trades,
+            in_sample_metrics, out_of_sample_metrics = _compute_is_oos_metrics(
+                equity_curve=equity_curve,
+                trades=trades,
                 initial_capital=initial_capital,
-                benchmark_return=is_bench_ret,
-                buy_and_hold_return=is_bh_ret,
-                ma20_baseline_return=is_ma20_ret,
-                corporate_actions_by_code=prepared.corporate_actions,
-            )
-
-            oos_init_cap = float(boundary_pt["equity"])
-            oos_bench_ret = (
-                (oos_curve[-1]["benchmark_nav"] / boundary_pt["benchmark_nav"]) - 1.0
-                if boundary_pt["benchmark_nav"] > 0.0
-                else 0.0
-            )
-            oos_bh_ret = (
-                (oos_curve[-1]["buy_hold_nav"] / boundary_pt["buy_hold_nav"]) - 1.0
-                if boundary_pt["buy_hold_nav"] > 0.0
-                else 0.0
-            )
-            oos_ma20_ret = (
-                (oos_curve[-1]["ma20_nav"] / boundary_pt["ma20_nav"]) - 1.0
-                if boundary_pt["ma20_nav"] > 0.0
-                else 0.0
-            )
-            out_of_sample_metrics = compute_backtest_metrics(
-                equity_curve=oos_curve,
-                trades=oos_trades,
-                initial_capital=oos_init_cap,
-                benchmark_return=oos_bench_ret,
-                buy_and_hold_return=oos_bh_ret,
-                ma20_baseline_return=oos_ma20_ret,
-                corporate_actions_by_code=prepared.corporate_actions,
+                split_idx=split_idx,
+                corporate_actions=prepared.corporate_actions,
             )
 
         regime_breakdown = compute_regime_breakdown(equity_curve)
         stress_scenarios = compute_stress_scenarios(equity_curve)
-        extra_risk_stats: dict[str, dict[str, Any]] | None = None
-        if fast_pretrade_days:
-            eff_horizon = 10
-            cal_last_idx = n_days - 1
-            pre_bars = prepared.preindexed_risk_bars
-            trig_cnt = 0
-            tot_not = 0.0
-            eval_c_parts: list[np.ndarray] = []
-            eval_i_parts: list[np.ndarray] = []
-            eval_n_parts: list[np.ndarray] = []
-            for d_cidx, b_arr, b_not in fast_pretrade_days:
-                n_b = len(b_arr)
-                trig_cnt += n_b
-                b_not_pos = max(0.0, float(b_not))
-                tot_not += b_not_pos * n_b
-                if d_cidx + eff_horizon <= cal_last_idx:
-                    eval_c_parts.append(np.full(n_b, d_cidx, dtype=np.int32))
-                    eval_i_parts.append(b_arr)
-                    eval_n_parts.append(np.full(n_b, b_not_pos, dtype=float))
-            eval_cnt = 0
-            avoided_amt = 0.0
-            missed_amt = 0.0
-            win_cnt = 0
-            if eval_i_parts and pre_bars:
-                ev_c = np.concatenate(eval_c_parts)
-                ev_i = np.concatenate(eval_i_parts)
-                ev_n = np.concatenate(eval_n_parts)
-                order = np.argsort(ev_i, kind="mergesort")
-                ev_i = ev_i[order]
-                ev_c = ev_c[order]
-                ev_n = ev_n[order]
-                uniq_items, split_idx = np.unique(ev_i, return_index=True)
-                cal_np = np.asarray(calendar, dtype=str)
-                n_u = len(uniq_items)
-                for u_pos in range(n_u):
-                    i_idx = int(uniq_items[u_pos])
-                    s_p = int(split_idx[u_pos])
-                    e_p = int(split_idx[u_pos + 1]) if u_pos + 1 < n_u else len(ev_i)
-                    sym_entry = pre_bars.get(items[i_idx].code)
-                    if sym_entry is None:
-                        continue
-                    sym_dates, sym_prices, _ = sym_entry
-                    sym_last_idx = len(sym_dates) - 1
-                    if sym_last_idx <= 0:
-                        continue
-                    sd_np = np.asarray(sym_dates, dtype=str)
-                    c_sl = ev_c[s_p:e_p]
-                    n_sl = ev_n[s_p:e_p]
-                    t_dates = cal_np[c_sl]
-                    s_idx = np.searchsorted(sd_np, t_dates)
-                    valid = (s_idx < sym_last_idx) & (sd_np[np.minimum(s_idx, sym_last_idx)] == t_dates)
-                    if not np.any(valid):
-                        continue
-                    s_idx = s_idx[valid]
-                    c_v = c_sl[valid]
-                    n_v = n_sl[valid]
-                    tgt_dates = cal_np[c_v + eff_horizon]
-                    f_idx = np.searchsorted(sd_np, tgt_dates, side="right") - 1
-                    valid2 = f_idx > s_idx
-                    if not np.any(valid2):
-                        continue
-                    px_np = np.asarray(sym_prices, dtype=float)
-                    p0 = px_np[s_idx[valid2]]
-                    pf = px_np[f_idx[valid2]]
-                    nv = n_v[valid2]
-                    fwd_ret = (pf / p0) - 1.0
-                    eval_cnt += len(fwd_ret)
-                    neg = fwd_ret < 0.0
-                    pos = fwd_ret > 0.0
-                    if np.any(neg):
-                        avoided_amt += float(np.sum(nv[neg] * (-fwd_ret[neg])))
-                        win_cnt += int(np.count_nonzero(neg))
-                    if np.any(pos):
-                        missed_amt += float(np.sum(nv[pos] * fwd_ret[pos]))
-            extra_risk_stats = {
-                "PRETRADE_GATE": {
-                    "trigger_count": trig_cnt,
-                    "total_notional": tot_not,
-                    "evaluated_count": eval_cnt,
-                    "avoided_loss_amount": avoided_amt,
-                    "missed_gain_amount": missed_amt,
-                    "win_count": win_cnt,
-                }
-            }
+        extra_risk_stats = (
+            _compute_fast_pretrade_stats(
+                fast_pretrade_days,
+                calendar,
+                items,
+                prepared.preindexed_risk_bars,
+                horizon_days=10,
+            )
+            if fast_pretrade_days
+            else None
+        )
         risk_attribution = compute_risk_attribution(
             events=risk_events,
             bars_by_code=prepared.symbol_dfs,
@@ -3797,6 +3850,26 @@ class BacktestEngine:
             pending_sell_ttl_days=pending_sell_ttl_days,
         )
 
+    def _run_prepared_with(self, params: _PreparedRunParams, **overrides: Any) -> BacktestResult:
+        eff = replace(params, **overrides) if overrides else params
+        return self._run_prepared(
+            items=eff.items,
+            prepared=eff.prepared,
+            start_date=eff.start_date,
+            end_date=eff.end_date,
+            initial_capital=eff.initial_capital,
+            fill_mode=eff.fill_mode,
+            profile_name=eff.profile_name,
+            profile=eff.profile,
+            fee_config=eff.fee_config,
+            scoring_mode=eff.scoring_mode,
+            instruments_by_code=eff.instruments_by_code,
+            enable_intraday_stop=eff.enable_intraday_stop,
+            pit_snapshots=eff.pit_snapshots,
+            pit_financials=eff.pit_financials,
+            earnings_forecasts=eff.earnings_forecasts,
+        )
+
     def compare_scoring_modes(
         self,
         items: list[WatchlistItem],
@@ -3831,27 +3904,24 @@ class BacktestEngine:
             style_benchmark_dfs=style_benchmark_dfs,
             corporate_actions_by_code=corporate_actions_by_code,
         )
-        def _run_mode(s_mode: str) -> BacktestResult:
-            return self._run_prepared(
-                items=items,
-                prepared=prepared,
-                start_date=start_date,
-                end_date=end_date,
-                initial_capital=initial_capital,
-                fill_mode=fill_mode,
-                profile_name=profile_name,
-                profile=profile,
-                fee_config=effective_fees,
-                scoring_mode=s_mode,
-                instruments_by_code=instruments_by_code,
-                enable_intraday_stop=enable_intraday_stop,
-                pit_snapshots=pit_snapshots,
-                pit_financials=pit_financials,
-                earnings_forecasts=earnings_forecasts,
-            )
-
+        base_params = _PreparedRunParams(
+            items=items,
+            prepared=prepared,
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            fill_mode=fill_mode,
+            profile_name=profile_name,
+            profile=profile,
+            fee_config=effective_fees,
+            instruments_by_code=instruments_by_code,
+            enable_intraday_stop=enable_intraday_stop,
+            pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
+        )
         res_pit, res_ml = _run_parallel_backtests(
-            _run_mode,
+            lambda s_mode: self._run_prepared_with(base_params, scoring_mode=s_mode),
             [("alpha_static_pit",), ("alpha_ml",)],
             max_workers=2,
         )
@@ -3906,27 +3976,25 @@ class BacktestEngine:
                 earnings_forecasts=earnings_forecasts,
             )
 
-        def _run_fill(f_mode: str) -> BacktestResult:
-            return self._run_prepared(
-                items=items,
-                prepared=prepared,
-                start_date=start_date,
-                end_date=end_date,
-                initial_capital=initial_capital,
-                fill_mode=f_mode,
-                profile_name=profile_name,
-                profile=profile,
-                fee_config=effective_fees,
-                scoring_mode=eff_mode,
-                instruments_by_code=instruments_by_code,
-                enable_intraday_stop=enable_intraday_stop,
-                pit_snapshots=pit_snapshots,
-                pit_financials=pit_financials,
-                earnings_forecasts=earnings_forecasts,
-            )
-
+        base_params = _PreparedRunParams(
+            items=items,
+            prepared=prepared,
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            fill_mode="next_open",
+            profile_name=profile_name,
+            profile=profile,
+            fee_config=effective_fees,
+            scoring_mode=eff_mode,
+            instruments_by_code=instruments_by_code,
+            enable_intraday_stop=enable_intraday_stop,
+            pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
+        )
         res_open, res_vwap = _run_parallel_backtests(
-            _run_fill,
+            lambda f_mode: self._run_prepared_with(base_params, fill_mode=f_mode),
             [("next_open",), ("next_vwap",)],
             max_workers=2,
         )
@@ -3985,27 +4053,28 @@ class BacktestEngine:
             ("next_vwap + 盘中止损", "next_vwap", True),
         ]
 
-        def _run_variant(f_mode: str, intra_stop: bool) -> BacktestResult:
-            return self._run_prepared(
-                items=items,
-                prepared=prepared,
-                start_date=start_date,
-                end_date=end_date,
-                initial_capital=initial_capital,
-                fill_mode=f_mode,
-                profile_name=profile_name,
-                profile=profile,
-                fee_config=eff_fees,
-                scoring_mode=eff_mode,
-                instruments_by_code=instruments_by_code,
-                enable_intraday_stop=intra_stop,
-                pit_snapshots=pit_snapshots,
-                pit_financials=pit_financials,
-                earnings_forecasts=earnings_forecasts,
-            )
-
+        base_params = _PreparedRunParams(
+            items=items,
+            prepared=prepared,
+            start_date=start_date,
+            end_date=end_date,
+            initial_capital=initial_capital,
+            fill_mode="next_open",
+            profile_name=profile_name,
+            profile=profile,
+            fee_config=eff_fees,
+            scoring_mode=eff_mode,
+            instruments_by_code=instruments_by_code,
+            pit_snapshots=pit_snapshots,
+            pit_financials=pit_financials,
+            earnings_forecasts=earnings_forecasts,
+        )
         variant_results = _run_parallel_backtests(
-            _run_variant,
+            lambda f_mode, intra_stop: self._run_prepared_with(
+                base_params,
+                fill_mode=f_mode,
+                enable_intraday_stop=intra_stop,
+            ),
             [(f_mode, intra_stop) for _, f_mode, intra_stop in variants],
             max_workers=min(4, os.cpu_count() or 4),
         )

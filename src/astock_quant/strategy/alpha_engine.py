@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from bisect import bisect_right
 import hashlib
 import math
 import os
@@ -691,6 +692,67 @@ class AlphaPanelOutput:
     feature_importance: dict[str, float] = field(default_factory=dict)
 
 
+def _build_pit_industry_map(
+    dates: list[str],
+    equity_codes: list[str],
+    *,
+    instruments_by_code: dict[str, InstrumentMeta] | None = None,
+    industry_history: list[dict[str, str]] | None = None,
+) -> dict[str, str] | pd.DataFrame:
+    """Build static ``dict`` when no PIT history is given, or a causal ``(dates x codes)`` DataFrame.
+
+    For each date ``t`` and code ``c``, selects the latest ``industry_history`` row with
+    ``effective_from <= t``, falling back to static ``instruments_by_code[c].industry``.
+    """
+    static_map: dict[str, str] = {}
+    if instruments_by_code:
+        for c, meta in instruments_by_code.items():
+            if meta.industry:
+                static_map[c] = meta.industry
+    if not industry_history or not dates or not equity_codes:
+        return static_map
+
+    hist_by_code: dict[str, tuple[list[str], list[str]]] = {}
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for row in industry_history:
+        code = str(row.get("code") or "").strip()
+        eff_from = str(row.get("effective_from") or "")[:10]
+        ind = str(row.get("industry") or "").strip()
+        if code and eff_from and ind:
+            grouped.setdefault(code, []).append((eff_from, ind))
+    if not grouped:
+        return static_map
+
+    for code, pairs in grouped.items():
+        pairs.sort(key=lambda x: x[0])
+        # Keep the last entry if duplicate effective_from dates exist
+        dedup_dates: list[str] = []
+        dedup_inds: list[str] = []
+        for dt_s, ind_s in pairs:
+            if dedup_dates and dedup_dates[-1] == dt_s:
+                dedup_inds[-1] = ind_s
+            else:
+                dedup_dates.append(dt_s)
+                dedup_inds.append(ind_s)
+        hist_by_code[code] = (dedup_dates, dedup_inds)
+
+    date_strs = [str(d)[:10] for d in dates]
+    T = len(date_strs)
+    N = len(equity_codes)
+    mat = np.empty((T, N), dtype=object)
+    for j, code in enumerate(equity_codes):
+        fallback = static_map.get(code, "")
+        entry = hist_by_code.get(code)
+        if entry is None:
+            mat[:, j] = fallback
+            continue
+        eff_dates, eff_inds = entry
+        for i, dt_s in enumerate(date_strs):
+            pos = bisect_right(eff_dates, dt_s) - 1
+            mat[i, j] = eff_inds[pos] if pos >= 0 else fallback
+    return pd.DataFrame(mat, index=dates, columns=equity_codes)
+
+
 class AlphaEngine:
     """Strictly causal cross-sectional multi-factor Alpha & defensive ETF scoring pipeline.
 
@@ -783,6 +845,7 @@ class AlphaEngine:
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
         earnings_forecasts: list[Any] | None = None,
+        industry_history: list[dict[str, str]] | None = None,
         only_total_scores: bool = False,
     ) -> AlphaPanelOutput:
         requested_mode = scoring_mode or self.config.strategy.scoring_mode
@@ -878,11 +941,12 @@ class AlphaEngine:
         code_to_col = {c: i for i, c in enumerate(codes)}
         eq_col_idx = np.array([code_to_col[c] for c in equity_codes], dtype=np.int64)
         def_col_idx = np.array([code_to_col[c] for c in defensive_codes], dtype=np.int64)
-        ind_map: dict[str, str] = {}
-        if instruments_by_code:
-            for c, meta in instruments_by_code.items():
-                if meta.industry:
-                    ind_map[c] = meta.industry
+        ind_map = _build_pit_industry_map(
+            dates,
+            equity_codes,
+            instruments_by_code=instruments_by_code,
+            industry_history=industry_history,
+        )
 
         neutralize_strength = float(getattr(eff_config.strategy, "neutralize_strength", 0.70))
         use_mv_neut = bool(getattr(getattr(eff_config, "universe", None), "use_float_mv_neutralize", True))
@@ -968,6 +1032,7 @@ class AlphaEngine:
                             f"mv={int(use_mv_neut)}",
                             f"pit={len(pit_snapshots) if pit_snapshots else 0}",
                             f"st={len(security_status_history) if security_status_history else 0}",
+                            f"ih={len(industry_history) if industry_history else 0}",
                             f"lp={float(getattr(uni_cfg, 'liquidity_bottom_pct', 0.0)) if uni_cfg else 0.0}",
                             f"ma={float(getattr(uni_cfg, 'min_avg_daily_amount', 0.0)) if uni_cfg else 0.0}",
                             f"ef={int(bool(getattr(uni_cfg, 'enable_fundamental_filter', True))) if uni_cfg else 1}",
@@ -1170,6 +1235,7 @@ class AlphaEngine:
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
         earnings_forecasts: list[Any] | None = None,
+        industry_history: list[dict[str, str]] | None = None,
     ) -> dict[str, FactorBreakdown]:
         """Score the latest (or `as_of_date`) cross-section for live/preclose/review decisions."""
         panel = self.compute_panel_scores(
@@ -1184,6 +1250,7 @@ class AlphaEngine:
             pit_financials=pit_financials,
             corporate_actions_by_code=corporate_actions_by_code,
             earnings_forecasts=earnings_forecasts,
+            industry_history=industry_history,
         )
         if not panel.dates:
             return {}

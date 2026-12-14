@@ -9,20 +9,212 @@ import pandas as pd
 from sklearn.covariance import LedoitWolf
 
 TRADING_DAYS_PER_YEAR = 252.0
+_SQRT_252 = math.sqrt(TRADING_DAYS_PER_YEAR)
+_REG_X_CACHE: dict[int, tuple[np.ndarray, float]] = {}
+
+
+def _reg_dx_varx(window: int) -> tuple[np.ndarray, float]:
+    cached = _REG_X_CACHE.get(window)
+    if cached is not None:
+        return cached
+    x = np.arange(window, dtype=np.float64)
+    dx = x - float(np.mean(x))
+    var_x = float(np.dot(dx, dx))
+    _REG_X_CACHE[window] = (dx, var_x)
+    return dx, var_x
+
+
+def annualized_volatility_arr(clean_arr: np.ndarray, window: int) -> float | None:
+    """Pure-NumPy annualized volatility on a pre-cleaned (no-NaN) 1D price array."""
+    if len(clean_arr) < window + 1:
+        return None
+    tail = clean_arr[-(window + 1) :]
+    prev = tail[:-1]
+    if np.any(prev == 0.0):
+        return None
+    rets = tail[1:] / prev - 1.0
+    std = float(np.std(rets, ddof=1))
+    if not math.isfinite(std) or std <= 0.0:
+        return None
+    return std * _SQRT_252
+
+
+def downside_volatility_arr(clean_arr: np.ndarray, window: int) -> float | None:
+    if len(clean_arr) < window + 1:
+        return None
+    tail = clean_arr[-(window + 1) :]
+    prev = tail[:-1]
+    if np.any(prev == 0.0):
+        return None
+    rets = tail[1:] / prev - 1.0
+    down = np.minimum(rets, 0.0)
+    semivar = float(np.mean(down * down))
+    if not math.isfinite(semivar):
+        return None
+    return math.sqrt(max(semivar, 1e-12)) * _SQRT_252
+
+
+def regression_slope_r2_arr(
+    clean_arr: np.ndarray,
+    window: int,
+    linear_decay_weights: bool = False,
+) -> tuple[float, float] | None:
+    """Pure-NumPy log-linear regression slope & R^2 on a pre-cleaned 1D price array."""
+    if len(clean_arr) < window:
+        return None
+    arr = clean_arr[-window:]
+    if np.any(arr <= 0.0) or not np.all(np.isfinite(arr)):
+        return None
+
+    y = np.log(arr)
+    if linear_decay_weights:
+        x = np.arange(window, dtype=np.float64)
+        w = np.linspace(1.0, 2.0, window, dtype=np.float64)
+        w = w / np.sum(w)
+        x_mean = float(np.sum(w * x))
+        y_mean = float(np.sum(w * y))
+        dx_w = x - x_mean
+        dy_w = y - y_mean
+        var_x = float(np.sum(w * dx_w * dx_w))
+        if var_x <= 0.0:
+            return None
+        slope = float(np.sum(w * dx_w * dy_w)) / var_x
+        y_hat = y_mean + slope * dx_w
+        ss_res = float(np.sum(w * (y - y_hat) ** 2))
+        ss_tot = float(np.sum(w * dy_w * dy_w))
+    else:
+        dx, var_x = _reg_dx_varx(window)
+        if var_x <= 0.0:
+            return None
+        y_mean = float(np.mean(y))
+        dy = y - y_mean
+        slope = float(np.dot(dx, dy) / var_x)
+        resid = dy - slope * dx
+        ss_res = float(np.dot(resid, resid))
+        ss_tot = float(np.dot(dy, dy))
+
+    r2 = 0.0 if ss_tot <= 1e-15 else max(0.0, min(1.0, 1.0 - ss_res / ss_tot))
+    ann_slope = math.exp(slope * TRADING_DAYS_PER_YEAR) - 1.0
+    if not (math.isfinite(ann_slope) and math.isfinite(r2)):
+        return None
+    return ann_slope, r2
+
+
+def momentum_score_arr(
+    clean_arr: np.ndarray,
+    method: str,
+    lookback_days: int = 25,
+) -> float | None:
+    """Pure-NumPy momentum score on a pre-cleaned (no-NaN) 1D price array."""
+    if method == "slope_r2":
+        res = regression_slope_r2_arr(clean_arr, window=lookback_days)
+        if res is None:
+            return None
+        return res[0] * res[1]
+
+    if method == "raw_momentum":
+        if len(clean_arr) < lookback_days + 1:
+            return None
+        p0 = float(clean_arr[-(lookback_days + 1)])
+        p1 = float(clean_arr[-1])
+        return ((p1 / p0) - 1.0) if p0 > 0.0 else None
+
+    if method == "sharpe":
+        if len(clean_arr) < lookback_days + 1:
+            return None
+        p0 = float(clean_arr[-(lookback_days + 1)])
+        p1 = float(clean_arr[-1])
+        vol = annualized_volatility_arr(clean_arr, window=lookback_days)
+        if p0 <= 0.0 or vol is None or vol <= 1e-8:
+            return None
+        ann_ret = (p1 / p0) ** (TRADING_DAYS_PER_YEAR / lookback_days) - 1.0
+        return ann_ret / vol
+
+    if method == "sortino":
+        if len(clean_arr) < lookback_days + 1:
+            return None
+        p0 = float(clean_arr[-(lookback_days + 1)])
+        p1 = float(clean_arr[-1])
+        dvol = downside_volatility_arr(clean_arr, window=lookback_days)
+        if p0 <= 0.0 or dvol is None or dvol <= 1e-8:
+            return None
+        ann_ret = (p1 / p0) ** (TRADING_DAYS_PER_YEAR / lookback_days) - 1.0
+        return ann_ret / dvol
+
+    if method == "composite_20_60":
+        if len(clean_arr) < 61:
+            return None
+        r20 = float(clean_arr[-1]) / float(clean_arr[-21]) - 1.0
+        r60 = float(clean_arr[-1]) / float(clean_arr[-61]) - 1.0
+        v20 = annualized_volatility_arr(clean_arr, 20)
+        v60 = annualized_volatility_arr(clean_arr, 60)
+        if v20 is None or v60 is None or v20 <= 1e-8 or v60 <= 1e-8:
+            return None
+        return 0.5 * (r20 / v20) + 0.5 * (r60 / v60)
+
+    raise ValueError(f"Unsupported momentum score method: {method}")
+
+
+def volatility_percentile_from_rvol(
+    rvol_valid: np.ndarray | None,
+    n_clean_prices: int,
+    vol_window: int = 20,
+    history_window: int = 252,
+) -> float | None:
+    """O(1)-slice volatility percentile from precomputed rolling std array."""
+    if n_clean_prices < vol_window + 40 or rvol_valid is None or len(rvol_valid) < 20:
+        return None
+    hist = rvol_valid[-history_window:]
+    current = float(hist[-1])
+    if not math.isfinite(current):
+        return None
+    return float(np.mean(hist <= current))
+
+
+def volume_price_flow_arr(
+    clean_close: np.ndarray,
+    clean_amount: np.ndarray,
+    window: int = 20,
+    mode: str = "vol_weighted_ret",
+) -> float | None:
+    """Pure-NumPy volume-price flow factor on pre-cleaned aligned (close, amount) arrays."""
+    if len(clean_close) < window + 2:
+        return None
+    c_tail = clean_close[-(window + 1) :]
+    a_tail = clean_amount[-window:]
+    tot_amt = float(np.sum(a_tail))
+    if tot_amt <= 0.0 or np.any(c_tail[:-1] == 0.0):
+        return None
+    rets = c_tail[1:] / c_tail[:-1] - 1.0
+
+    if mode == "vol_weighted_ret":
+        vw_ret = float(np.dot(rets, a_tail)) / tot_amt
+        ew_ret = float(np.mean(rets))
+        return (vw_ret - ew_ret) * TRADING_DAYS_PER_YEAR
+
+    if mode == "ud_ratio":
+        up_amt = float(np.sum(a_tail[rets > 0.0]))
+        dn_amt = float(np.sum(a_tail[rets < 0.0]))
+        tot = up_amt + dn_amt
+        return ((up_amt - dn_amt) / tot) if tot > 0.0 else 0.0
+
+    if mode == "amt_ratio_dir":
+        a5 = float(np.mean(a_tail[-5:]))
+        a20 = tot_amt / float(window)
+        if a20 <= 0.0:
+            return 0.0
+        ratio = min(2.0, a5 / a20) - 1.0
+        tot_ret = float(c_tail[-1] / c_tail[0] - 1.0)
+        return ratio if tot_ret > 0.0 else -abs(ratio)
+
+    raise ValueError(f"Unsupported volume-price factor mode: {mode}")
 
 
 def annualized_volatility(prices: pd.Series, window: int) -> float | None:
     """计算过去 window 个日收益率的年化波动率。"""
-    clean = prices.dropna()
-    if len(clean) < window + 1:
-        return None
-    rets = clean.iloc[-(window + 1) :].pct_change().dropna()
-    if len(rets) < window:
-        return None
-    std = float(rets.std(ddof=1))
-    if not math.isfinite(std) or std <= 0.0:
-        return None
-    return std * math.sqrt(TRADING_DAYS_PER_YEAR)
+    arr = prices.to_numpy(dtype=np.float64, copy=False)
+    clean = arr[~np.isnan(arr)]
+    return annualized_volatility_arr(clean, window)
 
 
 def downside_volatility(prices: pd.Series, window: int) -> float | None:
@@ -292,6 +484,22 @@ def solve_ivw_weights(
         if vol is not None and math.isfinite(vol) and vol > 1e-8:
             budget = float(risk_budgets.get(code, 1.0)) if risk_budgets else 1.0
             inv[code] = max(0.0, budget) / vol
+    if not inv:
+        return {}
+    return apply_weight_caps(inv, caps=caps)
+
+
+def solve_inv_var_weights(
+    vols: dict[str, float],
+    caps: dict[str, float] | None = None,
+    risk_budgets: dict[str, float] | None = None,
+) -> dict[str, float]:
+    """方差倒数定权 (Inverse Variance: w_i ∝ budget_i / vol_i^2)，支持单资产上限约束。"""
+    inv = {}
+    for code, vol in vols.items():
+        if vol is not None and math.isfinite(vol) and vol > 1e-8:
+            budget = float(risk_budgets.get(code, 1.0)) if risk_budgets else 1.0
+            inv[code] = max(0.0, budget) / (vol * vol)
     if not inv:
         return {}
     return apply_weight_caps(inv, caps=caps)

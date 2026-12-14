@@ -36,8 +36,9 @@ class CoreConfig(BaseModel):
     overseas_extra_code: str = "SH513180"
     gold_code: str = "SH518880"
     bond_code: str | None = None
-    weighting_method: Literal["ivw", "erc"] = "ivw"
+    weighting_method: Literal["ivw", "inv_var", "erc"] = "ivw"
     vol_window: int = Field(default=60, ge=10, le=252)
+    max_asset_weight: float | None = Field(default=None, gt=0.0, le=1.0)
     bond_weight_cap: float | None = Field(default=None, ge=0.0, le=1.0)
     rebalance_freq: Literal["monthly", "quarterly"] = "monthly"
     drift_deadband: float = Field(default=0.05, ge=0.0, le=0.5)

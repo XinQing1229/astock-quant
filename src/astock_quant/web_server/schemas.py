@@ -45,6 +45,7 @@ class RefreshDecisionRequest(BaseModel):
     mode: Literal["preclose"] = "preclose"
     auto_sync_stale: bool = True
     force_data_gate: bool = False
+    force_rebalance: bool = False
 
 
 class RefreshDecisionResponse(BaseModel):
@@ -289,7 +290,7 @@ class CreatePaperAccountRequest(BaseModel):
     strategy_key: str | None = None
     release_id: int | None = None
     profile_name: str | None = None
-    auto_fill_mode: Literal["manual", "preclose_ref", "review_close"] = "manual"
+    auto_fill_mode: Literal["manual", "preclose_ref", "review_close", "next_open_catchup"] = "manual"
 
 
 class UpdateAccountConfigRequest(BaseModel):
@@ -297,7 +298,7 @@ class UpdateAccountConfigRequest(BaseModel):
     strategy_key: str | None = None
     release_id: int | None = None
     profile_name: str | None = None
-    auto_fill_mode: Literal["manual", "preclose_ref", "review_close"] | None = None
+    auto_fill_mode: Literal["manual", "preclose_ref", "review_close", "next_open_catchup"] | None = None
     status: Literal["active", "archived"] | None = None
     clear_strategy_key: bool = False
     clear_release_id: bool = False

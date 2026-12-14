@@ -4,6 +4,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from astock_quant.storage.releases import ReleaseRepository
 from astock_quant.web_server.common import open_admin_service, open_db, validate_account
 from astock_quant.web_server.schemas import (
     AlphaModelItemDTO,
@@ -19,11 +20,17 @@ router = APIRouter()
 
 @router.get("/alpha-models", response_model=AlphaModelsResponse)
 def list_admin_alpha_models(request: Request) -> AlphaModelsResponse:
-    """Return registered alpha models for the Research Lab selector."""
-    svc = open_admin_service(request)
+    """Return registered alpha models for the Research Lab selector, excluding deleted strategy lines."""
+    db = open_db(request)
+    svc = open_admin_service(request, db=db)
+    repo = ReleaseRepository(db)
+    deleted_keys = repo.get_deleted_strategy_keys()
+    active_sk = repo.get_active_strategy_key()
     all_names, all_labels = svc.list_alpha_models(factor_lab_only=False)
     fl_names, _ = svc.list_alpha_models(factor_lab_only=True)
     fl_set = set(fl_names)
+    visible_names = [name for name in all_names if name not in deleted_keys]
+    visible_names.sort(key=lambda name: (0 if name == active_sk else 1))
     return AlphaModelsResponse(
         models=[
             AlphaModelItemDTO(
@@ -31,7 +38,7 @@ def list_admin_alpha_models(request: Request) -> AlphaModelsResponse:
                 label=all_labels.get(name, name),
                 factor_lab_supported=(name in fl_set),
             )
-            for name in all_names
+            for name in visible_names
         ]
     )
 

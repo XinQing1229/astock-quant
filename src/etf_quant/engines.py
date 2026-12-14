@@ -13,11 +13,16 @@ from etf_quant.data import MarketDataBundle
 from etf_quant.indicators import (
     TRADING_DAYS_PER_YEAR,
     annualized_volatility,
+    annualized_volatility_arr,
     atr_pct,
     momentum_score,
+    momentum_score_arr,
     solve_erc_weights,
+    solve_inv_var_weights,
     solve_ivw_weights,
     volatility_percentile,
+    volatility_percentile_from_rvol,
+    volume_price_flow_arr,
     volume_price_flow_factor,
 )
 
@@ -98,7 +103,7 @@ class CoreRiskParityEngine:
             return EngineDecision(weights={}, rebalanced=False, reason="core_disabled")
 
         is_first = not self._last_weights
-        is_sched = _is_period_end(data.dates, date_idx, self.core_cfg.rebalance_freq)
+        is_sched = data.is_period_end(date_idx, self.core_cfg.rebalance_freq)
         if not (force or is_first or is_sched):
             return EngineDecision(
                 weights=dict(self._last_weights),
@@ -119,15 +124,27 @@ class CoreRiskParityEngine:
                 reason="no_eligible_core_assets",
             )
 
-        hist_slice = data.adj_close.iloc[: date_idx + 1]
         budgets = self._risk_budgets(candidates)
         caps: dict[str, float] = {}
+        if self.core_cfg.max_asset_weight is not None:
+            for c in candidates:
+                caps[c] = float(self.core_cfg.max_asset_weight)
         if self.core_cfg.bond_weight_cap is not None and self.core_cfg.bond_code in candidates:
-            caps[self.core_cfg.bond_code] = float(self.core_cfg.bond_weight_cap)
+            b_cap = float(self.core_cfg.bond_weight_cap)
+            caps[self.core_cfg.bond_code] = (
+                min(caps[self.core_cfg.bond_code], b_cap)
+                if self.core_cfg.bond_code in caps
+                else b_cap
+            )
 
         vols: dict[str, float] = {}
         for code in candidates:
-            vol = annualized_volatility(hist_slice[code], self.core_cfg.vol_window)
+            clean_c = data.get_clean_close_prefix(date_idx, code)
+            vol = (
+                annualized_volatility_arr(clean_c, self.core_cfg.vol_window)
+                if clean_c is not None
+                else None
+            )
             if vol is not None:
                 vols[code] = vol
 
@@ -140,6 +157,7 @@ class CoreRiskParityEngine:
             )
 
         if self.core_cfg.weighting_method == "erc":
+            hist_slice = data.adj_close.iloc[: date_idx + 1]
             rets = (
                 hist_slice[valid_codes]
                 .iloc[-(self.core_cfg.vol_window + 1) :]
@@ -147,6 +165,8 @@ class CoreRiskParityEngine:
                 .dropna(how="any")
             )
             target = solve_erc_weights(rets, caps=caps, risk_budgets=budgets)
+        elif self.core_cfg.weighting_method == "inv_var":
+            target = solve_inv_var_weights(vols, caps=caps, risk_budgets=budgets)
         else:
             target = solve_ivw_weights(vols, caps=caps, risk_budgets=budgets)
 
@@ -207,10 +227,10 @@ class SatelliteMomentumEngine:
         if self.sat_cfg.defensive_mode == "bond_trend" and data.is_eligible_pit(
             date_idx, bond_code, min_listing_days=max(min_days, self.sat_cfg.ma_window)
         ):
-            series = data.adj_close[bond_code].iloc[: date_idx + 1].dropna()
-            if len(series) >= self.sat_cfg.ma_window:
-                ma_val = float(series.iloc[-self.sat_cfg.ma_window :].mean())
-                if float(series.iloc[-1]) > ma_val:
+            clean_c = data.get_clean_close_prefix(date_idx, bond_code)
+            if clean_c is not None and len(clean_c) >= self.sat_cfg.ma_window:
+                ma_val = float(np.mean(clean_c[-self.sat_cfg.ma_window :]))
+                if float(clean_c[-1]) > ma_val:
                     return bond_code
 
         return None
@@ -229,9 +249,9 @@ class SatelliteMomentumEngine:
             self.sat_cfg.ma_window,
             61 if self.sat_cfg.score_method == "composite_20_60" else 0,
         )
-        hist_close = data.adj_close.iloc[: date_idx + 1]
-        hist_amt = data.amount.iloc[: date_idx + 1]
         adv_floor = self.sat_cfg.min_adv20_backtest if min_adv20 is None else float(min_adv20)
+        amt_np = data._amount_np
+        code_to_idx = data._code_to_idx
 
         raw_mom: dict[str, float] = {}
         raw_vp: dict[str, float] = {}
@@ -239,59 +259,81 @@ class SatelliteMomentumEngine:
         entry_ok: dict[str, bool] = {}
         vols: dict[str, float] = {}
 
+        score_method = self.sat_cfg.score_method
+        lookback = self.sat_cfg.lookback_days
+        vol_win = self.sat_cfg.vol_window
+        ma_win = self.sat_cfg.ma_window
+        tf_mode = self.sat_cfg.trend_filter
+        max_5d_cap = self.sat_cfg.max_5d_return_cap
+        vp_cap = self.sat_cfg.vol_percentile_cap
+        vol_factor_mode = self.sat_cfg.volume_factor
+
         for code in pool_codes:
             if not data.is_eligible_pit(date_idx, code, min_listing_days=min_days):
                 continue
-            series = hist_close[code].dropna()
-            sc = momentum_score(
-                series,
-                method=self.sat_cfg.score_method,
-                lookback_days=self.sat_cfg.lookback_days,
+            clean_c = data.get_clean_close_prefix(date_idx, code)
+            if clean_c is None or len(clean_c) == 0:
+                continue
+            sc = momentum_score_arr(
+                clean_c,
+                method=score_method,
+                lookback_days=lookback,
             )
             if sc is None or not math.isfinite(sc):
                 continue
             raw_mom[code] = sc
 
-            vol = annualized_volatility(series, self.sat_cfg.vol_window)
+            vol = annualized_volatility_arr(clean_c, vol_win)
             if vol is not None:
                 vols[code] = vol
 
             # Trend filter
-            if self.sat_cfg.trend_filter == "none":
+            if tf_mode == "none":
                 t_ok = True
-            elif self.sat_cfg.trend_filter == "score_only":
+            elif tf_mode == "score_only":
                 t_ok = sc > 0.0
             else:
-                ma_val = float(series.iloc[-self.sat_cfg.ma_window :].mean())
-                t_ok = (sc > 0.0) and (float(series.iloc[-1]) > ma_val)
+                ma_val = float(np.mean(clean_c[-ma_win:]))
+                t_ok = (sc > 0.0) and (float(clean_c[-1]) > ma_val)
 
             # Liquidity gate for new entries
             liq_ok = True
-            if adv_floor > 0.0 and code in hist_amt.columns:
-                adv20 = float(hist_amt[code].iloc[-20:].mean())
-                liq_ok = math.isfinite(adv20) and adv20 >= adv_floor
+            if adv_floor > 0.0:
+                col_i = code_to_idx.get(code)
+                if col_i is not None:
+                    start_i = max(0, date_idx - 19)
+                    adv_slice = amt_np[start_i : date_idx + 1, col_i]
+                    adv20 = float(np.nanmean(adv_slice)) if len(adv_slice) > 0 else 0.0
+                    liq_ok = math.isfinite(adv20) and adv20 >= adv_floor
 
             # New-entry extra overheat / vol-spike brakes
             e_ok = t_ok and liq_ok
-            if e_ok and self.sat_cfg.max_5d_return_cap is not None and len(series) >= 6:
-                ret_5d = float(series.iloc[-1]) / float(series.iloc[-6]) - 1.0
-                if ret_5d > self.sat_cfg.max_5d_return_cap:
+            if e_ok and max_5d_cap is not None and len(clean_c) >= 6:
+                ret_5d = float(clean_c[-1]) / float(clean_c[-6]) - 1.0
+                if ret_5d > max_5d_cap:
                     e_ok = False
-            if e_ok and self.sat_cfg.vol_percentile_cap is not None:
-                vp = volatility_percentile(series, vol_window=self.sat_cfg.vol_window)
-                if vp is not None and vp > self.sat_cfg.vol_percentile_cap:
+            if e_ok and vp_cap is not None:
+                rvol_prefix = data.get_clean_rolling_vol_prefix(date_idx, code, vol_win)
+                vp = volatility_percentile_from_rvol(
+                    rvol_prefix,
+                    n_clean_prices=len(clean_c),
+                    vol_window=vol_win,
+                )
+                if vp is not None and vp > vp_cap:
                     e_ok = False
 
             # Optional volume-price confirmation factor
-            if self.sat_cfg.volume_factor != "none" and code in hist_amt.columns:
-                vf = volume_price_flow_factor(
-                    hist_close[code],
-                    hist_amt[code],
-                    window=self.sat_cfg.lookback_days,
-                    mode=self.sat_cfg.volume_factor,
-                )
-                if vf is not None and math.isfinite(vf):
-                    raw_vp[code] = vf
+            if vol_factor_mode != "none":
+                ca_pair = data.get_clean_ca_prefix(date_idx, code)
+                if ca_pair is not None:
+                    vf = volume_price_flow_arr(
+                        ca_pair[0],
+                        ca_pair[1],
+                        window=lookback,
+                        mode=vol_factor_mode,
+                    )
+                    if vf is not None and math.isfinite(vf):
+                        raw_vp[code] = vf
 
             trend_ok[code] = t_ok
             entry_ok[code] = e_ok
@@ -330,15 +372,38 @@ class SatelliteMomentumEngine:
         if not selected or self.sat_cfg.corr_threshold >= 1.0:
             return False
         window = self.sat_cfg.corr_lookback
-        cols = [candidate, *selected]
-        sub = data.adj_close[cols].iloc[max(0, date_idx - window) : date_idx + 1]
-        rets = sub.pct_change().dropna(how="any")
-        if len(rets) < max(15, window // 3):
+        c_idx = data._code_to_idx.get(candidate)
+        if c_idx is None:
             return False
-        cand_r = rets[candidate]
-        for other in selected:
-            corr = float(cand_r.corr(rets[other]))
-            if math.isfinite(corr) and corr > self.sat_cfg.corr_threshold:
+        sel_indices = [data._code_to_idx[s] for s in selected if s in data._code_to_idx]
+        if not sel_indices:
+            return False
+        col_indices = [c_idx, *sel_indices]
+        sub = data._adj_close_np[max(0, date_idx - window) : date_idx + 1, col_indices]
+        if len(sub) < 2:
+            return False
+        # Exact match with pandas sub.pct_change().dropna(how="any")
+        prev = sub[:-1]
+        nxt = sub[1:]
+        valid = np.all((~np.isnan(prev)) & (~np.isnan(nxt)) & (prev != 0.0), axis=1)
+        n_valid = int(np.sum(valid))
+        if n_valid < max(15, window // 3):
+            return False
+        rets = nxt[valid] / prev[valid] - 1.0
+        cand_r = rets[:, 0]
+        cand_c = cand_r - float(np.mean(cand_r))
+        cand_norm = math.sqrt(float(np.dot(cand_c, cand_c)))
+        if cand_norm <= 1e-15:
+            return False
+        thresh = self.sat_cfg.corr_threshold
+        for j in range(1, rets.shape[1]):
+            other_r = rets[:, j]
+            other_c = other_r - float(np.mean(other_r))
+            other_norm = math.sqrt(float(np.dot(other_c, other_c)))
+            if other_norm <= 1e-15:
+                continue
+            corr = float(np.dot(cand_c, other_c)) / (cand_norm * other_norm)
+            if math.isfinite(corr) and corr > thresh:
                 return True
         return False
 
@@ -348,12 +413,42 @@ class SatelliteMomentumEngine:
             return False
         entry_px = self.state.entry_price_by_code.get(code)
         entry_atr = self.state.entry_atr_by_code.get(code)
-        if not entry_px or not entry_atr or code not in data.adj_close.columns:
+        col_i = data._code_to_idx.get(code)
+        if not entry_px or not entry_atr or col_i is None:
             return False
-        cur_px = float(data.adj_close[code].iat[date_idx])
+        cur_px = float(data._adj_close_np[date_idx, col_i])
         if not math.isfinite(cur_px):
             return False
         return (cur_px / entry_px - 1.0) <= -(mult * entry_atr)
+
+    def _check_schedule_only(self, data: MarketDataBundle, date_idx: int) -> tuple[bool, str]:
+        """Fast schedule check for non-daily_trigger modes before evaluating pool factors."""
+        if self.state.last_rebalance_idx is None:
+            return True, "initial_build"
+        if self.cfg.portfolio.atr_stop_mult is not None:
+            for code in self.state.held_risk_codes:
+                if self._is_atr_stopped(data, date_idx, code):
+                    return True, f"atr_stop({code})"
+        freq = self.sat_cfg.rebalance_freq
+        if freq == "every_2d":
+            if date_idx - self.state.last_rebalance_idx >= 2:
+                return True, "every_2d_schedule"
+            return False, "hold_every_2d"
+        if freq == "weekly":
+            if data.is_week_rebalance_day(date_idx, self.sat_cfg.rebalance_weekday):
+                return True, "weekly_schedule"
+            return False, "hold_weekly"
+        if freq == "biweekly":
+            if data.is_week_rebalance_day(date_idx, self.sat_cfg.rebalance_weekday):
+                self.state.week_counter += 1
+                if self.state.week_counter % 2 == 1:
+                    return True, "biweekly_schedule"
+            return False, "hold_biweekly"
+        if freq == "monthly":
+            if data.is_period_end(date_idx, "monthly"):
+                return True, "monthly_schedule"
+            return False, "hold_monthly"
+        raise ValueError(f"Unsupported satellite rebalance_freq: {freq}")
 
     def _should_evaluate_today(
         self,
@@ -366,9 +461,10 @@ class SatelliteMomentumEngine:
             return True, "initial_build"
 
         # Optional wide ATR stop check on any trading day
-        for code in self.state.held_risk_codes:
-            if self._is_atr_stopped(data, date_idx, code):
-                return True, f"atr_stop({code})"
+        if self.cfg.portfolio.atr_stop_mult is not None:
+            for code in self.state.held_risk_codes:
+                if self._is_atr_stopped(data, date_idx, code):
+                    return True, f"atr_stop({code})"
 
         freq = self.sat_cfg.rebalance_freq
         if freq == "daily_trigger":
@@ -386,29 +482,7 @@ class SatelliteMomentumEngine:
             # 3) Normal rotation check (respecting min_holding_days inside selection)
             return True, "daily_trigger_check"
 
-        if freq == "every_2d":
-            if date_idx - self.state.last_rebalance_idx >= 2:
-                return True, "every_2d_schedule"
-            return False, "hold_every_2d"
-
-        if freq == "weekly":
-            if _is_week_rebalance_day(data.dates, date_idx, self.sat_cfg.rebalance_weekday):
-                return True, "weekly_schedule"
-            return False, "hold_weekly"
-
-        if freq == "biweekly":
-            if _is_week_rebalance_day(data.dates, date_idx, self.sat_cfg.rebalance_weekday):
-                self.state.week_counter += 1
-                if self.state.week_counter % 2 == 1:
-                    return True, "biweekly_schedule"
-            return False, "hold_biweekly"
-
-        if freq == "monthly":
-            if _is_period_end(data.dates, date_idx, "monthly"):
-                return True, "monthly_schedule"
-            return False, "hold_monthly"
-
-        raise ValueError(f"Unsupported satellite rebalance_freq: {freq}")
+        return self._check_schedule_only(data, date_idx)
 
     def compute_target_weights(
         self,
@@ -420,17 +494,35 @@ class SatelliteMomentumEngine:
         if not self.sat_cfg.enabled:
             return EngineDecision(weights={}, rebalanced=False, reason="satellite_disabled")
 
-        scores, trend_ok, entry_ok, vols = self._evaluate_pool(data, date_idx, min_adv20=min_adv20)
-        should_eval, reason = (
-            (True, "forced") if force else self._should_evaluate_today(data, date_idx, trend_ok, entry_ok)
-        )
-        if not should_eval:
-            return EngineDecision(
-                weights=dict(self.state.last_weights),
-                rebalanced=False,
-                reason=reason,
-                diagnostics={"scores": scores},
+        # P0-1 short-circuit: skip expensive pool factor computation on non-rebalance days
+        if not force and self.sat_cfg.rebalance_freq != "daily_trigger":
+            should_eval, reason = self._check_schedule_only(data, date_idx)
+            if not should_eval:
+                return EngineDecision(
+                    weights=dict(self.state.last_weights),
+                    rebalanced=False,
+                    reason=reason,
+                    diagnostics={},
+                )
+            scores, trend_ok, entry_ok, vols = self._evaluate_pool(
+                data, date_idx, min_adv20=min_adv20
             )
+        else:
+            scores, trend_ok, entry_ok, vols = self._evaluate_pool(
+                data, date_idx, min_adv20=min_adv20
+            )
+            should_eval, reason = (
+                (True, "forced")
+                if force
+                else self._should_evaluate_today(data, date_idx, trend_ok, entry_ok)
+            )
+            if not should_eval:
+                return EngineDecision(
+                    weights=dict(self.state.last_weights),
+                    rebalanced=False,
+                    reason=reason,
+                    diagnostics={"scores": scores},
+                )
 
         # Rank all trend-passing assets descending by score
         ranked_trend = sorted(
@@ -519,14 +611,18 @@ class SatelliteMomentumEngine:
                 new_entry_atr[code] = self.state.entry_atr_by_code[code]
             else:
                 new_entry_idx[code] = date_idx
-                new_entry_px[code] = float(data.adj_close[code].iat[date_idx])
-                a_val = atr_pct(
-                    data.adj_high[code].iloc[: date_idx + 1],
-                    data.adj_low[code].iloc[: date_idx + 1],
-                    data.adj_close[code].iloc[: date_idx + 1],
-                    window=20,
-                )
-                new_entry_atr[code] = a_val if a_val is not None else 0.02
+                col_i = data._code_to_idx[code]
+                new_entry_px[code] = float(data._adj_close_np[date_idx, col_i])
+                if self.cfg.portfolio.atr_stop_mult is not None:
+                    a_val = atr_pct(
+                        data.adj_high[code].iloc[: date_idx + 1],
+                        data.adj_low[code].iloc[: date_idx + 1],
+                        data.adj_close[code].iloc[: date_idx + 1],
+                        window=20,
+                    )
+                    new_entry_atr[code] = a_val if a_val is not None else 0.02
+                else:
+                    new_entry_atr[code] = 0.02
 
         self.state.held_risk_codes = selected
         self.state.entry_idx_by_code = new_entry_idx
@@ -581,8 +677,10 @@ class DualEngineCombiner:
 
     def _update_shadow_returns(self, data: MarketDataBundle, date_idx: int) -> None:
         """追踪 Core 与 Satellite 各自影子日收益，供 inv_vol 顶层动态配比使用。"""
-        if date_idx <= 0:
+        if date_idx <= 0 or self.cfg.portfolio.allocation_mode != "inv_vol":
             return
+        ac_np = data._adj_close_np
+        code_to_idx = data._code_to_idx
         for engine_weights, hist in (
             (self.core_engine._last_weights, self._core_ret_hist),
             (self.sat_engine.state.last_weights, self._sat_ret_hist),
@@ -591,9 +689,10 @@ class DualEngineCombiner:
                 continue
             r = 0.0
             for code, w in engine_weights.items():
-                if code in data.adj_close.columns:
-                    p0 = float(data.adj_close[code].iat[date_idx - 1])
-                    p1 = float(data.adj_close[code].iat[date_idx])
+                col_i = code_to_idx.get(code)
+                if col_i is not None:
+                    p0 = float(ac_np[date_idx - 1, col_i])
+                    p1 = float(ac_np[date_idx, col_i])
                     if math.isfinite(p0) and math.isfinite(p1) and p0 > 0:
                         r += w * (p1 / p0 - 1.0)
             hist.append(r)
@@ -747,8 +846,19 @@ class DualEngineCombiner:
         core_alloc, sat_alloc = self._engine_allocations()
 
         # Estimate current core-slice weights for Core drift deadband check
+        # (subtract prior satellite target allocation if any symbol overlaps)
         core_codes = set(self.cfg.core.active_codes())
-        core_cur_raw = {k: v for k, v in cur_w.items() if k in core_codes}
+        prev_sat_w = self.sat_engine.state.last_weights
+        prev_eff_sat_alloc = (
+            sat_alloc * self.cfg.portfolio.drawdown_satellite_scale
+            if self._drawdown_halted
+            else sat_alloc
+        )
+        core_cur_raw = {
+            k: max(0.0, v - prev_eff_sat_alloc * prev_sat_w.get(k, 0.0))
+            for k, v in cur_w.items()
+            if k in core_codes
+        }
         core_cur_sum = sum(core_cur_raw.values())
         core_cur_norm = (
             {k: v / core_cur_sum for k, v in core_cur_raw.items()}

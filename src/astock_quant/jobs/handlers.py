@@ -96,7 +96,9 @@ def _handle_preclose_refresh(ctx: JobExecutionContext) -> dict[str, Any]:
     acct_row = ctx.db.get_account(account)
     profile_name = ctx.payload.get("profile_name") or (acct_row.get("profile_name") if acct_row else None)
     auto_sync_stale = bool(ctx.payload.get("auto_sync_stale", True))
-    ctx.report(35, "fetching_quotes")
+    force_rebalance = bool(ctx.payload.get("force_rebalance", False))
+    is_etf = svc.strategy_key == "etf_rotation" or svc.config.strategy.scoring_mode == "etf_rotation"
+    ctx.report(20 if is_etf else 35, "syncing_etf_bars" if is_etf else "fetching_quotes")
     report = svc.generate_decision(
         account=account,
         mode=mode,
@@ -106,6 +108,8 @@ def _handle_preclose_refresh(ctx: JobExecutionContext) -> dict[str, Any]:
         notify=False,
         auto_sync_stale=auto_sync_stale,
         force_data_gate=bool(ctx.payload.get("force_data_gate", False)),
+        force_rebalance=force_rebalance,
+        progress_cb=ctx.report if is_etf else None,
     )
     ctx.report(85, "allocating_orders")
     auto_fill_res = svc.auto_fill_paper_orders(account, report, mode=mode)
@@ -250,6 +254,8 @@ def _handle_backfill_snapshots(ctx: JobExecutionContext) -> dict[str, Any]:
 def _handle_run_backtest(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(10, "running_backtest")
     svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    etf_overrides = ctx.payload.get("etf_overrides")
+    use_splice = bool(ctx.payload.get("use_splice", False))
     res = svc.run_backtest(
         start_date=ctx.payload.get("start_date"),
         end_date=ctx.payload.get("end_date"),
@@ -261,15 +267,19 @@ def _handle_run_backtest(ctx: JobExecutionContext) -> dict[str, Any]:
         scoring_mode=ctx.payload.get("scoring_mode"),
         enable_intraday_stop=ctx.payload.get("enable_intraday_stop"),
         use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+        etf_overrides=etf_overrides if isinstance(etf_overrides, dict) else None,
+        use_splice=use_splice,
     )
     saved_exp_dict: dict[str, Any] | None = None
     if bool(ctx.payload.get("save_experiment", False)):
         ctx.report(90, "saving_experiment")
+        extra_params = {"etf_overrides": etf_overrides} if isinstance(etf_overrides, dict) and etf_overrides else None
         saved_exp = svc.save_experiment(
             res,
             tag=str(ctx.payload.get("exp_tag") or ""),
             split_type=str(ctx.payload.get("split_type") or "full"),
             notes=str(ctx.payload.get("notes") or ""),
+            extra_params=extra_params,
         )
         saved_exp_dict = saved_exp.model_dump(mode="json")
     ctx.report(100, "completed")
@@ -309,6 +319,9 @@ def _handle_run_backtest(ctx: JobExecutionContext) -> dict[str, Any]:
             "equity_curve": list(res.equity_curve),
             "trade_count": len(res.trades),
             "execution_bias_note": res.execution_bias_note,
+            "etf_gate": res.etf_gate,
+            "etf_summary": res.etf_summary,
+            "yearly_returns": dict(res.yearly_returns),
             "saved_experiment": saved_exp_dict,
         }
     )
@@ -317,6 +330,7 @@ def _handle_run_backtest(ctx: JobExecutionContext) -> dict[str, Any]:
 def _handle_compare_fills(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(10, "comparing_execution_modes")
     svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    etf_overrides = ctx.payload.get("etf_overrides")
     gap = svc.compare_execution_modes(
         start_date=ctx.payload.get("start_date"),
         end_date=ctx.payload.get("end_date"),
@@ -326,6 +340,9 @@ def _handle_compare_fills(ctx: JobExecutionContext) -> dict[str, Any]:
         codes=ctx.payload.get("codes"),
         scoring_mode=ctx.payload.get("scoring_mode"),
         use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+        etf_overrides=etf_overrides if isinstance(etf_overrides, dict) else None,
+        use_splice=bool(ctx.payload.get("use_splice", False)),
+        progress_cb=ctx.report,
     )
     ctx.report(100, "completed")
     out = gap.model_dump(mode="json")
@@ -338,6 +355,8 @@ def _handle_compare_fills(ctx: JobExecutionContext) -> dict[str, Any]:
 def _handle_sensitivity(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(10, "running_sensitivity_check")
     svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    etf_overrides = ctx.payload.get("etf_overrides")
+    sweep_preset = str(ctx.payload.get("sweep_preset") or "core_sat_ratio")
     rows = svc.run_sensitivity_check(
         start_date=ctx.payload.get("start_date"),
         end_date=ctx.payload.get("end_date"),
@@ -348,6 +367,10 @@ def _handle_sensitivity(ctx: JobExecutionContext) -> dict[str, Any]:
         scoring_mode=ctx.payload.get("scoring_mode"),
         codes=ctx.payload.get("codes"),
         use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+        sweep_preset=sweep_preset,
+        etf_overrides=etf_overrides if isinstance(etf_overrides, dict) else None,
+        use_splice=bool(ctx.payload.get("use_splice", False)),
+        progress_cb=ctx.report,
     )
     ctx.report(100, "completed")
     return _sanitize_json_value(
@@ -360,6 +383,7 @@ def _handle_sensitivity(ctx: JobExecutionContext) -> dict[str, Any]:
             "profile_name": ctx.payload.get("profile_name") or svc.config.strategy.active_profile,
             "scoring_mode": ctx.payload.get("scoring_mode") or svc.config.strategy.scoring_mode,
             "fill_mode": str(ctx.payload.get("fill_mode", "next_open")),
+            "sweep_preset": sweep_preset,
             "rows": rows,
         }
     )
@@ -388,6 +412,7 @@ def _handle_factor_lab(ctx: JobExecutionContext) -> dict[str, Any]:
 def _handle_walk_forward(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(10, "running_walk_forward")
     svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    etf_overrides = ctx.payload.get("etf_overrides")
     wf = svc.run_walk_forward(
         start_date=ctx.payload.get("start_date"),
         end_date=ctx.payload.get("end_date"),
@@ -403,14 +428,19 @@ def _handle_walk_forward(ctx: JobExecutionContext) -> dict[str, Any]:
         scoring_mode=ctx.payload.get("scoring_mode"),
         enable_intraday_stop=ctx.payload.get("enable_intraday_stop"),
         use_pit_snapshots=bool(ctx.payload.get("use_pit_snapshots", True)),
+        etf_overrides=etf_overrides if isinstance(etf_overrides, dict) else None,
+        use_splice=bool(ctx.payload.get("use_splice", False)),
+        progress_cb=ctx.report,
     )
     saved_exp_dict = None
     if bool(ctx.payload.get("save_experiment", False)):
         ctx.report(90, "saving_experiment")
+        extra_params = {"etf_overrides": etf_overrides} if isinstance(etf_overrides, dict) and etf_overrides else None
         saved_exp = svc.save_walk_forward_experiment(
             wf,
             tag=str(ctx.payload.get("exp_tag") or ""),
             notes=str(ctx.payload.get("notes") or ""),
+            extra_params=extra_params,
         )
         saved_exp_dict = saved_exp.model_dump(mode="json")
     ctx.report(100, "completed")

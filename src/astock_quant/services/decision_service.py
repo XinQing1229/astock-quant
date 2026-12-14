@@ -681,6 +681,10 @@ class DecisionServiceMixin:
         )
         # Kernel Zero-Intrusion (G5): protected_holding items are excluded from cross-sectional scoring
         # so they never contaminate universe z-scores/rankings, while still evaluated for exits/stops.
+        ind_history = self.db.list_industry_history(
+            codes=[it.code for it in scoring_items],
+            end_date=as_of_date,
+        ) or None
         cross_breakdowns = pipeline.score_cross_section(
             items=scoring_items,
             bars_by_code=bars_by_code,
@@ -693,6 +697,7 @@ class DecisionServiceMixin:
             pit_financials=pit_fin_rows,
             corporate_actions_by_code=ca_lists_for_score,
             earnings_forecasts=earnings_fc_rows,
+            industry_history=ind_history,
         )
         t_score_ms = round((time.perf_counter() - t_score_start) * 1000.0, 2)
 
@@ -741,11 +746,34 @@ class DecisionServiceMixin:
         record_snapshots: bool = True,
         reference_date: str | None = None,
         force_data_gate: bool = False,
+        force_rebalance: bool = False,
+        progress_cb: Any = None,
         allow_degraded_data: bool = False,
         _market_context: dict[str, Any] | None = None,
     ) -> DecisionReport:
         if mode not in ("review", "preclose"):
             raise ValueError(f"Unsupported decision mode: {mode!r}")
+
+        if self.strategy_key == "etf_rotation" or self.config.strategy.scoring_mode == "etf_rotation":
+            from astock_quant.services.etf_rotation_adapter import generate_etf_rotation_decision
+
+            return generate_etf_rotation_decision(
+                self,
+                account=account,
+                mode=mode,
+                profile_name=profile_name,
+                save_report=save_report,
+                update_nav=update_nav,
+                notify=notify,
+                auto_sync=auto_sync,
+                auto_sync_stale=auto_sync_stale,
+                prefetched_quotes=prefetched_quotes,
+                record_snapshots=record_snapshots,
+                reference_date=reference_date,
+                force_data_gate=force_data_gate,
+                force_rebalance=force_rebalance,
+                progress_cb=progress_cb,
+            )
 
         t_total = time.perf_counter()
         eff_config = self.config.resolve_effective_config()

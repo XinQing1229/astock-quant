@@ -709,6 +709,9 @@ class BacktestResult(BaseModel):
     stress_scenarios: list[StressScenarioPerformance] = Field(default_factory=list)
     risk_attribution: RiskAttributionSummary | None = None
     execution_bias_note: str = ""
+    etf_gate: dict[str, Any] | None = None
+    etf_summary: dict[str, Any] | None = None
+    yearly_returns: dict[str, float] = Field(default_factory=dict)
 
 
 class FactorMetricRow(BaseModel):
@@ -1390,6 +1393,7 @@ class FrontDecisionDTO(BaseModel):
     review_delta: dict[str, Any] | None = None
     daily_pnl_breakdown: dict[str, Any] | None = None
     conditional_orders: list[ConditionalOrderSpec] = Field(default_factory=list)
+    catchup_summary: dict[str, Any] | None = None
 
 
 class ExecutionShortfallItem(BaseModel):

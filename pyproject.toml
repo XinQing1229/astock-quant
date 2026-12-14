@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "astock-quant"
 version = "0.1.0"
-description = "面向个人自选股/ETF池的A股量化决策、双账本持仓管理与高仿真回测系统"
+description = "面向个人自选股/ETF池的A股量化决策、多模拟盘管理与高仿真回测系统"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

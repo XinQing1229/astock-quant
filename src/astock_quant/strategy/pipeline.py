@@ -159,6 +159,7 @@ class DecisionPipeline:
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
         earnings_forecasts: list[Any] | None = None,
+        industry_history: list[dict[str, str]] | None = None,
         only_total_scores: bool = False,
     ) -> AlphaPanelOutput:
         return self.alpha_engine.compute_panel_scores(
@@ -174,6 +175,7 @@ class DecisionPipeline:
             pit_financials=pit_financials,
             corporate_actions_by_code=corporate_actions_by_code,
             earnings_forecasts=earnings_forecasts,
+            industry_history=industry_history,
             only_total_scores=only_total_scores,
         )
 
@@ -191,6 +193,7 @@ class DecisionPipeline:
         pit_financials: list[dict[str, object]] | None = None,
         corporate_actions_by_code: dict[str, list[Any]] | None = None,
         earnings_forecasts: list[Any] | None = None,
+        industry_history: list[dict[str, str]] | None = None,
     ) -> dict[str, FactorBreakdown]:
         return self.alpha_engine.score_cross_section(
             items=items,
@@ -204,6 +207,7 @@ class DecisionPipeline:
             pit_financials=pit_financials,
             corporate_actions_by_code=corporate_actions_by_code,
             earnings_forecasts=earnings_forecasts,
+            industry_history=industry_history,
         )
 
     def score_single_symbol(

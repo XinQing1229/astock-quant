@@ -593,3 +593,78 @@ def test_r2_4_web_write_flows_end_to_end(tmp_path: Path, monkeypatch: pytest.Mon
 
     # Cleanup watchlist symbol
     assert svc.remove_watchlist_symbol(norm_code) is True
+
+
+def test_etf_rotation_audit_uses_release_tracked_codes_and_etf_benchmark(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    cfg.strategy.scoring_mode = "etf_rotation"
+    db = QuantDB(cfg.database.path)
+
+    # Legacy watchlist still has SH511010 enabled, while active etf_rotation release tracks SH510300 & SH510880
+    db.upsert_watchlist(
+        WatchlistItem(code="SH511010", name="国债ETF", asset_type=AssetType.ETF, enabled=True)
+    )
+    fresh_df = _make_bars(n_days=20, seed=11)
+    stale_df = _make_bars(n_days=10, seed=12)
+
+    def _to_bars(code: str, df: pd.DataFrame) -> list[DailyBar]:
+        return [
+            DailyBar(
+                code=code,
+                trade_date=str(r.trade_date),
+                raw_open=float(r.raw_open),
+                raw_high=float(r.raw_high),
+                raw_low=float(r.raw_low),
+                raw_close=float(r.raw_close),
+                adj_open=float(r.adj_open),
+                adj_high=float(r.adj_high),
+                adj_low=float(r.adj_low),
+                adj_close=float(r.adj_close),
+                volume=float(r.volume),
+                amount=float(r.amount),
+                turnover=float(r.turnover),
+                is_suspended=bool(r.is_suspended),
+            )
+            for r in df.itertuples(index=False)
+        ]
+
+    # SH510300 (ETF benchmark) is fresh; SH510880 (tracked in release) is stale;
+    # SH000300 (legacy index benchmark) and SH511010 (legacy enabled watchlist) are stale.
+    db.upsert_bars(_to_bars("SH510300", fresh_df), source="test")
+    db.upsert_bars(_to_bars("SH510880", stale_df), source="test")
+    db.upsert_bars(_to_bars("SH000300", stale_df), source="test")
+    db.upsert_bars(_to_bars("SH511010", stale_df), source="test")
+    latest_dt = str(fresh_df["trade_date"].iloc[-1])
+    db.upsert_trading_calendar(
+        [str(d) for d in fresh_df["trade_date"]] + ["2026-12-30", "2026-12-31"]
+    )
+
+    svc = QuantService(
+        config=cfg,
+        db=db,
+        tracked_items=[
+            WatchlistItem(code="SH510300", name="沪深300ETF", asset_type=AssetType.ETF, enabled=True),
+            WatchlistItem(code="SH510880", name="红利ETF", asset_type=AssetType.ETF, enabled=True),
+        ],
+        strategy_key="etf_rotation",
+    )
+
+    report = svc.audit_data_quality()
+    stale_warn_codes = [i.code for i in report.issues if i.category == "stale_symbol"]
+    untracked_infos = [i for i in report.issues if i.category == "stale_untracked_symbols"]
+
+    assert stale_warn_codes == ["SH510880"]
+    assert "SH000300" not in stale_warn_codes
+    assert "SH511010" not in stale_warn_codes
+    assert len(untracked_infos) == 1
+    assert untracked_infos[0].count == 2
+
+    # Preclose readiness checks SH510300 (fresh), so stale SH000300 does NOT trigger ERROR
+    preclose_report = svc.audit_preclose_readiness(reference_date=latest_dt)
+    assert not any(i.category == "stale_benchmark_preclose" for i in preclose_report.issues)
+
+    # If reference_date moves beyond SH510300's next day, stale SH510300 triggers ERROR
+    stale_preclose = svc.audit_preclose_readiness(reference_date="2026-12-31")
+    stale_bm_issues = [i for i in stale_preclose.issues if i.category == "stale_benchmark_preclose"]
+    assert len(stale_bm_issues) == 1
+    assert stale_bm_issues[0].code == "SH510300"

@@ -1312,13 +1312,6 @@ def _migrate_to_v13(conn: sqlite3.Connection) -> None:
         )
     conn.execute(
         """
-        UPDATE accounts
-        SET account_type = 'live', auto_fill_mode = 'manual'
-        WHERE LOWER(account) = 'live'
-        """
-    )
-    conn.execute(
-        """
         CREATE INDEX IF NOT EXISTS idx_accounts_type_status
         ON accounts (account_type, status, account)
         """

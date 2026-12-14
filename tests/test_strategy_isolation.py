@@ -317,3 +317,28 @@ def test_admin_api_multi_strategy_contracts(tmp_path: Path) -> None:
     ):
         resp = client.post(path, params={"strategy_key": "nonexistent_model"}, json=payload)
         assert resp.status_code == 404, f"{path} returned {resp.status_code}: {resp.text}"
+
+
+def test_delete_strategy_line_persists_without_auto_reseeding(tmp_path: Path) -> None:
+    import pytest
+
+    db = QuantDB(tmp_path / "delete_line.db")
+    _seed_watchlist(db)
+    repo = ReleaseRepository(db)
+    repo.bootstrap_initial_release()
+    repo.ensure_strategy_line("etf_rotation")
+    repo.set_active_strategy("etf_rotation", note="switch to etf")
+
+    # Cannot delete active strategy
+    with pytest.raises(ValueError, match="无法删除当前线上生产策略"):
+        repo.delete_strategy_line("etf_rotation")
+
+    res = repo.delete_strategy_line("alpha_static_pit")
+    assert res["releases_deleted"] >= 1
+    repo.delete_strategy_line("alpha_ml")
+
+    lines = repo.list_strategy_lines(ensure_registered=True)
+    keys = [line.strategy_key for line in lines]
+    assert keys == ["etf_rotation"]
+    assert "alpha_static_pit" in repo.get_deleted_strategy_keys()
+    assert "alpha_ml" in repo.get_deleted_strategy_keys()

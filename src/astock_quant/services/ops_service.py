@@ -14,12 +14,41 @@ from astock_quant.models import DataQualityReport
 class OpsServiceMixin:
     """Data quality audits, storage backfill, backups, snapshots, restore, prune & vacuum."""
 
+    def _resolve_audit_benchmark_code(self) -> str:
+        is_etf_rotation = (
+            getattr(self, "strategy_key", None) == "etf_rotation"
+            or self.config.strategy.scoring_mode == "etf_rotation"
+        )
+        if is_etf_rotation:
+            try:
+                from astock_quant.services.etf_research_adapter import (
+                    build_etf_config_from_app_config,
+                )
+
+                etf_bench = build_etf_config_from_app_config(self.config).meta.benchmark_code
+                if etf_bench:
+                    return normalize_code(etf_bench)
+            except Exception:
+                pass
+        return normalize_code(self.config.market.benchmark_code, is_index=True)
+
+    def _resolve_audit_tracked_codes(self) -> list[str] | None:
+        if getattr(self, "_tracked_items", None) is not None and hasattr(self, "list_tracked_items"):
+            return [it.code for it in self.list_tracked_items()]
+        return None
+
     def audit_data_quality(self, codes: list[str] | None = None) -> DataQualityReport:
-        bench = normalize_code(self.config.market.benchmark_code, is_index=True)
-        return audit_database_quality(self.db, codes=codes, benchmark_code=bench)
+        bench = self._resolve_audit_benchmark_code()
+        tracked_codes = self._resolve_audit_tracked_codes()
+        return audit_database_quality(
+            self.db,
+            codes=codes,
+            benchmark_code=bench,
+            tracked_codes=tracked_codes,
+        )
 
     def audit_preclose_readiness(self, reference_date: str | None = None) -> DataQualityReport:
-        bench = normalize_code(self.config.market.benchmark_code, is_index=True)
+        bench = self._resolve_audit_benchmark_code()
         eff_ref = (reference_date or today_cn_str())[:10]
         return audit_preclose_readiness(self.db, reference_date=eff_ref, benchmark_code=bench)
 

@@ -187,19 +187,23 @@ def refresh_front_decision(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     trade_date = today_cn_str()
-    dedupe_key = f"{body.mode}:{acct}:{trade_date}:{active.release_id}"
+    force_tag = ":force" if body.force_rebalance else ""
+    dedupe_key = f"{body.mode}:{acct}:{trade_date}:{active.release_id}{force_tag}"
     queue = open_queue(request)
+    is_etf = active.strategy_key == "etf_rotation"
     job, created = queue.enqueue(
         "preclose_refresh",
         payload={
             "account": acct,
             "mode": body.mode,
             "release_id": active.release_id,
+            "strategy_key": active.strategy_key,
             "auto_sync_stale": body.auto_sync_stale,
             "force_data_gate": body.force_data_gate,
+            "force_rebalance": body.force_rebalance,
         },
         dedupe_key=dedupe_key,
-        cooldown_sec=30.0,
+        cooldown_sec=5.0 if is_etf else 30.0,
     )
     return RefreshDecisionResponse(
         job_id=job.job_id,

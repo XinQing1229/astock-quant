@@ -106,6 +106,12 @@ class LedgerServiceMixin:
         """Reset an account with forced immediate pre-write backup ignoring same-day cooldown (R3-5)."""
         self._maybe_auto_backup_before_write(force=True)
         self.ledger.reset_account(account=account, initial_capital=initial_capital)
+        try:
+            from astock_quant.services.etf_catchup_runner import clear_etf_catchup_state
+
+            clear_etf_catchup_state(self.db, account)
+        except Exception as exc:
+            logger.debug("Clear ETF catch-up state skipped on reset: %s", exc)
 
     def update_account_fees(self, account: str, fees: FeeConfig) -> None:
         """Update account fee configuration through QuantService with automatic pre-write backup (R3-5)."""
@@ -173,6 +179,28 @@ class LedgerServiceMixin:
         rows = self.db.list_accounts(active_only=active_only, account_type=account_type)
         return [self._build_account_meta(r) for r in rows]
 
+    def _validate_strategy_and_release(
+        self,
+        *,
+        strategy_key: str | None = None,
+        release_id: int | None = None,
+    ) -> str | None:
+        """Validate strategy_key and release_id against ReleaseRepository; return resolved strategy_key."""
+        if not strategy_key and release_id is None:
+            return strategy_key
+        from astock_quant.storage.releases import ReleaseRepository
+
+        repo = ReleaseRepository(self.db)
+        if strategy_key and not repo.has_strategy(strategy_key):
+            raise ValueError(f"未知策略线: {strategy_key!r}")
+        if release_id is not None:
+            rel = repo.get_release(int(release_id))
+            if rel is None:
+                raise ValueError(f"发布版本不存在: #{release_id}")
+            if not strategy_key:
+                strategy_key = rel.strategy_key
+        return strategy_key
+
     def create_paper_account(
         self,
         *,
@@ -192,19 +220,10 @@ class LedgerServiceMixin:
             raise ValueError("账户标识需以小写字母开头，仅含小写字母、数字、下划线或连字符（2~40字符）")
         if clean == "live":
             raise ValueError("不可使用保留标识 live 创建模拟盘")
-        if strategy_key:
-            from astock_quant.storage.releases import ReleaseRepository
-
-            if not ReleaseRepository(self.db).has_strategy(strategy_key):
-                raise ValueError(f"未知策略线: {strategy_key!r}")
-        if release_id is not None:
-            from astock_quant.storage.releases import ReleaseRepository
-
-            rel = ReleaseRepository(self.db).get_release(int(release_id))
-            if rel is None:
-                raise ValueError(f"发布版本不存在: #{release_id}")
-            if not strategy_key:
-                strategy_key = rel.strategy_key
+        strategy_key = self._validate_strategy_and_release(
+            strategy_key=strategy_key,
+            release_id=release_id,
+        )
         eff_fees = fees or self.config.get_account_config("paper").fees
         self._maybe_auto_backup_before_write()
         row = self.db.create_paper_account(
@@ -233,17 +252,10 @@ class LedgerServiceMixin:
         auto_fill_mode: str | None = None,
         status: str | None = None,
     ) -> AccountMeta:
-        if strategy_key and not clear_strategy_key:
-            from astock_quant.storage.releases import ReleaseRepository
-
-            if not ReleaseRepository(self.db).has_strategy(strategy_key):
-                raise ValueError(f"未知策略线: {strategy_key!r}")
-        if release_id is not None and not clear_release_id:
-            from astock_quant.storage.releases import ReleaseRepository
-
-            rel = ReleaseRepository(self.db).get_release(int(release_id))
-            if rel is None:
-                raise ValueError(f"发布版本不存在: #{release_id}")
+        self._validate_strategy_and_release(
+            strategy_key=strategy_key if (strategy_key and not clear_strategy_key) else None,
+            release_id=release_id if (release_id is not None and not clear_release_id) else None,
+        )
         self._maybe_auto_backup_before_write()
         row = self.db.update_account_config(
             account,

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from etf_quant.backtest import compute_etf_commission
+from etf_quant.backtest import OrderSide, compute_etf_commission, trim_buy_shares_to_cash
 from etf_quant.config import EtfStrategyConfig
 from etf_quant.data import MarketDataBundle
 from etf_quant.signal import LiveSignalPlan, generate_rebalance_plan
@@ -280,19 +280,20 @@ def apply_plan_fills(
 
     # Execute SELLs first, then BUYs (matching plan order)
     for item in plan.orders:
-        if item.side not in ("SELL", "BUY") or item.delta_shares == 0:
+        if item.side not in (OrderSide.SELL.value, OrderSide.BUY.value) or item.delta_shares == 0:
             continue
         code = item.code
         shares = abs(item.delta_shares)
+        is_buy = item.side == OrderSide.BUY.value
 
         if code in custom_px and float(custom_px[code]) > 0.0:
             fpx = float(custom_px[code])
         elif fill_idx is not None and code in data.raw_open.columns:
             raw_op = data.raw_open[code].iat[fill_idx]
             base_px = float(raw_op) if (raw_op is not None and math.isfinite(float(raw_op)) and float(raw_op) > 0) else item.ref_price
-            fpx = base_px * (1.0 + exec_cfg.slippage_rate if item.side == "BUY" else 1.0 - exec_cfg.slippage_rate)
+            fpx = base_px * (1.0 + exec_cfg.slippage_rate if is_buy else 1.0 - exec_cfg.slippage_rate)
         else:
-            fpx = item.ref_price * (1.0 + exec_cfg.slippage_rate if item.side == "BUY" else 1.0 - exec_cfg.slippage_rate)
+            fpx = item.ref_price * (1.0 + exec_cfg.slippage_rate if is_buy else 1.0 - exec_cfg.slippage_rate)
 
         gross = round(shares * fpx, 2)
         comm = compute_etf_commission(gross, exec_cfg)
@@ -300,11 +301,11 @@ def apply_plan_fills(
         # Signed slippage in bps relative to reference price (positive = unfavorable execution cost)
         if item.ref_price > 0:
             raw_diff = (fpx - item.ref_price) / item.ref_price
-            slip_bps = (raw_diff if item.side == "BUY" else -raw_diff) * 10000.0
+            slip_bps = (raw_diff if is_buy else -raw_diff) * 10000.0
         else:
             slip_bps = 0.0
 
-        if item.side == "SELL":
+        if item.side == OrderSide.SELL.value:
             held = ledger.positions.get(code, 0)
             sell_sh = min(held, shares)
             if sell_sh <= 0:
@@ -322,17 +323,17 @@ def apply_plan_fills(
         else:
             # Ensure sufficient cash; trim down by lot_size if fill price gapped higher
             lot = cfg.portfolio.lot_size
-            buy_sh = shares
-            while buy_sh >= lot:
-                gross = round(buy_sh * fpx, 2)
-                comm = compute_etf_commission(gross, exec_cfg)
-                if gross + comm <= ledger.cash + 1e-6:
-                    break
-                buy_sh -= lot
+            buy_sh, gross, comm = trim_buy_shares_to_cash(
+                shares,
+                lot,
+                fpx,
+                ledger.cash,
+                exec_cfg,
+                round_gross=True,
+                cash_tolerance=1e-6,
+            )
             if buy_sh < lot:
                 continue
-            gross = round(buy_sh * fpx, 2)
-            comm = compute_etf_commission(gross, exec_cfg)
             old_sh = ledger.positions.get(code, 0)
             old_cost = ledger.avg_cost.get(code, 0.0)
             new_sh = old_sh + buy_sh

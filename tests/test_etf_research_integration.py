@@ -1,0 +1,220 @@
+"""ETF 轮动策略草稿/发布配置闭环与主研究回测系统接入端到端测试。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from astock_quant.config import AppConfig, export_config_json_schema
+from astock_quant.models import AssetType, DailyBar, InstrumentMeta
+from astock_quant.service import QuantService
+from astock_quant.services.etf_research_adapter import build_etf_config_from_app_config
+from astock_quant.storage.db import QuantDB
+from astock_quant.storage.releases import ReleaseRepository, ReleaseValidationError
+
+
+def _seed_synthetic_etf_db(db_path: Path, n_days: int = 380) -> QuantDB:
+    db = QuantDB(db_path)
+    dates = pd.bdate_range("2022-01-04", periods=n_days)
+    rng = np.random.default_rng(42)
+    codes_drift = {
+        "SH510880": (3.0, 0.0005, 0.009),
+        "SH513500": (1.8, 0.0006, 0.011),
+        "SH518880": (4.5, 0.0004, 0.008),
+        "SH510300": (4.0, 0.0002, 0.013),
+        "SZ159915": (2.2, 0.0003, 0.017),
+        "SH512100": (2.5, 0.0003, 0.016),
+        "SH588000": (1.1, 0.0004, 0.019),
+        "SH513100": (1.4, 0.0007, 0.015),
+        "SH513180": (0.7, 0.0002, 0.020),
+        "SH513010": (0.75, 0.0002, 0.019),
+    }
+
+    with db.transaction():
+        for code, (p0, mu, sig) in codes_drift.items():
+            db.upsert_instrument(
+                InstrumentMeta(
+                    code=code,
+                    name=f"ETF_{code}",
+                    asset_type=AssetType.ETF,
+                    limit_pct=0.10,
+                )
+            )
+            rets = rng.normal(mu, sig, size=n_days)
+            closes = p0 * np.cumprod(1.0 + rets)
+            bars: list[DailyBar] = []
+            for dt, cl in zip(dates, closes):
+                op = float(cl * (1.0 + rng.normal(0.0, 0.002)))
+                hi = max(op, float(cl)) * 1.005
+                lo = min(op, float(cl)) * 0.995
+                vol = 5_000_000.0
+                bars.append(
+                    DailyBar(
+                        code=code,
+                        trade_date=dt.strftime("%Y-%m-%d"),
+                        raw_open=round(op, 4),
+                        raw_high=round(hi, 4),
+                        raw_low=round(lo, 4),
+                        raw_close=round(float(cl), 4),
+                        adj_open=round(op, 4),
+                        adj_high=round(hi, 4),
+                        adj_low=round(lo, 4),
+                        adj_close=round(float(cl), 4),
+                        volume=vol,
+                        amount=vol * float(cl),
+                        adj_factor=1.0,
+                        source="synthetic",
+                    )
+                )
+            db.upsert_bars(bars)
+    return db
+
+
+def test_build_etf_config_from_app_config_and_overrides() -> None:
+    app_cfg = AppConfig()
+    app_cfg.strategy.etf_core_weight = 0.70
+    app_cfg.strategy.etf_satellite_weight = 0.30
+    app_cfg.strategy.etf_core_max_asset_weight = 0.50
+    app_cfg.strategy.etf_satellite_top_k = 3
+    app_cfg.strategy.etf_slippage_rate = 0.0006
+
+    etf_cfg = build_etf_config_from_app_config(app_cfg)
+    assert etf_cfg.portfolio.core_weight == pytest.approx(0.70)
+    assert etf_cfg.portfolio.satellite_weight == pytest.approx(0.30)
+    assert etf_cfg.core.max_asset_weight == pytest.approx(0.50)
+    assert etf_cfg.satellite.top_k == 3
+    assert etf_cfg.execution.slippage_rate == pytest.approx(0.0006)
+
+    ov_cfg = build_etf_config_from_app_config(
+        app_cfg,
+        overrides={"core_weight": 0.80, "allocation_mode": "static"},
+    )
+    assert ov_cfg.portfolio.core_weight == pytest.approx(0.80)
+    assert ov_cfg.portfolio.satellite_weight == pytest.approx(0.20)
+    assert ov_cfg.core.enabled is True
+    assert ov_cfg.satellite.enabled is True
+
+    pure_core = build_etf_config_from_app_config(
+        app_cfg,
+        overrides={"core_weight": 1.0, "satellite_weight": 0.0},
+    )
+    assert pure_core.core.enabled is True
+    assert pure_core.satellite.enabled is False
+
+
+def test_etf_schema_export_and_release_draft_publish_loop(tmp_path: Path) -> None:
+    schema = export_config_json_schema()
+    assert "etf_rotation" in schema["ui_schema"]
+    etf_fields = {
+        f for g in schema["ui_schema"]["etf_rotation"]["groups"] for f in g["fields"]
+    }
+    assert {"etf_core_weight", "etf_satellite_weight", "etf_allocation_mode"}.issubset(etf_fields)
+
+    db = _seed_synthetic_etf_db(tmp_path / "etf_rel.db", n_days=120)
+    repo = ReleaseRepository(db)
+    app_cfg = AppConfig()
+    app_cfg.database.path = str(db.db_path)
+    repo.bootstrap_initial_release()
+    repo.ensure_strategy_line("etf_rotation")
+
+    draft = repo.get_draft(strategy_key="etf_rotation")
+    assert draft.strategy_json["etf_core_weight"] == pytest.approx(0.75)
+    assert draft.strategy_json["etf_satellite_weight"] == pytest.approx(0.25)
+
+    # Zero-sum Core+Sat should be rejected on publish validation
+    bad_strat = dict(draft.strategy_json)
+    bad_strat["etf_core_weight"] = 0.0
+    bad_strat["etf_satellite_weight"] = 0.0
+    saved_bad = repo.save_draft(
+        draft.model_copy(update={"strategy_json": bad_strat}),
+        expected_revision=draft.revision,
+    )
+    with pytest.raises(ReleaseValidationError):
+        repo.publish_draft(
+            note="bad weights",
+            expected_revision=saved_bad.revision,
+            strategy_key="etf_rotation",
+        )
+
+    # Valid 70/30 update -> publish -> QuantService.for_release reflects 70/30
+    draft2 = repo.get_draft(strategy_key="etf_rotation")
+    good_strat = dict(draft2.strategy_json)
+    good_strat["etf_core_weight"] = 0.70
+    good_strat["etf_satellite_weight"] = 0.30
+    saved_good = repo.save_draft(
+        draft2.model_copy(update={"strategy_json": good_strat}),
+        expected_revision=draft2.revision,
+    )
+    rel = repo.publish_draft(
+        note="switch to 70/30",
+        expected_revision=saved_good.revision,
+        strategy_key="etf_rotation",
+    )
+    svc = QuantService.for_release(db, app_cfg, release_id=rel.release_id)
+    etf_cfg = build_etf_config_from_app_config(svc.config, db_path=str(db.db_path))
+    assert etf_cfg.portfolio.core_weight == pytest.approx(0.70)
+    assert etf_cfg.portfolio.satellite_weight == pytest.approx(0.30)
+
+
+def test_etf_research_backtest_compare_sweep_walkforward_and_save(tmp_path: Path) -> None:
+    db = _seed_synthetic_etf_db(tmp_path / "etf_research.db", n_days=380)
+    cfg = AppConfig()
+    cfg.database.path = str(db.db_path)
+    cfg.strategy.scoring_mode = "etf_rotation"
+    svc = QuantService(config=cfg, db=db)
+
+    # 1) Backtest + 10bps stress + 8-gate + experiment persistence
+    bt = svc.run_backtest(
+        start_date="2022-06-01",
+        end_date="2023-06-15",
+        scoring_mode="etf_rotation",
+        etf_overrides={"core_weight": 0.70, "satellite_weight": 0.30},
+    )
+    assert bt.scoring_mode == "etf_rotation"
+    assert len(bt.equity_curve) > 100
+    assert all(pt["drawdown"] <= 0.0 for pt in bt.equity_curve)
+    assert bt.etf_gate is not None
+    assert bt.etf_gate["total_count"] >= 7
+    assert bt.etf_summary is not None
+    assert bt.etf_summary["config"]["core_weight"] == pytest.approx(0.70)
+    assert len(bt.stress_scenarios) == 2
+
+    exp = svc.save_experiment(bt, tag="etf_70_30_unit")
+    assert exp.scoring_mode == "etf_rotation"
+    assert exp.params["core_weight"] == pytest.approx(0.70)
+    assert "etf_gate_score" in exp.params
+
+    # 2) 4-variant execution & cost stress comparison
+    gap = svc.compare_execution_modes(
+        start_date="2022-06-01",
+        end_date="2023-06-15",
+        scoring_mode="etf_rotation",
+    )
+    assert len(gap.rows) == 4
+    assert "10bps" in gap.summary
+
+    # 3) Sweep / ablation preset
+    rows = svc.run_sensitivity_check(
+        start_date="2022-06-01",
+        end_date="2023-06-15",
+        scoring_mode="etf_rotation",
+        sweep_preset="core_cap",
+    )
+    assert len(rows) == 6
+    assert all("gate_score" in r and "etf_overrides" in r for r in rows)
+
+    # 4) Walk-forward rolling validation
+    wf = svc.run_walk_forward(
+        start_date="2022-04-01",
+        end_date="2023-06-15",
+        train_days=120,
+        test_days=60,
+        step_days=60,
+        scoring_mode="etf_rotation",
+    )
+    assert wf.scoring_mode == "etf_rotation"
+    assert len(wf.windows) >= 2
+    assert len(wf.stitched_equity_curve) > 50

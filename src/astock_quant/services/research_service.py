@@ -355,12 +355,23 @@ class ResearchServiceMixin:
         from astock_quant.backtest.engine import BacktestEngine
 
         status_history = self.db.list_security_status_history() or None
+        industry_history = self.db.list_industry_history() or None
         ds_hash = str(self.db.compute_current_data_version().get("dataset_hash") or "") or None
         return BacktestEngine(
             self.config,
             security_status_history=status_history,
+            industry_history=industry_history,
             dataset_hash=ds_hash,
         )
+
+    def _is_etf_rotation_mode(self, scoring_mode: str | None) -> bool:
+        if scoring_mode and str(scoring_mode).strip():
+            return str(scoring_mode).strip().lower() == "etf_rotation"
+        eff = (
+            str(getattr(self, "strategy_key", "") or "").strip()
+            or str(self.config.strategy.scoring_mode or "").strip()
+        ).lower()
+        return eff == "etf_rotation"
 
     def run_backtest(
         self,
@@ -374,7 +385,24 @@ class ResearchServiceMixin:
         scoring_mode: str | None = None,
         enable_intraday_stop: bool | None = None,
         use_pit_snapshots: bool = True,
+        etf_overrides: dict[str, Any] | None = None,
+        use_splice: bool = False,
+        with_stress: bool = True,
     ) -> BacktestResult:
+        if self._is_etf_rotation_mode(scoring_mode):
+            from astock_quant.services.etf_research_adapter import run_etf_backtest_adapter
+
+            return run_etf_backtest_adapter(
+                self,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                fill_mode=fill_mode,
+                profile_name=profile_name,
+                etf_overrides=etf_overrides,
+                use_splice=use_splice,
+                with_stress=with_stress,
+            )
         ctx = self._prepare_backtest_context(
             start_date=start_date,
             end_date=end_date,
@@ -488,7 +516,25 @@ class ResearchServiceMixin:
         codes: list[str] | None = None,
         scoring_mode: str | None = None,
         use_pit_snapshots: bool = True,
+        etf_overrides: dict[str, Any] | None = None,
+        use_splice: bool = False,
+        progress_cb: Any = None,
     ) -> ExecutionGapComparison:
+        if self._is_etf_rotation_mode(scoring_mode):
+            from astock_quant.services.etf_research_adapter import (
+                compare_etf_execution_modes_adapter,
+            )
+
+            return compare_etf_execution_modes_adapter(
+                self,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                profile_name=profile_name,
+                etf_overrides=etf_overrides,
+                use_splice=use_splice,
+                progress_cb=progress_cb,
+            )
         ctx = self._prepare_backtest_context(
             start_date=start_date,
             end_date=end_date,
@@ -521,7 +567,28 @@ class ResearchServiceMixin:
         scoring_mode: str | None = None,
         enable_intraday_stop: bool | None = None,
         use_pit_snapshots: bool = True,
+        etf_overrides: dict[str, Any] | None = None,
+        use_splice: bool = False,
+        progress_cb: Any = None,
     ) -> WalkForwardResult:
+        if self._is_etf_rotation_mode(scoring_mode):
+            from astock_quant.services.etf_research_adapter import run_etf_walk_forward_adapter
+
+            return run_etf_walk_forward_adapter(
+                self,
+                start_date=start_date,
+                end_date=end_date,
+                train_days=train_days,
+                test_days=test_days,
+                step_days=step_days,
+                window_mode=window_mode,
+                initial_capital=initial_capital,
+                fill_mode=fill_mode,
+                profile_name=profile_name,
+                etf_overrides=etf_overrides,
+                use_splice=use_splice,
+                progress_cb=progress_cb,
+            )
         from astock_quant.research.validation import run_walk_forward_validation
 
         ctx = self._prepare_backtest_context(
@@ -562,7 +629,25 @@ class ResearchServiceMixin:
         scoring_mode: str | None = None,
         codes: list[str] | None = None,
         use_pit_snapshots: bool = True,
+        sweep_preset: str = "core_sat_ratio",
+        etf_overrides: dict[str, Any] | None = None,
+        use_splice: bool = False,
+        progress_cb: Any = None,
     ) -> list[dict[str, Any]]:
+        if self._is_etf_rotation_mode(scoring_mode):
+            from astock_quant.services.etf_research_adapter import run_etf_sensitivity_adapter
+
+            return run_etf_sensitivity_adapter(
+                self,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                fill_mode=fill_mode,
+                sweep_preset=sweep_preset,
+                etf_overrides=etf_overrides,
+                use_splice=use_splice,
+                progress_cb=progress_cb,
+            )
         ctx = self._prepare_backtest_context(
             start_date=start_date,
             end_date=end_date,
@@ -737,6 +822,7 @@ class ResearchServiceMixin:
         tag: str = "",
         split_type: str = "full",
         notes: str = "",
+        extra_params: dict[str, Any] | None = None,
     ) -> ExperimentRecord:
         cur_ver = self.db.compute_current_data_version()
         ds_hash = str(cur_ver.get("dataset_hash") or "")
@@ -752,6 +838,7 @@ class ResearchServiceMixin:
             notes=notes,
             data_version=data_ver,
             config_content_hash=self._resolve_current_config_content_hash(),
+            extra_params=extra_params,
         )
         return self.db.save_experiment(rec)
 
@@ -761,6 +848,7 @@ class ResearchServiceMixin:
         *,
         tag: str = "",
         notes: str = "",
+        extra_params: dict[str, Any] | None = None,
     ) -> ExperimentRecord:
         """Persist stitched OOS walk-forward metrics + DSR as a `walk_forward` experiment."""
         from astock_quant.research.experiments import build_walk_forward_experiment_record
@@ -778,6 +866,7 @@ class ResearchServiceMixin:
             notes=notes,
             data_version=data_ver,
             config_content_hash=self._resolve_current_config_content_hash(),
+            extra_params=extra_params,
         )
         return self.db.save_experiment(rec)
 

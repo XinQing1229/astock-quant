@@ -134,8 +134,19 @@ class ReleaseRepository:
         self.db = db
 
     @staticmethod
+    def _hydrate_strategy_json(raw: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            return raw
+        out = dict(raw)
+        defaults = StrategyConfig().model_dump(mode="json")
+        for k, v in defaults.items():
+            if k.startswith("etf_") and k not in out:
+                out[k] = v
+        return out
+
+    @staticmethod
     def _row_to_release(row) -> ConfigRelease:
-        strat_json = json.loads(row["strategy_json"])
+        strat_json = ReleaseRepository._hydrate_strategy_json(json.loads(row["strategy_json"]))
         keys = row.keys() if hasattr(row, "keys") else ()
         sk = (
             str(row["strategy_key"])
@@ -160,7 +171,7 @@ class ReleaseRepository:
 
     @staticmethod
     def _row_to_draft(row) -> ConfigDraft:
-        strat_json = json.loads(row["strategy_json"])
+        strat_json = ReleaseRepository._hydrate_strategy_json(json.loads(row["strategy_json"]))
         keys = row.keys() if hasattr(row, "keys") else ()
         sk = (
             str(row["strategy_key"])
@@ -230,17 +241,22 @@ class ReleaseRepository:
             sk,
             spec_ov_map.get(sk, {}),
         )
+        resolved_u_payload = base_rel.resolved_universe_json
+        if sk == "etf_rotation":
+            from astock_quant.strategy.models.etf_rotation import build_etf_rotation_watchlist_items
+
+            resolved_u_payload = [it.model_dump() for it in build_etf_rotation_watchlist_items()]
         c_hash = compute_release_content_hash(
             strat_json,
             base_rel.profiles_json,
             univ_json,
-            base_rel.resolved_universe_json,
+            resolved_u_payload,
         )
         now = now_cn_iso()
         strat_s = json.dumps(strat_json, ensure_ascii=False)
         prof_s = json.dumps(base_rel.profiles_json, ensure_ascii=False)
         univ_s = json.dumps(univ_json, ensure_ascii=False)
-        res_u_s = json.dumps(base_rel.resolved_universe_json, ensure_ascii=False)
+        res_u_s = json.dumps(resolved_u_payload, ensure_ascii=False)
 
         with self.db.transaction() as conn:
             row = conn.execute(
@@ -546,12 +562,90 @@ class ReleaseRepository:
             for r in rows
         ]
 
+    def get_deleted_strategy_keys(self) -> set[str]:
+        raw = self.db.get_meta("deleted_strategy_keys")
+        if not raw:
+            return set()
+        try:
+            items = json.loads(raw)
+            if isinstance(items, list):
+                return {str(x).strip() for x in items if str(x).strip()}
+        except Exception:
+            pass
+        return set()
+
+    def delete_strategy_line(self, strategy_key: str) -> dict[str, int]:
+        """Permanently delete a non-active strategy line and prevent auto-reseeding."""
+        sk = str(strategy_key or "").strip()
+        if not sk:
+            raise ValueError("strategy_key 不能为空")
+        active_sk = self.get_active_strategy_key()
+        if sk == active_sk:
+            raise ValueError(f"无法删除当前线上生产策略 {sk}，请先切换生产策略")
+
+        with self.db.transaction() as conn:
+            bound = conn.execute(
+                "SELECT account FROM accounts WHERE strategy_key = ? AND status = 'active'",
+                (sk,),
+            ).fetchall()
+            if bound:
+                acct_names = ", ".join(str(r["account"]) for r in bound)
+                raise ValueError(f"策略 {sk} 仍被活跃账户 ({acct_names}) 绑定，无法删除")
+
+            rel_ids = [
+                int(r["release_id"])
+                for r in conn.execute(
+                    "SELECT release_id FROM config_releases WHERE strategy_key = ?",
+                    (sk,),
+                ).fetchall()
+            ]
+            if rel_ids:
+                placeholders = ",".join("?" for _ in rel_ids)
+                conn.execute(
+                    f"UPDATE config_releases SET parent_release_id = NULL WHERE parent_release_id IN ({placeholders})",
+                    rel_ids,
+                )
+
+            drafts_deleted = conn.execute(
+                "DELETE FROM config_drafts WHERE strategy_key = ?",
+                (sk,),
+            ).rowcount
+            releases_deleted = conn.execute(
+                "DELETE FROM config_releases WHERE strategy_key = ?",
+                (sk,),
+            ).rowcount
+            audits_deleted = conn.execute(
+                "DELETE FROM release_audit_log WHERE strategy_key = ?",
+                (sk,),
+            ).rowcount
+            conn.execute(
+                "DELETE FROM app_meta WHERE key = ?",
+                (f"active_release_id:{sk}",),
+            )
+
+            deleted_keys = self.get_deleted_strategy_keys()
+            deleted_keys.add(sk)
+            conn.execute(
+                """
+                INSERT INTO app_meta (key, value) VALUES ('deleted_strategy_keys', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (json.dumps(sorted(deleted_keys), ensure_ascii=False),),
+            )
+
+        return {
+            "drafts_deleted": int(drafts_deleted),
+            "releases_deleted": int(releases_deleted),
+            "audits_deleted": int(audits_deleted),
+        }
+
     def list_strategy_lines(self, *, ensure_registered: bool = False) -> list[StrategyLineSummary]:
         """Return per-strategy summary across all registered & persisted strategy lines."""
         active_sk = self.get_active_strategy_key()
+        deleted_keys = self.get_deleted_strategy_keys()
         specs = _get_registered_strategy_specs()
         label_map = {name: label for name, label, _ in specs}
-        ordered_keys: list[str] = [name for name, _, _ in specs]
+        ordered_keys: list[str] = [name for name, _, _ in specs if name not in deleted_keys]
 
         if ensure_registered and self.get_active_release_id() is not None:
             for name in ordered_keys:
@@ -573,7 +667,7 @@ class ReleaseRepository:
             }
 
         for k in db_keys:
-            if k not in ordered_keys:
+            if k not in ordered_keys and k not in deleted_keys:
                 ordered_keys.append(k)
 
         summaries: list[StrategyLineSummary] = []
@@ -788,6 +882,9 @@ class ReleaseRepository:
             )
             if w_sum <= 0.0:
                 errors.append("策略因子权重总和必须大于 0。")
+            if strat.scoring_mode == "etf_rotation":
+                if (strat.etf_core_weight + strat.etf_satellite_weight) <= 0.0:
+                    errors.append("ETF 轮动 Core 与 Satellite 权重之和必须大于 0。")
         except Exception as exc:
             errors.append(f"strategy_json 校验失败: {exc}")
             strat = None

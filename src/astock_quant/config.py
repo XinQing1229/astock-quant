@@ -210,6 +210,37 @@ class StrategyConfig(BaseModel):
     vol_lookback_days: int = Field(default=60, ge=5)
     limit_price_ticks: int = Field(default=1, ge=0)
     max_spread_bps: float = Field(default=30.0, ge=0.0)
+    # --- ETF Dual-Engine Rotation (etf_rotation / v1.6.0-aggressive) ---
+    etf_allocation_mode: Literal["static", "inv_vol"] = "static"
+    etf_core_weight: float = Field(default=0.75, ge=0.0, le=1.0)
+    etf_satellite_weight: float = Field(default=0.25, ge=0.0, le=1.0)
+    etf_dynamic_vol_window: int = Field(default=60, ge=10, le=250)
+    etf_core_weighting_method: Literal["inv_var", "ivw", "erc"] = "inv_var"
+    etf_core_vol_window: int = Field(default=60, ge=10, le=250)
+    etf_core_max_asset_weight: float = Field(default=0.50, gt=0.0, le=1.0)
+    etf_core_rebalance_freq: Literal["monthly", "quarterly"] = "monthly"
+    etf_core_drift_deadband: float = Field(default=0.03, ge=0.0, le=0.50)
+    etf_satellite_pool_name: Literal[
+        "P3_cross_equity", "P1_broad", "P2_sector", "P3_cross_asset", "P4_hybrid"
+    ] = "P3_cross_equity"
+    etf_satellite_score_method: Literal[
+        "slope_r2", "sharpe", "sortino", "composite_20_60", "raw_momentum"
+    ] = "slope_r2"
+    etf_satellite_lookback_days: int = Field(default=20, ge=5, le=120)
+    etf_satellite_volume_factor_weight: float = Field(default=0.20, ge=0.0, le=1.0)
+    etf_satellite_trend_filter: Literal["score_and_ma", "score_only", "none"] = "score_and_ma"
+    etf_satellite_ma_window: int = Field(default=30, ge=5, le=120)
+    etf_satellite_vol_percentile_cap: float | None = Field(default=1.0, ge=0.50, le=1.0)
+    etf_satellite_top_k: int = Field(default=1, ge=1, le=5)
+    etf_satellite_weighting_method: Literal["ivw", "equal"] = "ivw"
+    etf_satellite_rebalance_freq: Literal[
+        "weekly", "biweekly", "monthly", "daily_trigger"
+    ] = "weekly"
+    etf_satellite_exit_rank: int = Field(default=2, ge=1, le=10)
+    etf_holding_high_premium_rotate_rate: float = Field(default=0.08, ge=0.01, le=0.30)
+    etf_min_trade_amount: float = Field(default=3000.0, ge=0.0)
+    etf_slippage_rate: float = Field(default=0.0004, ge=0.0, le=0.01)
+    etf_exempt_min5: bool = False
 
 
 class RiskProfile(BaseModel):
@@ -485,6 +516,60 @@ def export_config_json_schema() -> dict[str, Any]:
             },
         },
         "ui_schema": {
+            "etf_rotation": {
+                "groups": [
+                    {
+                        "id": "etf_allocation",
+                        "title": "双引擎顶层配比 (Core / Satellite)",
+                        "fields": [
+                            "etf_allocation_mode",
+                            "etf_core_weight",
+                            "etf_satellite_weight",
+                            "etf_dynamic_vol_window",
+                        ],
+                    },
+                    {
+                        "id": "etf_core",
+                        "title": "Core 大类底仓引擎（红利 / 标普500 / 黄金）",
+                        "fields": [
+                            "etf_core_weighting_method",
+                            "etf_core_vol_window",
+                            "etf_core_max_asset_weight",
+                            "etf_core_rebalance_freq",
+                            "etf_core_drift_deadband",
+                        ],
+                    },
+                    {
+                        "id": "etf_satellite",
+                        "title": "Satellite 跨市场权益动量引擎",
+                        "fields": [
+                            "etf_satellite_pool_name",
+                            "etf_satellite_score_method",
+                            "etf_satellite_lookback_days",
+                            "etf_satellite_volume_factor_weight",
+                            "etf_satellite_trend_filter",
+                            "etf_satellite_ma_window",
+                            "etf_satellite_vol_percentile_cap",
+                            "etf_satellite_top_k",
+                            "etf_satellite_weighting_method",
+                            "etf_satellite_rebalance_freq",
+                            "etf_satellite_exit_rank",
+                        ],
+                    },
+                    {
+                        "id": "etf_execution",
+                        "title": "溢价保护与交易成本执行",
+                        "fields": [
+                            "etf_max_premium_rate",
+                            "etf_holding_high_premium_rotate_rate",
+                            "etf_min_trade_amount",
+                            "cash_buffer_ratio",
+                            "etf_slippage_rate",
+                            "etf_exempt_min5",
+                        ],
+                    },
+                ]
+            },
             "strategy": {
                 "groups": [
                     {"id": "model", "title": "打分模型与校准", "fields": ["active_profile", "scoring_mode", "score_calibration", "alpha_ema_span", "neutralize_strength", "family_neutralize_strength", "icir_use_neutralized_label"]},

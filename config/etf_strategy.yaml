@@ -1,10 +1,10 @@
 # ETF 轮动与大类资产配置独立量化策略配置
-# 对应方案文档：docs/ETF轮动与大类资产配置策略方案.md
-# 说明：以下默认参数均为文档定义的「Stage 0 先验零调参基线」，待经 E-01 ~ E-12 实验冻结。
+# 对应策略说明：docs/v1.6.0-aggressive策略说明.md
+# 说明：当前参数已按 v1.6.0-aggressive 实证升级（0 重叠双引擎 + Core 75% 方差倒数/50%上限 + Satellite 25% Top1/MA30/量价20%）。
 
 meta:
   name: "etf_aggressive"
-  version: "1.4.1-aggressive"
+  version: "1.6.0-aggressive"
   db_path: "data/quant.db"
   start_date: "2016-01-01"
   end_date: null
@@ -61,7 +61,6 @@ pools:
     - "SH512100"
     - "SH588000"
     - "SH513100"
-    - "SH513500"
     - "SH513180"
   P3_cross_asset:
     - "SH510300"
@@ -88,57 +87,58 @@ pools:
     - "SH512010"
     - "SZ159928"
 
-# 子引擎 A：大类资产风险平价（Core）— 已按 E-02 ~ E-05 实证冻结
+# 子引擎 A：大类资产风险平价（Core）— 已按 v1.6.0 实证冻结（N1 0重叠 + 方差倒数 + 50%上限）
 core:
   enabled: true
-  cn_equity_mode: "dividend"       # E-02 冻结: 红利ETF (IS/OOS 双优且保持4大类精简)
+  cn_equity_mode: "dividend"       # E-02 冻结: 红利ETF
   cn_hs300_code: "SH510300"
   cn_dividend_code: "SH510880"
-  overseas_code: "SH513100"        # 主海外美股桶
-  overseas_extra_enabled: false    # E-03 冻结: 维持4大类，不纳入恒生科技
+  overseas_code: "SH513500"        # v1.5.0 冻结(N1): Core改用标普500ETF，与Satellite纳指实现0重叠
+  overseas_extra_enabled: false    # E-03 冻结: 维持3大类精简底仓
   overseas_extra_code: "SH513180"
   gold_code: "SH518880"
-  bond_code: null                  # v1.4 冻结: 去掉国债ETF，Core 聚焦红利+纳指+黄金三巨头（全员低单价）
-  weighting_method: "ivw"          # E-04 冻结: 朴素 IVW 优于收缩协方差 ERC
-  vol_window: 60                   # E-04 冻结: 40/60/80d 宽阔参数高原
+  bond_code: null                  # v1.4 冻结: 去掉国债ETF，Core 聚焦红利+标普500+黄金（全员低单价）
+  weighting_method: "inv_var"      # v1.5.0 冻结(C8): 60日方差倒数 (1/σ²)，IS/OOS/10bps 全面优于 IVW
+  vol_window: 60                   # 40/50/60/80/100d 宽阔参数高原中心
+  max_asset_weight: 0.50           # v1.6.0 升级: Core 内部单资产权重上限 50%（全账户目标上限 37.5%）
   bond_weight_cap: null            # 无国债桶时置空
   rebalance_freq: "monthly"        # E-05 冻结: 月频优于季频
   drift_deadband: 0.03             # E-05 冻结: 3% 死区
 
-# 子引擎 B：动量轮动（Satellite）— 已按 E-06 ~ E-09 与 v1.4 实证冻结
+# 子引擎 B：动量轮动（Satellite）— 已按 E-06 ~ E-09 与 v1.5.0 实证冻结
 satellite:
   enabled: true
-  pool_name: "P3_cross_equity"     # v1.4.1 冻结(M1): 7只中美港纯权益池（移除黄金与红利，避免与Core低波底仓叠仓）
+  pool_name: "P3_cross_equity"     # v1.5.0 冻结(N1): 6只中美港高弹性纯权益池（留纳指去标普，与Core彻底0重叠）
   score_method: "slope_r2"         # E-07 冻结: 斜率×R²
   lookback_days: 20                # E-07 冻结: 18~25d 参数高原，20d 在 IS 最优
   volume_factor: "vol_weighted_ret" # v1.1 实证升级: 成交额加权收益差（放量涨/缩量跌）
-  volume_factor_weight: 0.30       # v1.2 aggressive 冻结: 30% 量价协同权重
+  volume_factor_weight: 0.20       # v1.6.0 升级(IS#5): 20% 量价协同权重
   min_adv20_backtest: 0.0          # 回测默认0（避免用2025绝对阈值误杀2016早期纳指/红利ETF）
   min_adv20_live: 100000000.0      # 实盘事前流动性底线：近20日日均成交额 >= 1亿元
   max_5d_return_cap: null          # E-07: 无额外增益，保持精简
-  trend_filter: "score_and_ma"     # E-08 冻结: Score>0 且 Close>MA20
-  ma_window: 20                    # E-08 冻结: MA20 优于 MA60
-  vol_percentile_cap: 0.90         # E-08 冻结: 自身波动率历史分位>90%不追高刹车
+  trend_filter: "score_and_ma"     # E-08 冻结: Score>0 且 Close>MA
+  ma_window: 30                    # v1.6.0 升级(IS#5): MA30 减少震荡反复打脸
+  vol_percentile_cap: null         # v1.6.0 升级(IS#5): 关闭波动分位刹车，释放强趋势主升浪弹性
   defensive_mode: "cash"           # v1.2 冻结: 去掉短融ETF，避险直接留现金（实盘可做1天期国债逆回购）
   bond_etf_code: "SH511010"        # 仅当 defensive_mode=bond_trend 时使用
-  top_k: 2                         # E-09 冻结: Top 2
-  weighting_method: "ivw"          # E-09 冻结: 波动率倒数配权显著压低回撤
+  top_k: 1                         # v1.6.0 升级(IS#5): Top 1 聚焦最强权益主线
+  weighting_method: "ivw"          # E-09 冻结: 波动率倒数配权
   vol_window: 20
   corr_lookback: 60
   corr_threshold: 0.80             # 高相关防扎堆阈值
   rebalance_freq: "weekly"         # E-09 冻结: 周频防抖全面优于日频触发式与双周/月频
   rebalance_weekday: 4             # 周频固定周几算信号（0=周一 .. 4=周五）
   hysteresis_mode: "rank"          # E-09 冻结: 排名防抖缓冲区
-  exit_rank: 3                     # 进2出3
+  exit_rank: 2                     # v1.6.0 升级(IS#5): 进1出2
   score_margin: 0.05
   min_holding_days: 0
   symmetric_reentry: true
 
-# 顶层合并与组合风控 — 聚焦单一 aggressive 主线 (Core 60% / Satellite 40%)
+# 顶层合并与组合风控 — 聚焦单一 aggressive 主线 (Core 75% / Satellite 25%)
 portfolio:
-  allocation_mode: "static"        # v1.2 aggressive 冻结: 静态 Core 60% / Satellite 40%
-  core_weight: 0.60
-  satellite_weight: 0.40
+  allocation_mode: "static"        # v1.6.0 aggressive 升级: 静态 Core 75% / Satellite 25%
+  core_weight: 0.75
+  satellite_weight: 0.25
   dynamic_vol_window: 60
   max_premium_rate: 0.03           # E-10: 新买入 IOPV 实时溢价拦截上限
   holding_high_premium_rotate_rate: 0.08 # E-10: 已持仓溢价>8% 主动兑现轮换至低溢价替代ETF

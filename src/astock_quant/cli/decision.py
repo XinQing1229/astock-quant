@@ -72,7 +72,7 @@ def _get_service(use_draft: bool = False) -> QuantService:
 def cmd_init(
     no_seed: bool = typer.Option(False, "--no-seed", help="不写入默认自选池，仅初始化数据库与模拟盘账本"),
 ) -> None:
-    """初始化本地 SQLite 数据库、默认模拟盘账本（20万）、默认自选池及初始生产发布 v1。"""
+    """初始化本地 SQLite 数据库、默认模拟盘账本（10万）、默认自选池及初始生产发布 v1。"""
     from astock_quant.config import load_infra_config
     from astock_quant.storage.db import QuantDB
     from astock_quant.storage.migrations import bootstrap_initial_release

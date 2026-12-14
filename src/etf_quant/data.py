@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 import sqlite3
+import threading
 
 import numpy as np
 import pandas as pd
@@ -39,9 +41,152 @@ class MarketDataBundle:
     def __post_init__(self) -> None:
         self.dates: list[str] = [str(d) for d in self.adj_close.index.tolist()]
         self.codes: list[str] = list(self.adj_close.columns)
+        self._code_to_idx: dict[str, int] = {c: i for i, c in enumerate(self.codes)}
+        self._date_to_idx: dict[str, int] = {d: i for i, d in enumerate(self.dates)}
+
+        # Pure float64/int NumPy views for zero-overhead inner loops
+        self._adj_close_np: np.ndarray = self.adj_close.to_numpy(dtype=np.float64, copy=False)
+        self._adj_high_np: np.ndarray = self.adj_high.to_numpy(dtype=np.float64, copy=False)
+        self._adj_low_np: np.ndarray = self.adj_low.to_numpy(dtype=np.float64, copy=False)
+        self._raw_open_np: np.ndarray = self.raw_open.to_numpy(dtype=np.float64, copy=False)
+        self._raw_close_np: np.ndarray = self.raw_close.to_numpy(dtype=np.float64, copy=False)
+        self._amount_np: np.ndarray = self.amount.to_numpy(dtype=np.float64, copy=False)
+        self._is_suspended_np: np.ndarray = (
+            self.is_suspended.reindex(index=self.adj_close.index, columns=self.codes)
+            .fillna(0)
+            .to_numpy(dtype=np.int8, copy=False)
+        )
+
         # Precompute cumulative valid bar counts per symbol for O(1) PIT listing checks
         valid_mask = self.adj_close.notna() & (self.adj_close > 0)
         self._cum_valid_bars: pd.DataFrame = valid_mask.cumsum()
+        self._cum_valid_np: np.ndarray = self._cum_valid_bars.to_numpy(dtype=np.int32, copy=False)
+
+        # Precompute compressed non-NaN price & (price, amount) arrays for O(1) exact tail slicing
+        n_rows, n_cols = self._adj_close_np.shape
+        notna_c = ~np.isnan(self._adj_close_np)
+        self._cum_notna_close: np.ndarray = np.cumsum(notna_c, axis=0, dtype=np.int32)
+        self._clean_close_by_col: list[np.ndarray] = [
+            np.ascontiguousarray(self._adj_close_np[notna_c[:, j], j], dtype=np.float64)
+            for j in range(n_cols)
+        ]
+
+        notna_ca = notna_c & (~np.isnan(self._amount_np))
+        self._cum_notna_ca: np.ndarray = np.cumsum(notna_ca, axis=0, dtype=np.int32)
+        self._clean_ca_close_by_col: list[np.ndarray] = [
+            np.ascontiguousarray(self._adj_close_np[notna_ca[:, j], j], dtype=np.float64)
+            for j in range(n_cols)
+        ]
+        self._clean_ca_amt_by_col: list[np.ndarray] = [
+            np.ascontiguousarray(self._amount_np[notna_ca[:, j], j], dtype=np.float64)
+            for j in range(n_cols)
+        ]
+
+        # Fast O(1) index maps for live premium_rates lookup (mutation-safe)
+        if not self.premium_rates.empty:
+            self._prem_shape: tuple[int, int] = self.premium_rates.shape
+            self._prem_date_to_idx: dict[str, int] = {
+                str(d): i for i, d in enumerate(self.premium_rates.index.tolist())
+            }
+            self._prem_code_to_idx: dict[str, int] = {
+                str(c): i for i, c in enumerate(self.premium_rates.columns.tolist())
+            }
+        else:
+            self._prem_shape = (0, 0)
+            self._prem_date_to_idx = {}
+            self._prem_code_to_idx = {}
+
+        # Precompute calendar schedule flags (eliminating thousands of pd.Timestamp parses)
+        ts_list = [pd.Timestamp(d) for d in self.dates]
+        self._timestamps: list[pd.Timestamp] = ts_list
+        month_end = np.zeros(n_rows, dtype=bool)
+        quarter_end = np.zeros(n_rows, dtype=bool)
+        for i in range(n_rows):
+            cur = ts_list[i]
+            nxt = cur + pd.tseries.offsets.BDay(1) if i == n_rows - 1 else ts_list[i + 1]
+            month_end[i] = (cur.year, cur.month) != (nxt.year, nxt.month)
+            quarter_end[i] = (cur.year, (cur.month - 1) // 3) != (nxt.year, (nxt.month - 1) // 3)
+        self._is_month_end: np.ndarray = month_end
+        self._is_quarter_end: np.ndarray = quarter_end
+        self._cache_lock = threading.Lock()
+        self._week_rebalance_cache: dict[int, np.ndarray] = {}
+        self._rolling_vol_cache: dict[int, list[np.ndarray]] = {}
+
+    def is_period_end(self, date_idx: int, freq: str) -> bool:
+        if date_idx < 0 or date_idx >= len(self.dates):
+            return False
+        if freq == "monthly":
+            return bool(self._is_month_end[date_idx])
+        if freq == "quarterly":
+            return bool(self._is_quarter_end[date_idx])
+        raise ValueError(f"Unsupported period freq: {freq}")
+
+    def is_week_rebalance_day(self, date_idx: int, target_weekday: int = 4) -> bool:
+        n_rows = len(self.dates)
+        if date_idx < 0 or date_idx >= n_rows:
+            return False
+        mask = self._week_rebalance_cache.get(target_weekday)
+        if mask is None:
+            with self._cache_lock:
+                mask = self._week_rebalance_cache.get(target_weekday)
+                if mask is None:
+                    arr = np.zeros(n_rows, dtype=bool)
+                    ts_list = self._timestamps
+                    for i in range(n_rows):
+                        cur = ts_list[i]
+                        if i == n_rows - 1:
+                            arr[i] = cur.weekday() >= target_weekday
+                        else:
+                            nxt = ts_list[i + 1]
+                            if cur.isocalendar()[:2] != nxt.isocalendar()[:2]:
+                                arr[i] = True
+                            elif target_weekday < 4 and cur.weekday() == target_weekday:
+                                arr[i] = True
+                    self._week_rebalance_cache[target_weekday] = arr
+                    mask = arr
+        return bool(mask[date_idx])
+
+    def get_clean_close_prefix(self, date_idx: int, code: str) -> np.ndarray | None:
+        col_i = self._code_to_idx.get(code)
+        if col_i is None or date_idx < 0 or date_idx >= len(self.dates):
+            return None
+        k = int(self._cum_notna_close[date_idx, col_i])
+        return self._clean_close_by_col[col_i][:k]
+
+    def get_clean_ca_prefix(self, date_idx: int, code: str) -> tuple[np.ndarray, np.ndarray] | None:
+        col_i = self._code_to_idx.get(code)
+        if col_i is None or date_idx < 0 or date_idx >= len(self.dates):
+            return None
+        k = int(self._cum_notna_ca[date_idx, col_i])
+        return self._clean_ca_close_by_col[col_i][:k], self._clean_ca_amt_by_col[col_i][:k]
+
+    def get_clean_rolling_vol_prefix(self, date_idx: int, code: str, vol_window: int) -> np.ndarray | None:
+        """Return precomputed rolling std(ddof=1) of clean returns up to date_idx (exact pandas match)."""
+        col_i = self._code_to_idx.get(code)
+        if col_i is None or date_idx < 0 or date_idx >= len(self.dates):
+            return None
+        per_col = self._rolling_vol_cache.get(vol_window)
+        if per_col is None:
+            with self._cache_lock:
+                per_col = self._rolling_vol_cache.get(vol_window)
+                if per_col is None:
+                    built: list[np.ndarray] = []
+                    for c_arr in self._clean_close_by_col:
+                        if len(c_arr) < vol_window + 1:
+                            built.append(np.empty(0, dtype=np.float64))
+                        else:
+                            rets = c_arr[1:] / c_arr[:-1] - 1.0
+                            rvol = pd.Series(rets).rolling(vol_window).std(ddof=1).to_numpy(dtype=np.float64)
+                            built.append(rvol)
+                    self._rolling_vol_cache[vol_window] = built
+                    per_col = built
+        k = int(self._cum_notna_close[date_idx, col_i])
+        n_rets = k - 1
+        if n_rets < vol_window:
+            return None
+        rvol_arr = per_col[col_i]
+        # Valid rolling std starts at index vol_window - 1
+        return rvol_arr[vol_window - 1 : n_rets]
 
     def is_eligible_pit(
         self,
@@ -50,26 +195,30 @@ class MarketDataBundle:
         min_listing_days: int = 60,
     ) -> bool:
         """严格 PIT 校验：截至 date_idx 当日，标的须已上市满 min_listing_days 且当日有效未停牌。"""
-        if code not in self.adj_close.columns:
+        col_i = self._code_to_idx.get(code)
+        if col_i is None or date_idx < 0 or date_idx >= len(self.dates):
             return False
-        if date_idx < 0 or date_idx >= len(self.dates):
+        price = self._adj_close_np[date_idx, col_i]
+        if math.isnan(price) or price <= 0.0:
             return False
-        price = self.adj_close.iat[date_idx, self.adj_close.columns.get_loc(code)]
-        if pd.isna(price) or float(price) <= 0.0:
+        if self._is_suspended_np[date_idx, col_i] != 0:
             return False
-        col_i = self.is_suspended.columns.get_loc(code)
-        susp = self.is_suspended.iat[date_idx, col_i]
-        if not pd.isna(susp) and int(susp) != 0:
-            return False
-        cum_bars = int(self._cum_valid_bars.iat[date_idx, self._cum_valid_bars.columns.get_loc(code)])
-        return cum_bars >= min_listing_days
+        return int(self._cum_valid_np[date_idx, col_i]) >= min_listing_days
 
     def latest_premium_rate(self, trade_date: str, code: str) -> float | None:
-        if self.premium_rates.empty or code not in self.premium_rates.columns:
+        prem = self.premium_rates
+        if prem.empty:
             return None
-        if trade_date not in self.premium_rates.index:
+        r_i = self._prem_date_to_idx.get(trade_date)
+        c_i = self._prem_code_to_idx.get(code)
+        if r_i is not None and c_i is not None and prem.shape == self._prem_shape:
+            val = prem.iat[r_i, c_i]
+            if pd.isna(val):
+                return None
+            return float(val)
+        if code not in prem.columns or trade_date not in prem.index:
             return None
-        val = self.premium_rates.at[trade_date, code]
+        val = prem.at[trade_date, code]
         if pd.isna(val):
             return None
         return float(val)

@@ -321,7 +321,7 @@ def parse_tencent_jj_line(line: str) -> tuple[str, float] | None:
     if not payload:
         return None
     parts = payload.split("~")
-    for idx in (2, 3):
+    for idx in (2, 3, 5):
         if len(parts) > idx:
             cand = _safe_float(parts[idx], 0.0)
             if cand > 0.0:
@@ -595,7 +595,7 @@ class TencentHttpProvider:
             hfq_map: dict[str, list[Any]] = {}
         else:
             if self.request_delay_sec > 0:
-                time.sleep(self.request_delay_sec)
+                time.sleep(min(0.05, self.request_delay_sec))
             try:
                 hfq_map = self._fetch_kline_series(client, tc_code, start_date, end_date, adjust="hfq")
             except Exception as exc:
@@ -704,15 +704,24 @@ class TencentHttpProvider:
 
         item_by_tc = {to_tencent_code(item.code): item for item in items}
         tc_codes = list(item_by_tc.keys())
+        etf_jj_codes = list(
+            dict.fromkeys(
+                f"jj{to_bare_code(it.code)}"
+                for it in items
+                if it.asset_type == AssetType.ETF
+            )
+        )
+        requested_jj_bare = {c[2:] for c in etf_jj_codes}
+        request_codes = [*tc_codes, *etf_jj_codes]
         quotes: dict[str, RealtimeQuote] = {}
         iopv_by_bare: dict[str, float] = {}
 
         client = self._get_client()
         chunk_size = 50
-        for offset in range(0, len(tc_codes), chunk_size):
+        for offset in range(0, len(request_codes), chunk_size):
             if offset > 0 and self.request_delay_sec > 0:
                 time.sleep(self.request_delay_sec)
-            chunk = tc_codes[offset : offset + chunk_size]
+            chunk = request_codes[offset : offset + chunk_size]
             url = f"{self.QUOTE_URL}{','.join(chunk)}"
             resp = client.get(url, headers=self._headers)
             resp.raise_for_status()
@@ -738,6 +747,7 @@ class TencentHttpProvider:
             if it.asset_type == AssetType.ETF
             and it.code in quotes
             and to_bare_code(it.code) not in iopv_by_bare
+            and to_bare_code(it.code) not in requested_jj_bare
         ]
         if etf_items:
             jj_codes = list(dict.fromkeys(f"jj{to_bare_code(it.code)}" for it in etf_items))
@@ -1806,14 +1816,27 @@ class CompositeMarketProvider:
         with self._cooldown_lock:
             self._cooled_down_providers.clear()
 
-    def _ordered_history_providers(self, preferred_source: str | None = None) -> list[Any]:
+    def _ordered_history_providers(
+        self,
+        preferred_source: str | None = None,
+        asset_type: AssetType | None = None,
+    ) -> list[Any]:
+        providers = list(self.history_providers)
+        if asset_type == AssetType.ETF:
+            etf_compatible = [
+                p
+                for p in providers
+                if getattr(p, "name", "").lower() not in ("hithink", "baostock")
+            ]
+            if etf_compatible:
+                providers = etf_compatible
         if not preferred_source:
-            return list(self.history_providers)
+            return providers
         pref = preferred_source.strip().lower()
         prioritized = [
-            p for p in self.history_providers if getattr(p, "name", "").lower() == pref
+            p for p in providers if getattr(p, "name", "").lower() == pref
         ]
-        rest = [p for p in self.history_providers if p not in prioritized]
+        rest = [p for p in providers if p not in prioritized]
         return [*prioritized, *rest]
 
     def fetch_history(
@@ -1830,7 +1853,7 @@ class CompositeMarketProvider:
         norm_code = normalize_code(code, is_index=(asset_type == AssetType.INDEX))
         errors: list[str] = []
 
-        for provider in self._ordered_history_providers(preferred_source):
+        for provider in self._ordered_history_providers(preferred_source, asset_type=asset_type):
             pname = getattr(provider, "name", provider.__class__.__name__)
             if self.is_provider_cooled_down(pname):
                 errors.append(f"{pname}: cooled down (rate-limited)")
@@ -1860,7 +1883,7 @@ class CompositeMarketProvider:
                             start_date=start_date,
                             end_date=eff_end,
                         )
-                    if self.config.request_delay_sec > 0 and pname != "hithink":
+                    if self.config.request_delay_sec > 0 and pname not in ("hithink", "tencent"):
                         time.sleep(self.config.request_delay_sec)
                     if bars:
                         for bar in bars:

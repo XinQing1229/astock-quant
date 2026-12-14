@@ -151,6 +151,8 @@ class ProcessSupervisor:
             str(self.db_path),
             "--ops-db",
             str(self.ops_db_path),
+            "--poll-interval",
+            "0.2",
             "--managed-by-supervisor",
         ]
         logger.info("Spawning async JobWorker (db=%s, ops_db=%s)", self.db_path, self.ops_db_path)

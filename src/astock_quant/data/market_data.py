@@ -944,15 +944,61 @@ class MarketDataService:
                     self._record_sync_success(norm_code, resolved_type, src)
                 return upserted
 
-            # D0-4: Reject pathological adj_factor collapse (>50% or reset to 1.0) instead of full refresh
+            # D0-4: Reject pathological adj_factor collapse (>50% or reset to 1.0) instead of full refresh;
+            # first attempt clean fallback across alternative history providers before failing closed.
             if resolved_type != AssetType.INDEX and _has_pathological_adj_drop(
                 cached_tail, fetched, known_ca_dates=known_ca_dates
             ):
-                logger.error(
-                    "Pathological adj_factor drop detected for %s; rejecting dirty batch without full refresh.",
-                    norm_code,
-                )
-                raise RuntimeError(f"复权因子异常下跌/归1，已拦截脏批次 ({norm_code})")
+                bad_src = next((b.source for b in fetched if b.source), eff_preferred or "")
+                self._record_source_failure(bad_src)
+                recovered_bars: list[DailyBar] | None = None
+                skip_for_etf = {"hithink", "baostock"} if resolved_type == AssetType.ETF else set()
+                alt_providers = [
+                    p
+                    for p in (getattr(self.provider, "history_providers", None) or [])
+                    if getattr(p, "name", "").lower()
+                    and getattr(p, "name", "").lower() != str(bad_src).lower()
+                    and getattr(p, "name", "").lower() not in skip_for_etf
+                ]
+                for alt_p in alt_providers:
+                    alt_name = str(getattr(alt_p, "name", ""))
+                    try:
+                        alt_raw = alt_p.fetch_history(
+                            code=norm_code,
+                            asset_type=resolved_type,
+                            start_date=fetch_start,
+                            end_date=eff_end,
+                        )
+                        alt_clean = self._clean_bars(
+                            alt_raw, resolved_type, known_ca_dates=known_ca_dates
+                        )
+                        if alt_clean and not _has_pathological_adj_drop(
+                            cached_tail, alt_clean, known_ca_dates=known_ca_dates
+                        ):
+                            logger.info(
+                                "Recovered %s from pathological adj_factor batch (%s) using fallback source %s.",
+                                norm_code,
+                                bad_src,
+                                alt_name,
+                            )
+                            recovered_bars = alt_clean
+                            eff_preferred = alt_name
+                            break
+                    except Exception as alt_exc:
+                        logger.debug(
+                            "Fallback history source %s failed for %s: %s",
+                            alt_name,
+                            norm_code,
+                            alt_exc,
+                        )
+                if recovered_bars is not None:
+                    fetched = recovered_bars
+                else:
+                    logger.error(
+                        "Pathological adj_factor drop detected for %s; rejecting dirty batch without full refresh.",
+                        norm_code,
+                    )
+                    raise RuntimeError(f"复权因子异常下跌/归1，已拦截脏批次 ({norm_code})")
 
             if allow_drift_full_refresh and _has_adjustment_drift(
                 cached_tail, fetched, drift_threshold=self.DRIFT_THRESHOLD
@@ -1042,6 +1088,7 @@ class MarketDataService:
         retry_failed: bool = True,
         batch_size: int = 100,
         should_yield: Callable[[], bool] | None = None,
+        end_date: str | None = None,
     ) -> SyncRunReport:
         """Stateless batch market-data sync with <=100-symbol chunking and trading-window yield."""
         started_t = time.perf_counter()
@@ -1097,10 +1144,10 @@ class MarketDataService:
         batches_completed = 0
 
         # Hoist repeated read-only DB queries once for the entire batch
-        eff_end_today = date.today().strftime("%Y-%m-%d")
+        eff_end_target = end_date or date.today().strftime("%Y-%m-%d")
         preloaded_cal = (
             self.db.get_latest_trading_date(),
-            self.db.get_latest_trading_date(eff_end_today),
+            self.db.get_latest_trading_date(eff_end_target),
         )
         preloaded_mult = self._is_multiplicative_mode()
         ca_batch_map = self.db.list_corporate_actions_batch([c for c, _ in targets])
@@ -1113,6 +1160,7 @@ class MarketDataService:
                 cnt = self.sync_symbol(
                     code=norm_code,
                     asset_type=asset_type,
+                    end_date=end_date,
                     force_full=force_full,
                     preferred_source=preferred_source,
                     is_held=(norm_code in eff_held_codes),

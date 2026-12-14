@@ -23,7 +23,7 @@ def _now_iso() -> str:
 
 
 VALID_ACCOUNT_TYPES = {"paper"}
-VALID_AUTO_FILL_MODES = {"manual", "preclose_ref", "review_close"}
+VALID_AUTO_FILL_MODES = {"manual", "preclose_ref", "review_close", "next_open_catchup"}
 VALID_ACCOUNT_STATUSES = {"active", "archived"}
 
 

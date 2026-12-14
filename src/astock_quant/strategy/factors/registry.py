@@ -496,11 +496,44 @@ def _winsorize_and_zscore_rows(vals: np.ndarray) -> np.ndarray:
 
 def _build_industry_codes(
     cols: list[str],
-    industry_map: dict[str, str] | None,
+    industry_map: dict[str, str] | pd.DataFrame | None,
+    *,
+    dates: list[Any] | None = None,
 ) -> tuple[np.ndarray | None, int]:
-    """Encode industry dummies compactly as int32 codes (-1 = dropped reference/OTHER, 0..P-1 = dummy col)."""
-    if not industry_map:
+    """Encode industry dummies compactly as int32 codes (-1 = dropped reference/OTHER, 0..P-1 = dummy col).
+
+    Supports both static ``dict[code, industry]`` (returns 1D ``(N,)``) and time-varying
+    PIT ``pd.DataFrame`` indexed by dates x codes (returns 2D ``(T, N)``).
+    """
+    if industry_map is None or (isinstance(industry_map, dict) and not industry_map):
         return None, 0
+    if isinstance(industry_map, pd.DataFrame):
+        if industry_map.empty:
+            return None, 0
+        df_ind = (
+            industry_map
+            if ((dates is None or list(industry_map.index) == dates) and list(industry_map.columns) == cols)
+            else industry_map.reindex(index=dates, columns=cols)
+        )
+        mat = df_ind.fillna("OTHER").astype(str).to_numpy()
+        uniq_vals = {str(v) for v in np.unique(mat)}
+        valid_inds: set[str] = set()
+        for v in uniq_vals:
+            if v in ("OTHER", "", "nan", "None"):
+                continue
+            if int(np.max(np.count_nonzero(mat == v, axis=1))) >= 5:
+                valid_inds.add(v)
+        if not valid_inds:
+            return None, 0
+        cats = sorted({"OTHER"} | valid_inds)
+        if len(cats) <= 1:
+            return None, 0
+        cat_to_id = {cat: idx - 1 for idx, cat in enumerate(cats)}
+        codes = np.full(mat.shape, cat_to_id["OTHER"], dtype=np.int32)
+        for v in valid_inds:
+            codes[mat == v] = cat_to_id[v]
+        return codes, len(cats) - 1
+
     raw = [str(industry_map.get(c, "") or "OTHER") for c in cols]
     counts: dict[str, int] = {}
     for v in raw:
@@ -557,7 +590,8 @@ def _build_neutralize_design(
     active_ind_ids: np.ndarray | None = None
     ic_sub: np.ndarray | None = None
     if ind_codes is not None and n_ind_cols > 0:
-        ic_sub = ind_codes[idx]
+        ic_row = ind_codes[t] if ind_codes.ndim == 2 else ind_codes
+        ic_sub = ic_row[idx]
         pos_mask = ic_sub >= 0
         if np.any(pos_mask):
             cnts = np.bincount(ic_sub[pos_mask], minlength=n_ind_cols)
@@ -613,7 +647,7 @@ def normalize_cross_section_panel(
     valid_mask: pd.DataFrame,
     log_adv20: pd.DataFrame | None = None,
     log_float_mv: pd.DataFrame | None = None,
-    industry_map: dict[str, str] | None = None,
+    industry_map: dict[str, str] | pd.DataFrame | None = None,
     neutralize_strength: float = 0.70,
     min_cross_section: int = 12,
 ) -> pd.DataFrame:
@@ -651,7 +685,7 @@ def normalize_cross_section_panel(
             if (log_float_mv.index.equals(raw_panel.index) and log_float_mv.columns.equals(raw_panel.columns))
             else log_float_mv.reindex(index=dates, columns=cols).to_numpy(dtype=float)
         )
-    ind_codes, n_ind_cols = _build_industry_codes(cols, industry_map) if strength > 1e-6 else (None, 0)
+    ind_codes, n_ind_cols = _build_industry_codes(cols, industry_map, dates=dates) if strength > 1e-6 else (None, 0)
 
     finite_mask = np.isfinite(arr) & mask_arr
     row_counts = finite_mask.sum(axis=1)
@@ -709,7 +743,7 @@ def normalize_cross_section_panels_batch(
     valid_mask: pd.DataFrame,
     log_adv20: pd.DataFrame | None = None,
     log_float_mv: pd.DataFrame | None = None,
-    industry_map: dict[str, str] | None = None,
+    industry_map: dict[str, str] | pd.DataFrame | None = None,
     neutralize_strength: float = 0.70,
     min_cross_section: int = 12,
 ) -> dict[str, pd.DataFrame]:
@@ -765,7 +799,7 @@ def normalize_cross_section_panels_batch(
         )
     else:
         mv_arr = None
-    ind_codes, n_ind_cols = _build_industry_codes(cols, industry_map)
+    ind_codes, n_ind_cols = _build_industry_codes(cols, industry_map, dates=dates)
 
     M = len(names)
     arrs: list[np.ndarray] = []

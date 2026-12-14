@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from datetime import datetime
 
 from astock_quant.models import (
@@ -147,10 +148,23 @@ def validate_bars_on_ingest(
                         rejected_out.append((bar, "dirty_adj_factor_reset", f"prev_af={prev_af:.6f}, cur_af={cur_af:.6f}"))
                     continue
                 if prev_af > 0.0 and (cur_af / prev_af) < 0.50 and bar.trade_date not in ca_dates:
-                    collapse_dates.append(bar.trade_date)
-                    if rejected_out is not None:
-                        rejected_out.append((bar, "adj_factor_collapse", f"prev_af={prev_af:.6f}, cur_af={cur_af:.6f}"))
-                    continue
+                    # Genuine ETF reverse-split / share consolidation (e.g. SH512100 on 2022-09-05)
+                    # jumps raw_close upward while keeping adj_close smooth and continuous.
+                    prev_ac = ordered[-1].adj_close
+                    cur_ac = bar.adj_close
+                    prev_rc = ordered[-1].raw_close
+                    is_smooth_reverse_split = (
+                        prev_ac > 0.0
+                        and cur_ac > 0.0
+                        and abs(cur_ac / prev_ac - 1.0) <= 0.25
+                        and prev_rc > 0.0
+                        and (bar.raw_close / prev_rc) >= 1.5
+                    )
+                    if not is_smooth_reverse_split:
+                        collapse_dates.append(bar.trade_date)
+                        if rejected_out is not None:
+                            rejected_out.append((bar, "adj_factor_collapse", f"prev_af={prev_af:.6f}, cur_af={cur_af:.6f}"))
+                        continue
         ordered.append(bar)
 
     for idx in range(1, len(ordered)):
@@ -497,6 +511,7 @@ def audit_database_quality(
     db: QuantDB,
     codes: list[str] | None = None,
     benchmark_code: str = "SH000300",
+    tracked_codes: Iterable[str] | None = None,
 ) -> DataQualityReport:
     """Audit persisted daily_bars, corporate_actions, and trading_calendar completeness."""
     checked_at = now_cn().strftime("%Y-%m-%d %H:%M:%S")
@@ -734,12 +749,18 @@ def audit_database_quality(
     else:
         bench_latest = latest_trade_date
     # R2-2: Only emit per-symbol stale_symbol WARN for actively tracked symbols
-    # (enabled watchlist, held positions, or benchmark); summarize untracked/historical stale symbols
-    # into a single INFO issue to eliminate 2,000+ alert noise.
-    tracked_codes: set[str] = {str(benchmark_code)}
+    # (explicit release/service tracked set, or fallback to enabled watchlist, plus held positions and benchmark);
+    # summarize untracked/historical stale symbols into a single INFO issue to eliminate 2,000+ alert noise.
+    effective_tracked_codes: set[str] = {str(benchmark_code)} if benchmark_code else set()
+    if tracked_codes is not None:
+        effective_tracked_codes.update(str(c) for c in tracked_codes if c)
+    else:
+        try:
+            effective_tracked_codes.update(it.code for it in db.list_watchlist(enabled_only=True))
+        except Exception:
+            pass
     try:
-        tracked_codes.update(it.code for it in db.list_watchlist(enabled_only=True))
-        tracked_codes.update(db.list_all_held_codes())
+        effective_tracked_codes.update(db.list_all_held_codes())
     except Exception:
         pass
     untracked_stale_count = 0
@@ -749,7 +770,7 @@ def audit_database_quality(
         max_dt = str(row["max_dt"])
         cnt = int(row["cnt"])
         if bench_latest and max_dt < bench_latest:
-            if sym in tracked_codes or len(tracked_codes) <= 1:
+            if sym in effective_tracked_codes or len(effective_tracked_codes) <= 1:
                 issues.append(
                     DataQualityIssue(
                         severity="WARN",

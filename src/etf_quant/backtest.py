@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 import math
 
 import numpy as np
 import pandas as pd
 
+from astock_quant.core.stats import compute_return_performance_metrics
 from etf_quant.config import EtfStrategyConfig, ExecutionConfig
 from etf_quant.data import MarketDataBundle
 from etf_quant.engines import CombinedDecision, DualEngineCombiner
 from etf_quant.indicators import TRADING_DAYS_PER_YEAR
+
+
+class OrderSide(str, Enum):
+    BUY = "BUY"
+    SELL = "SELL"
 
 
 def compute_etf_commission(gross_amount: float, exec_cfg: ExecutionConfig) -> float:
@@ -22,6 +29,28 @@ def compute_etf_commission(gross_amount: float, exec_cfg: ExecutionConfig) -> fl
     if exec_cfg.exempt_min5:
         return round(raw, 2)
     return round(max(raw, exec_cfg.min_commission), 2)
+
+
+def trim_buy_shares_to_cash(
+    buy_shares: int,
+    lot_size: int,
+    fill_price: float,
+    available_cash: float,
+    exec_cfg: ExecutionConfig,
+    *,
+    round_gross: bool = False,
+    cash_tolerance: float = 1e-9,
+) -> tuple[int, float, float]:
+    """Trim buy shares down by `lot_size` until gross + commission fits `available_cash`."""
+    sh = int(buy_shares)
+    while sh >= lot_size:
+        raw_gross = sh * fill_price
+        gross = round(raw_gross, 2) if round_gross else raw_gross
+        comm = compute_etf_commission(gross, exec_cfg)
+        if gross + comm <= available_cash + cash_tolerance:
+            return sh, gross, comm
+        sh -= lot_size
+    return 0, 0.0, 0.0
 
 
 @dataclass(frozen=True)
@@ -125,19 +154,21 @@ def compute_period_metrics(
 
     total_ret = float(clean.iloc[-1] / clean.iloc[0] - 1.0)
     years = max((n_days - 1) / TRADING_DAYS_PER_YEAR, 1.0 / TRADING_DAYS_PER_YEAR)
-    cagr = (1.0 + total_ret) ** (1.0 / years) - 1.0 if total_ret > -1.0 else -1.0
+    peak = clean.cummax()
+    dd = (peak - clean) / peak
+    raw_max_dd = float(dd.max()) if len(dd) else 0.0
 
-    daily_std = float(rets.std(ddof=1)) if len(rets) > 1 else 0.0
-    ann_vol = daily_std * math.sqrt(TRADING_DAYS_PER_YEAR)
+    cagr, ann_vol, sharpe, max_dd = compute_return_performance_metrics(
+        rets.to_numpy(dtype=float),
+        trading_days_per_year=TRADING_DAYS_PER_YEAR,
+        risk_free_annual=risk_free_rate,
+        total_return=total_ret,
+        years=years,
+        max_drawdown=raw_max_dd,
+    )
 
     rf_daily = risk_free_rate / TRADING_DAYS_PER_YEAR
     excess = rets - rf_daily
-    sharpe = (
-        float(excess.mean()) / daily_std * math.sqrt(TRADING_DAYS_PER_YEAR)
-        if daily_std > 1e-12
-        else 0.0
-    )
-
     down = np.minimum(excess.to_numpy(dtype=float), 0.0)
     down_std = math.sqrt(float(np.mean(down * down))) * math.sqrt(TRADING_DAYS_PER_YEAR)
     sortino = (
@@ -146,9 +177,6 @@ def compute_period_metrics(
         else 0.0
     )
 
-    peak = clean.cummax()
-    dd = (peak - clean) / peak
-    max_dd = float(dd.max()) if len(dd) else 0.0
     calmar = cagr / max_dd if max_dd > 1e-12 else 0.0
 
     # Filter trades belonging to this period
@@ -323,23 +351,27 @@ def run_backtest(
     premium_events: list[tuple[str, str]] = []
 
     peak_nav: float = float(exec_cfg.initial_capital)
+    raw_open_np = data._raw_open_np
+    raw_close_np = data._raw_close_np
+    is_susp_np = data._is_suspended_np
+    code_to_idx = data._code_to_idx
+    codes_with_idx = list(enumerate(data.codes))
 
     def _get_raw_price(idx: int, code: str, field_name: str) -> float | None:
-        if code not in data.raw_close.columns:
+        col_i = code_to_idx.get(code)
+        if col_i is None:
             return None
-        df = data.raw_open if field_name == "open" else data.raw_close
-        val = df[code].iat[idx]
-        if pd.isna(val) or float(val) <= 0.0:
+        val = raw_open_np[idx, col_i] if field_name == "open" else raw_close_np[idx, col_i]
+        if math.isnan(val) or val <= 0.0:
             return None
         return float(val)
 
     def _is_tradable(idx: int, code: str, price_field: str = "open") -> bool:
-        if code not in data.is_suspended.columns:
+        col_i = code_to_idx.get(code)
+        if col_i is None or is_susp_np[idx, col_i] != 0:
             return False
-        susp = data.is_suspended[code].iat[idx]
-        if not pd.isna(susp) and int(susp) != 0:
-            return False
-        return _get_raw_price(idx, code, price_field) is not None
+        val = raw_open_np[idx, col_i] if price_field == "open" else raw_close_np[idx, col_i]
+        return not math.isnan(val) and val > 0.0
 
     def _execute_rebalance(
         idx: int,
@@ -399,7 +431,7 @@ def run_backtest(
                     trade_date=trade_date,
                     signal_date=signal_date,
                     code=code,
-                    side="SELL",
+                    side=OrderSide.SELL.value,
                     shares=sell_sh,
                     raw_open=px,
                     fill_price=fill_px,
@@ -436,19 +468,16 @@ def run_backtest(
                 ):
                     buy_sh = up_sh
 
-            while buy_sh >= lot_size:
-                gross = buy_sh * fill_px
-                comm = compute_etf_commission(gross, exec_cfg)
-                if gross + comm <= cash + 1e-9:
-                    break
-                buy_sh -= lot_size
-            if buy_sh < lot_size:
-                continue
-            gross = buy_sh * fill_px
-            if gross < port_cfg.min_trade_amount:
-                continue
-            comm = compute_etf_commission(gross, exec_cfg)
-            if gross + comm > cash + 1e-9:
+            buy_sh, gross, comm = trim_buy_shares_to_cash(
+                buy_sh,
+                lot_size,
+                fill_px,
+                cash,
+                exec_cfg,
+                round_gross=False,
+                cash_tolerance=1e-9,
+            )
+            if buy_sh < lot_size or gross < port_cfg.min_trade_amount:
                 continue
             slip_cost = buy_sh * px * exec_cfg.slippage_rate
             cash -= gross + comm
@@ -458,7 +487,7 @@ def run_backtest(
                     trade_date=trade_date,
                     signal_date=signal_date,
                     code=code,
-                    side="BUY",
+                    side=OrderSide.BUY.value,
                     shares=buy_sh,
                     raw_open=px,
                     fill_price=fill_px,
@@ -507,10 +536,11 @@ def run_backtest(
             pending_target = None
 
         # 3) Mark-to-market at today's raw_close
-        for code in data.codes:
-            cpx = _get_raw_price(idx, code, "close")
-            if cpx is not None:
-                last_known_raw[code] = cpx
+        close_row = raw_close_np[idx]
+        for col_i, code in codes_with_idx:
+            cpx = close_row[col_i]
+            if not math.isnan(cpx) and cpx > 0.0:
+                last_known_raw[code] = float(cpx)
 
         close_equity = cash
         cur_weights: dict[str, float] = {}

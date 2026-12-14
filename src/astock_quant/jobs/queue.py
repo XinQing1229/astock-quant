@@ -474,11 +474,17 @@ class JobQueue:
         with self._connect(write=True) as conn:
             rows = conn.execute(
                 """
-                SELECT job_id, created_at FROM async_jobs
+                SELECT job_id, created_at, payload_json FROM async_jobs
                 WHERE status = 'queued' AND job_type = 'preclose_refresh'
                 """
             ).fetchall()
             for r in rows:
+                try:
+                    payload = json.loads(str(r["payload_json"] or "{}"))
+                    if isinstance(payload, dict) and payload.get("strategy_key") == "etf_rotation":
+                        continue
+                except Exception:
+                    pass
                 raw_created = str(r["created_at"] or "")
                 try:
                     created_dt = datetime.fromisoformat(raw_created)

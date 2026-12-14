@@ -14,7 +14,7 @@ import pandas as pd
 
 from astock_quant.backtest.engine import BacktestEngine, _run_parallel_backtests
 from astock_quant.config import AppConfig, FeeConfig, RiskProfile
-from astock_quant.core.stats import compute_cscv_pbo
+from astock_quant.core.stats import compute_cscv_pbo, compute_return_performance_metrics
 from astock_quant.models import (
     BacktestResult,
     CapacityBottleneckSymbol,
@@ -75,25 +75,14 @@ def _compute_series_perf(
     """Return (annual_return, annual_vol, sharpe_ratio, max_drawdown) from daily returns."""
     arr = np.asarray(rets, dtype=float)
     arr = arr[np.isfinite(arr)]
-    n = len(arr)
-    if n < 2:
+    if len(arr) < 2:
         return 0.0, 0.0, 0.0, 0.0
-    nav = np.cumprod(1.0 + arr)
-    total_ret = float(nav[-1] - 1.0)
-    years = max(1.0 / 252.0, n / 252.0)
-    ann_ret = float((1.0 + total_ret) ** (1.0 / years) - 1.0) if (1.0 + total_ret) > 0.0 else -1.0
-    daily_std = float(np.std(arr, ddof=1))
-    ann_vol = daily_std * math.sqrt(252.0)
-    rf_daily = float(risk_free_annual) / 252.0
-    sharpe = (
-        ((float(np.mean(arr)) - rf_daily) / daily_std) * math.sqrt(252.0)
-        if daily_std > 1e-12
-        else 0.0
+    ann_ret, ann_vol, sharpe, max_dd = compute_return_performance_metrics(
+        arr,
+        trading_days_per_year=252,
+        risk_free_annual=risk_free_annual,
     )
-    peak = np.maximum.accumulate(np.concatenate(([1.0], nav)))
-    dd = (peak[1:] - nav) / np.where(peak[1:] > 0.0, peak[1:], 1.0)
-    max_dd = float(np.max(dd)) if len(dd) > 0 else 0.0
-    return round(ann_ret, 6), round(ann_vol, 6), round(sharpe, 4), round(max(0.0, max_dd), 6)
+    return round(ann_ret, 6), round(ann_vol, 6), round(sharpe, 4), round(max_dd, 6)
 
 
 # =============================================================================

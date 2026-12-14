@@ -97,6 +97,58 @@ def compute_return_moments(equity_curve: list[dict[str, Any]]) -> tuple[int, flo
     return n, skew, max(1.0, kurt)
 
 
+def compute_return_performance_metrics(
+    rets: np.ndarray,
+    *,
+    trading_days_per_year: int = 252,
+    risk_free_annual: float = 0.02,
+    total_return: float | None = None,
+    years: float | None = None,
+    max_drawdown: float | None = None,
+) -> tuple[float, float, float, float]:
+    """Return unrounded (cagr, annual_vol, sharpe_ratio, max_drawdown) from daily returns."""
+    arr = np.asarray(rets, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    n = len(arr)
+    if n == 0:
+        return 0.0, 0.0, 0.0, 0.0
+
+    tdpy = max(1, int(trading_days_per_year))
+    if total_return is None:
+        nav = np.cumprod(1.0 + arr)
+        eff_total_ret = float(nav[-1] - 1.0)
+    else:
+        nav = None
+        eff_total_ret = float(total_return)
+
+    eff_years = float(years) if years is not None else max(1.0 / tdpy, n / float(tdpy))
+    cagr = (
+        float((1.0 + eff_total_ret) ** (1.0 / eff_years) - 1.0)
+        if eff_total_ret > -1.0
+        else -1.0
+    )
+
+    daily_std = float(np.std(arr, ddof=1)) if n > 1 else 0.0
+    ann_vol = daily_std * math.sqrt(tdpy)
+    rf_daily = float(risk_free_annual) / float(tdpy)
+    sharpe = (
+        ((float(np.mean(arr)) - rf_daily) / daily_std) * math.sqrt(tdpy)
+        if daily_std > 1e-12
+        else 0.0
+    )
+
+    if max_drawdown is not None:
+        eff_max_dd = max(0.0, float(max_drawdown))
+    else:
+        if nav is None:
+            nav = np.cumprod(1.0 + arr)
+        peak = np.maximum.accumulate(np.concatenate(([1.0], nav)))
+        dd = (peak[1:] - nav) / np.where(peak[1:] > 0.0, peak[1:], 1.0)
+        eff_max_dd = float(np.max(dd)) if len(dd) > 0 else 0.0
+
+    return cagr, ann_vol, sharpe, max(0.0, eff_max_dd)
+
+
 def compute_deflated_sharpe_ratio(
     observed_sharpe: float,
     n_obs: int,

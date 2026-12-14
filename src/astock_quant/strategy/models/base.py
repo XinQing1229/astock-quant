@@ -72,7 +72,7 @@ class AlphaContext:
     prior_weights: dict[str, float]
     log_float_mv: pd.DataFrame | None = None
     log_adv20: pd.DataFrame | None = None
-    industry_map: dict[str, str] = field(default_factory=dict)
+    industry_map: dict[str, str] | pd.DataFrame = field(default_factory=dict)
     neutralize_strength: float = 0.70
 
 

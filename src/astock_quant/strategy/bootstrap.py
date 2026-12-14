@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 _BUILTIN_MODEL_MODULES: tuple[str, ...] = (
     "astock_quant.strategy.models.static_alpha",
     "astock_quant.strategy.models.ml_alpha_model",
+    "astock_quant.strategy.models.etf_rotation",
 )
 _BOOTSTRAPPED = False
 

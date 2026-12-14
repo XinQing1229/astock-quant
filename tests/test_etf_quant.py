@@ -34,6 +34,7 @@ from etf_quant.indicators import (
     momentum_score,
     regression_slope_r2,
     solve_erc_weights,
+    solve_inv_var_weights,
     solve_ivw_weights,
     volatility_percentile,
     volume_price_flow_factor,
@@ -253,15 +254,15 @@ def test_premium_gate_reroutes_to_fallback() -> None:
     cfg, bundle = _make_synthetic_bundle(n_days=160, seed=5)
     idx = 130
     tdate = bundle.dates[idx]
-    # Force SH513100 to have 6% premium while fallback SH513500 has 0.5% premium
-    bundle.premium_rates.loc[tdate, "SH513100"] = 0.06
-    bundle.premium_rates.loc[tdate, "SH513500"] = 0.005
+    # Core holds SH513500; force 6% premium while fallback SH513100 has 0.5% premium
+    bundle.premium_rates.loc[tdate, "SH513500"] = 0.06
+    bundle.premium_rates.loc[tdate, "SH513100"] = 0.005
 
     combiner = DualEngineCombiner(cfg)
     dec = combiner.step(bundle, date_idx=idx, current_weights={}, force=True)
-    assert "SH513100" not in dec.target_weights
-    assert dec.target_weights.get("SH513500", 0.0) > 0.0
-    assert any("premium_reroute(SH513100" in ev for ev in dec.premium_events)
+    assert "SH513500" not in dec.target_weights
+    assert dec.target_weights.get("SH513100", 0.0) > 0.0
+    assert any("premium_reroute(SH513500" in ev for ev in dec.premium_events)
 
 
 def test_four_pools_and_daily_trigger_and_signal_plan() -> None:
@@ -319,36 +320,63 @@ def test_real_db_stage0_smoke() -> None:
     assert res.oos_metrics is not None
     # All BUY orders strictly obey 100-share lot size (odd lots from ETF splits may be fully sold)
     assert all(t.shares % 100 == 0 for t in res.trades if t.side == "BUY")
-    # Short-bond SH511360 and Core bond SH511010 are removed in v1.4; gold & dividend removed from Satellite
+    # v1.6.0 invariants: 0 overlap between Core & Satellite, inv_var with 50% single-asset cap
+    core_set = set(cfg.core.active_codes())
+    sat_set = set(cfg.satellite_pool_codes())
+    assert core_set.isdisjoint(sat_set)
+    assert core_set == {"SH510880", "SH513500", "SH518880"}
+    assert "SH513100" in sat_set and "SH513500" not in sat_set
+    assert cfg.core.weighting_method == "inv_var"
+    assert cfg.core.max_asset_weight == pytest.approx(0.50)
     assert all(t.code not in ("SH511360", "SH511010") for t in res.trades)
-    assert "SH518880" not in cfg.satellite_pool_codes()
-    assert "SH510880" not in cfg.satellite_pool_codes()
+    assert "SH518880" not in sat_set
+    assert "SH510880" not in sat_set
+
+
+def test_inv_var_weights_and_core_single_asset_cap() -> None:
+    # Low-vol asset gets quadratic preference under inv_var, strictly bounded by cap
+    vols = {"A": 0.05, "B": 0.20, "C": 0.30}
+    w_uncapped = solve_inv_var_weights(vols)
+    assert sum(w_uncapped.values()) == pytest.approx(1.0)
+    assert w_uncapped["A"] > 0.85
+
+    w_capped = solve_inv_var_weights(vols, caps={"A": 0.55, "B": 0.55, "C": 0.55})
+    assert sum(w_capped.values()) == pytest.approx(1.0)
+    assert max(w_capped.values()) <= 0.55 + 1e-9
+    assert w_capped["A"] == pytest.approx(0.55)
+    assert w_capped["B"] > w_capped["C"]
+
+    # End-to-end Core engine strictly honors max_asset_weight=0.55
+    cfg, bundle = _make_synthetic_bundle(n_days=160, seed=7)
+    combiner = DualEngineCombiner(cfg)
+    dec = combiner.step(bundle, date_idx=130, force=True)
+    assert max(dec.core_decision.weights.values()) <= 0.55 + 1e-9
 
 
 def test_e10_holding_high_premium_active_rotation() -> None:
     cfg, bundle = _make_synthetic_bundle(n_days=160, seed=5)
     idx = 130
     tdate = bundle.dates[idx]
-    # Existing holding SH513100 spikes to 9% premium (> 8% rotate threshold), fallback SH513500 is 0.5%
-    bundle.premium_rates.loc[tdate, "SH513100"] = 0.09
-    bundle.premium_rates.loc[tdate, "SH513500"] = 0.005
+    # Existing Core holding SH513500 spikes to 9% premium (> 8% rotate threshold), fallback SH513100 is 0.5%
+    bundle.premium_rates.loc[tdate, "SH513500"] = 0.09
+    bundle.premium_rates.loc[tdate, "SH513100"] = 0.005
 
     combiner = DualEngineCombiner(cfg)
     dec = combiner.step(
         bundle,
         date_idx=idx,
-        current_weights={"SH513100": 0.20, "SH510880": 0.30, "SH511010": 0.50},
+        current_weights={"SH513500": 0.20, "SH510880": 0.30, "SH518880": 0.50},
         force=True,
     )
-    assert "SH513100" not in dec.target_weights
-    assert dec.target_weights.get("SH513500", 0.0) > 0.0
-    assert any("premium_rotate_holding(SH513100" in ev for ev in dec.premium_events)
+    assert "SH513500" not in dec.target_weights
+    assert dec.target_weights.get("SH513100", 0.0) > 0.0
+    assert any("premium_rotate_holding(SH513500" in ev for ev in dec.premium_events)
 
 
 def test_e12_same_close_and_idle_cash_yield_and_cash_defensive() -> None:
     cfg, bundle = _make_synthetic_bundle(n_days=200, seed=21)
-    assert cfg.portfolio.core_weight == pytest.approx(0.60)
-    assert cfg.portfolio.satellite_weight == pytest.approx(0.40)
+    assert cfg.portfolio.core_weight == pytest.approx(0.75)
+    assert cfg.portfolio.satellite_weight == pytest.approx(0.25)
     assert cfg.satellite.defensive_mode == "cash"
 
     c_close = cfg.model_copy(deep=True)

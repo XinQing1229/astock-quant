@@ -7,7 +7,7 @@ import math
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 
@@ -39,6 +39,24 @@ from astock_quant.strategy.models import ALPHA_MODEL_REGISTRY
 from astock_quant.strategy.pipeline import DecisionPipeline
 
 logger = logging.getLogger(__name__)
+
+
+EtfEngineType = Literal["core", "satellite", "fallback"]
+
+
+def _resolve_etf_engine_info(
+    is_etf_rotation: bool,
+    sig: SignalResult | None,
+) -> tuple[EtfEngineType | None, str | None]:
+    """Return structured (engine_type, engine_label) for ETF rotation signals."""
+    if not is_etf_rotation or sig is None:
+        return None, None
+    ec = sig.breakdown.metrics.get("engine_code")
+    if ec == 1.0 or "core_inv_var" in sig.breakdown.component_scores:
+        return "core", "Core 底仓"
+    if ec == 2.0 or "momentum_slope_r2" in sig.breakdown.component_scores:
+        return "satellite", "Satellite 动量"
+    return "fallback", "溢价替代"
 
 
 @dataclass
@@ -268,6 +286,10 @@ class DiagnosticsAndDtoServiceMixin:
         for tr in trades_today:
             filled_by_key[(tr.code, tr.side)] = filled_by_key.get((tr.code, tr.side), 0) + int(tr.shares)
 
+        is_etf_rotation = (
+            self.strategy_key == "etf_rotation" or self.config.strategy.scoring_mode == "etf_rotation"
+        )
+
         actionable: list[dict[str, Any]] = []
         for o in report.orders:
             if not (o.executable and o.delta_shares != 0 and o.side is not None):
@@ -282,6 +304,8 @@ class DiagnosticsAndDtoServiceMixin:
                 confirmed = filled_by_key.get((o.code, o.side), 0)
                 remaining = max(0, suggested - confirmed)
                 status = "filled" if remaining == 0 else ("partial" if confirmed > 0 else "pending")
+            sig = sig_map.get(o.code)
+            engine_type, engine_label = _resolve_etf_engine_info(is_etf_rotation, sig)
             actionable.append(
                 {
                     **o.model_dump(),
@@ -290,20 +314,27 @@ class DiagnosticsAndDtoServiceMixin:
                     "remaining_shares": remaining,
                     "status": status,
                     "protected_holding": o.code in protected_codes,
+                    "engine_type": engine_type,
+                    "engine_label": engine_label,
+                    "etf_premium_rate": sig.etf_premium_rate if sig is not None else None,
                 }
             )
         # Sells before buys for clear operator execution sequence
         actionable.sort(key=lambda x: (0 if x.get("side") == "SELL" else 1, -float(x.get("score", 0.0))))
 
-        missing_stop_positions = [
-            p
-            for p in live_summary.positions
-            if p.total_shares > 0
-            and (
-                p.code not in sig_map
-                or sig_map[p.code].risk.hard_stop_price is None
-            )
-        ]
+        missing_stop_positions = (
+            []
+            if is_etf_rotation
+            else [
+                p
+                for p in live_summary.positions
+                if p.total_shares > 0
+                and (
+                    p.code not in sig_map
+                    or sig_map[p.code].risk.hard_stop_price is None
+                )
+            ]
+        )
         computed_hard_stops: dict[str, float | None] = {}
         if missing_stop_positions:
             try:
@@ -314,6 +345,7 @@ class DiagnosticsAndDtoServiceMixin:
             except Exception as exc:
                 logger.warning("Failed to compute hard stops for live positions: %s", exc)
 
+        total_eq = float(live_summary.total_equity or 0.0)
         holdings = [
             {
                 **p.model_dump(),
@@ -321,11 +353,28 @@ class DiagnosticsAndDtoServiceMixin:
                 "signal_action": sig_map[p.code].action.value if p.code in sig_map else "",
                 "signal_score": sig_map[p.code].score if p.code in sig_map else 0.0,
                 "hard_stop_price": (
-                    sig_map[p.code].risk.hard_stop_price
-                    if (p.code in sig_map and sig_map[p.code].risk.hard_stop_price is not None)
-                    else computed_hard_stops.get(p.code)
+                    None
+                    if is_etf_rotation
+                    else (
+                        sig_map[p.code].risk.hard_stop_price
+                        if (p.code in sig_map and sig_map[p.code].risk.hard_stop_price is not None)
+                        else computed_hard_stops.get(p.code)
+                    )
                 ),
-                "trailing_stop_price": sig_map[p.code].risk.trailing_stop_price if p.code in sig_map else None,
+                "trailing_stop_price": (
+                    None
+                    if is_etf_rotation
+                    else (sig_map[p.code].risk.trailing_stop_price if p.code in sig_map else None)
+                ),
+                "engine_type": _resolve_etf_engine_info(is_etf_rotation, sig_map.get(p.code))[0],
+                "engine_label": _resolve_etf_engine_info(is_etf_rotation, sig_map.get(p.code))[1],
+                "current_weight": round(float(p.market_value) / total_eq, 4) if total_eq > 0 else 0.0,
+                "target_weight": (
+                    round(float(sig_map[p.code].breakdown.metrics.get("target_weight_pct", 0.0)) / 100.0, 4)
+                    if p.code in sig_map
+                    else 0.0
+                ),
+                "etf_premium_rate": sig_map[p.code].etf_premium_rate if p.code in sig_map else None,
             }
             for p in live_summary.positions
             if p.total_shares > 0
@@ -347,6 +396,15 @@ class DiagnosticsAndDtoServiceMixin:
             }
             for s in ranked
         ]
+
+        catchup_summary: dict[str, Any] | None = None
+        if is_etf_rotation:
+            try:
+                from astock_quant.services.etf_catchup_runner import get_catchup_last_summary
+
+                catchup_summary = get_catchup_last_summary(self.db, report.account)
+            except Exception as exc:
+                logger.debug("Failed to load ETF catch-up summary: %s", exc)
 
         return FrontDecisionDTO(
             account=report.account,
@@ -374,6 +432,7 @@ class DiagnosticsAndDtoServiceMixin:
             review_delta=report.review_delta.model_dump() if report.review_delta else None,
             daily_pnl_breakdown=report.daily_pnl.model_dump() if report.daily_pnl else None,
             conditional_orders=list(report.conditional_orders),
+            catchup_summary=catchup_summary,
         )
 
     def _load_latest_decision_index(

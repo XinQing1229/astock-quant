@@ -269,3 +269,72 @@ def test_alpha_static_pit_plugin_registration_and_isolation():
     assert base_cfg.universe.use_float_mv_neutralize is False
     assert float(base_cfg.strategy.weights.fundamental_quality) == 0.0
     assert "neg_idio_vol60" not in base_cfg.strategy.active_factors["tail_stability"]
+
+
+def test_build_pit_industry_map_is_strictly_causal_and_falls_back() -> None:
+    from astock_quant.models import AssetType, InstrumentMeta
+    from astock_quant.strategy.alpha_engine import _build_pit_industry_map
+
+    dates = ["2024-01-01", "2024-06-01", "2024-12-01"]
+    codes = ["600000.SH", "000001.SZ", "600036.SH"]
+    instruments = {
+        "600000.SH": InstrumentMeta(code="600000.SH", name="浦发", asset_type=AssetType.STOCK, industry="银行"),
+        "000001.SZ": InstrumentMeta(code="000001.SZ", name="平安", asset_type=AssetType.STOCK, industry="非银金融"),
+    }
+    history = [
+        {"code": "600000.SH", "effective_from": "2024-05-01", "industry": "计算机"},
+        {"code": "600000.SH", "effective_from": "2024-10-01", "industry": "银行"},
+        {"code": "600036.SH", "effective_from": "2024-06-01", "industry": "银行"},
+    ]
+
+    mat = _build_pit_industry_map(
+        dates,
+        codes,
+        instruments_by_code=instruments,
+        industry_history=history,
+    )
+    assert isinstance(mat, pd.DataFrame)
+    # 2024-01-01: no history yet -> falls back to static instruments_by_code (or "" for missing)
+    assert mat.loc["2024-01-01", "600000.SH"] == "银行"
+    assert mat.loc["2024-01-01", "600036.SH"] == ""
+    # 2024-06-01: 600000.SH uses 2024-05-01 ("计算机"), ignores future 2024-10-01 ("银行")
+    assert mat.loc["2024-06-01", "600000.SH"] == "计算机"
+    assert mat.loc["2024-06-01", "600036.SH"] == "银行"
+    # 2024-12-01: 600000.SH switches to 2024-10-01 ("银行"); 000001.SZ always falls back to "非银金融"
+    assert mat.loc["2024-12-01", "600000.SH"] == "银行"
+    assert mat.loc["2024-12-01", "000001.SZ"] == "非银金融"
+
+
+def test_normalize_cross_section_panels_supports_pit_industry_matrix() -> None:
+    from astock_quant.strategy.factors.registry import normalize_cross_section_panels_batch
+
+    dates = ["2024-01-02", "2024-01-03"]
+    cols = [f"6000{i:02d}.SH" for i in range(12)]
+    raw_df = pd.DataFrame(
+        [list(range(12)), list(range(12))],
+        index=dates,
+        columns=cols,
+        dtype=float,
+    )
+    valid_mask = pd.DataFrame(True, index=dates, columns=cols)
+    log_mv = pd.DataFrame(20.0, index=dates, columns=cols)
+
+    # On day 0, split 6/6; on day 1, split 5/7 so industry group means differ
+    ind_df = pd.DataFrame(
+        [
+            ["银行"] * 6 + ["医药"] * 6,
+            ["银行"] * 5 + ["医药"] * 7,
+        ],
+        index=dates,
+        columns=cols,
+    )
+    out = normalize_cross_section_panels_batch(
+        {"f1": raw_df, "f2": raw_df * 2.0},
+        valid_mask=valid_mask,
+        log_float_mv=log_mv,
+        industry_map=ind_df,
+        neutralize_strength=1.0,
+    )
+    assert not out["f1"].isna().all().all()
+    # Day 0 and Day 1 have identical raw values but swapped industries, so neutralization must differ
+    assert not np.allclose(out["f1"].iloc[0].to_numpy(), out["f1"].iloc[1].to_numpy())
