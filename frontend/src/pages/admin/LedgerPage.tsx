@@ -29,9 +29,9 @@ const DEFAULT_ACCOUNTS: AccountMeta[] = [
     account_type: "paper",
     auto_fill_mode: "manual",
     status: "active",
-    initial_capital: 200000,
-    cash: 200000,
-    total_shares: 200000,
+    initial_capital: 100000,
+    cash: 100000,
+    total_shares: 100000,
   },
 ];
 

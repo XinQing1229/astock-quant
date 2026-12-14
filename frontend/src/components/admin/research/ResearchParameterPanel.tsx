@@ -18,7 +18,7 @@ export interface ResearchParamsState {
   useLatestEnd: boolean;
   scoringMode: string;
   profileName: string;
-  fillMode: "close" | "next_open";
+  fillMode: "next_open" | "next_vwap";
   usePit: boolean;
   includeZoo: boolean;
   saveExperiment: boolean;
@@ -181,14 +181,14 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
           <span className="text-[11px] font-medium text-slate-500">撮合模式</span>
           <Select
             value={params.fillMode}
-            onValueChange={(v) => onParamsChange({ fillMode: v as "close" | "next_open" })}
+            onValueChange={(v) => onParamsChange({ fillMode: v as "next_open" | "next_vwap" })}
           >
             <SelectTrigger aria-label="撮合模式">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="close">收盘成交 (close)</SelectItem>
               <SelectItem value="next_open">次日开盘 (next_open)</SelectItem>
+              <SelectItem value="next_vwap">次日均价 (next_vwap)</SelectItem>
             </SelectContent>
           </Select>
         </div>

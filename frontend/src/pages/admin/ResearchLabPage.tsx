@@ -25,7 +25,7 @@ const DEFAULT_PARAMS: ResearchParamsState = {
   useLatestEnd: true,
   scoringMode: "alpha_static_pit",
   profileName: "aggressive",
-  fillMode: "close",
+  fillMode: "next_open",
   usePit: true,
   includeZoo: false,
   saveExperiment: true,

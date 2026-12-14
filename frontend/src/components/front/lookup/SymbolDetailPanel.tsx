@@ -269,7 +269,11 @@ export const SymbolDetailPanel: React.FC<SymbolDetailPanelProps> = ({
       {/* Factor Breakdown & Reasons */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
-          <h3 className="text-xs font-semibold text-slate-900">4 维因子贡献分</h3>
+          <h3 className="text-xs font-semibold text-slate-900">
+            {detail.component_scores && Object.keys(detail.component_scores).length > 0
+              ? `${Object.keys(detail.component_scores).length} 维因子贡献分`
+              : "多维因子贡献分"}
+          </h3>
           {detail.component_scores && Object.keys(detail.component_scores).length > 0 ? (
             <div className="space-y-2.5">
               {Object.entries(detail.component_scores).map(([k, v]) => (

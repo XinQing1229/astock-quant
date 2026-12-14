@@ -21,12 +21,7 @@ export const SymbolLookupPage: React.FC = () => {
   const account: AccountType = normalizeAccountParam(searchParams.get("account"));
   const urlCode = (searchParams.get("code") || "").trim();
 
-  const [inputState, setInputState] = useState<{ urlCode: string; value: string }>({
-    urlCode,
-    value: urlCode,
-  });
-  const queryInput = inputState.urlCode === urlCode ? inputState.value : urlCode;
-  const setQueryInput = (next: string) => setInputState({ urlCode, value: next });
+  const [queryInput, setQueryInput] = useState("");
   const debouncedQuery = useDebouncedValue(queryInput.trim(), 250);
   const selectedCode = urlCode;
   const [mode, setMode] = useState<DecisionMode>("preclose");
@@ -146,7 +141,7 @@ export const SymbolLookupPage: React.FC = () => {
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h1 className="text-lg font-semibold tracking-tight text-slate-900">个股查询</h1>
             <span className="text-xs text-slate-500">
-              评分、建议限价、风控止损位与 4 维因子拆解
+              评分、建议限价、风控止损位与多维因子拆解
             </span>
           </div>
           <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs font-medium">
@@ -222,7 +217,7 @@ export const SymbolLookupPage: React.FC = () => {
                 在左侧选择一只股票，或上方输入代码/名称开始查询
               </div>
               <p className="text-xs text-slate-400">
-                可查看该股的综合评分、股池排名、买卖建议限价、硬止损/移动止盈位及 4 维因子拆解。
+                可查看该股的综合评分、股池排名、买卖建议限价、硬止损/移动止盈位及多维因子拆解。
               </p>
             </div>
           )}

@@ -176,7 +176,9 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
 
               {data.component_scores && Object.keys(data.component_scores).length > 0 && (
                 <div className="space-y-2">
-                  <h4 className="font-semibold text-slate-800">4 维因子贡献分</h4>
+                  <h4 className="font-semibold text-slate-800">
+                    {Object.keys(data.component_scores).length} 维因子贡献分
+                  </h4>
                   <div className="space-y-2">
                     {Object.entries(data.component_scores).map(([k, v]) => (
                       <div key={k} className="space-y-1">

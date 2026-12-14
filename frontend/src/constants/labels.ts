@@ -53,4 +53,5 @@ export const FACTOR_LABELS: Record<string, string> = {
   tail_stability: "尾部稳定",
   volume_price_alpha: "量价 Alpha",
   pullback_control: "回撤控制",
+  fundamental_quality: "基本面质量",
 };
