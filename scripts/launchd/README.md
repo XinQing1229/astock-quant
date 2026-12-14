@@ -4,6 +4,23 @@
 
 ## 安装步骤
 
+### 方式一：一键脚本安装（推荐）
+
+脚本会自动替换项目绝对路径、执行 `plutil -lint` 语法校验并加载至 `~/Library/LaunchAgents/`：
+
+```bash
+# 预检模板渲染与语法校验（不写入系统目录）
+bash scripts/launchd/install.sh --dry-run
+
+# 安装并加载定时任务
+bash scripts/launchd/install.sh
+
+# 卸载任务
+bash scripts/launchd/install.sh --uninstall
+```
+
+### 方式二：手动安装
+
 1. 创建日志目录（若尚未存在）：
 
 ```bash
@@ -45,7 +62,7 @@ launchctl bootout gui/$(id -u)/com.astock_quant.review
 
 ## 说明
 
-- `astock daily` 内置在线 `trading_calendar` 交易日门禁与同日幂等锁：法定节假日自动跳过，同日重复触发不重复推送、不污染净值表。
+- `astock daily` 默认覆盖全部活跃模拟盘账本，并内置在线 `trading_calendar` 交易日门禁与同日幂等锁：法定节假日自动跳过，同日重复触发不重复推送、不污染净值表。
 - 执行日志保存在 `data/logs/launchd_preclose.{out,err}.log` 与 `data/logs/launchd_review.{out,err}.log`。
 - **性能参考（2026-12-08 实测，1805 只池）**：日线加载 ~2.0s、打分核心 ~3.6s、实时盘口 ~11.8s、完整 preclose 决策 ~27.8s，远低于 14:30–14:55 窗口。
 - **已知降级**：在线交易日历偶发返回空列表时，决策会回退为本地基准历史日期反推，日志出现"在线交易日历返回空列表"即属此情况，需关注当日门禁是否可靠。
