@@ -451,6 +451,49 @@ const ExperimentGroupTable: React.FC<ExperimentGroupTableProps> = ({
                           </div>
                         </div>
                       </div>
+                      {exp.scoring_mode === "etf_rotation" &&
+                        exp.params &&
+                        typeof exp.params === "object" && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-2 font-mono text-[11px] text-slate-600">
+                            <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-800">
+                              配比{" "}
+                              {String((exp.params as Record<string, unknown>).allocation_mode ?? "static") ===
+                              "inv_vol"
+                                ? "动态 inv_vol"
+                                : `${Math.round(Number((exp.params as Record<string, unknown>).core_weight ?? 0.6) * 100)}/${Math.round(Number((exp.params as Record<string, unknown>).satellite_weight ?? 0.4) * 100)}`}
+                            </span>
+                            {(exp.params as Record<string, unknown>).core_max_asset_weight != null && (
+                              <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+                                Core上限{" "}
+                                {Math.round(
+                                  Number((exp.params as Record<string, unknown>).core_max_asset_weight) *
+                                    100
+                                )}
+                                %
+                              </span>
+                            )}
+                            {(exp.params as Record<string, unknown>).satellite_top_k != null && (
+                              <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+                                Sat Top-{String((exp.params as Record<string, unknown>).satellite_top_k)} ·{" "}
+                                {String(
+                                  (exp.params as Record<string, unknown>).satellite_rebalance_freq ??
+                                    "weekly"
+                                )}
+                              </span>
+                            )}
+                            {(exp.params as Record<string, unknown>).etf_gate_score != null && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-semibold ${
+                                  (exp.params as Record<string, unknown>).etf_gate_passed
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                门禁 {String((exp.params as Record<string, unknown>).etf_gate_score)}
+                              </span>
+                            )}
+                          </div>
+                        )}
                     </td>
                   </tr>
                 )}

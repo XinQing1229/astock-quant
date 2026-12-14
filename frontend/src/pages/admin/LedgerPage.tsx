@@ -2,6 +2,8 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  DEFAULT_PAPER_ACCOUNT_ID,
+  PAPER_ACCOUNT_TYPE,
   type AccountMeta,
   type AccountType,
   fetchAdminAccountCashflows,
@@ -24,9 +26,9 @@ const EMPTY_HARD_STOPS: Record<string, number | null | undefined> = {};
 
 const DEFAULT_ACCOUNTS: AccountMeta[] = [
   {
-    account: "paper",
+    account: DEFAULT_PAPER_ACCOUNT_ID,
     label: "默认模拟盘",
-    account_type: "paper",
+    account_type: PAPER_ACCOUNT_TYPE,
     auto_fill_mode: "manual",
     status: "active",
     initial_capital: 100000,
@@ -242,7 +244,11 @@ export const LedgerPage: React.FC = () => {
         )}
       </section>
 
-      <LedgerPositionsTable positions={positions} hardStops={hardStops} />
+      <LedgerPositionsTable
+        positions={positions}
+        hardStops={hardStops}
+        hideHardStop={currentMeta?.resolved_strategy_key === "etf_rotation"}
+      />
 
       <LedgerActionForms
         account={account}

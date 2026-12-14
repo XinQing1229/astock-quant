@@ -4,11 +4,13 @@ import type { CashFlowRecord, Position, TradeRecord } from "@/api/client";
 interface LedgerPositionsTableProps {
   positions: Position[];
   hardStops: Record<string, number | null | undefined>;
+  hideHardStop?: boolean;
 }
 
 export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = React.memo(({
   positions,
   hardStops,
+  hideHardStop = false,
 }) => (
   <section className="rounded-lg border border-slate-200 bg-white p-5">
     <h3 className="mb-3 text-sm font-bold text-slate-900">当前持仓明细（{positions.length} 只）</h3>
@@ -20,7 +22,7 @@ export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = React.m
             <th className="py-2 pr-3">总股 / 可卖</th>
             <th className="py-2 pr-3">成本价</th>
             <th className="py-2 pr-3">现价</th>
-            <th className="py-2 pr-3">硬止损价</th>
+            {!hideHardStop && <th className="py-2 pr-3">硬止损价</th>}
             <th className="py-2 pr-3">浮盈亏</th>
             <th className="py-2">建仓日</th>
           </tr>
@@ -36,9 +38,11 @@ export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = React.m
               </td>
               <td className="py-2 pr-3 font-mono">¥{p.avg_cost.toFixed(3)}</td>
               <td className="py-2 pr-3 font-mono">¥{p.last_price.toFixed(3)}</td>
-              <td className="py-2 pr-3 font-mono text-amber-700">
-                {hardStops[p.code] != null ? `¥${Number(hardStops[p.code]).toFixed(3)}` : "-"}
-              </td>
+              {!hideHardStop && (
+                <td className="py-2 pr-3 font-mono text-amber-700">
+                  {hardStops[p.code] != null ? `¥${Number(hardStops[p.code]).toFixed(3)}` : "-"}
+                </td>
+              )}
               <td
                 className={`py-2 pr-3 font-mono font-semibold ${
                   p.unrealized_pnl >= 0 ? "text-red-600" : "text-green-600"
@@ -52,7 +56,7 @@ export const LedgerPositionsTable: React.FC<LedgerPositionsTableProps> = React.m
           ))}
           {positions.length === 0 && (
             <tr>
-              <td colSpan={7} className="py-5 text-center text-slate-400">
+              <td colSpan={hideHardStop ? 6 : 7} className="py-5 text-center text-slate-400">
                 当前空仓
               </td>
             </tr>

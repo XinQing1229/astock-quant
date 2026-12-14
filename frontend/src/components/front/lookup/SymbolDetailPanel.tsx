@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { AlertCircle, AlertTriangle, LineChart, RefreshCw, Shield } from "lucide-react";
 import type { AccountType, FrontSymbolDetailDTO } from "@/api/client";
 import { FACTOR_LABELS } from "@/constants/labels";
+import { getStrategyCapabilities } from "@/constants/strategyCapabilities";
 
 const ACTION_BADGE_STYLES: Record<string, string> = {
   BUY: "bg-red-50 text-red-700 ring-1 ring-inset ring-red-200/80",
@@ -23,6 +24,7 @@ const ACTION_LABELS: Record<string, string> = {
 interface SymbolDetailPanelProps {
   detail: FrontSymbolDetailDTO;
   account: AccountType;
+  isEtfRotation?: boolean;
   isFetching: boolean;
   onRefreshLiveQuote: () => void;
 }
@@ -30,6 +32,7 @@ interface SymbolDetailPanelProps {
 export const SymbolDetailPanel: React.FC<SymbolDetailPanelProps> = ({
   detail,
   account,
+  isEtfRotation = true,
   isFetching,
   onRefreshLiveQuote,
 }) => {
@@ -55,7 +58,9 @@ export const SymbolDetailPanel: React.FC<SymbolDetailPanelProps> = ({
                     detail.in_watchlist ? "bg-emerald-500" : "bg-slate-300"
                   }`}
                 />
-                {detail.in_watchlist ? "生产股池内" : "股池外标的"}
+                {detail.in_watchlist
+                  ? getStrategyCapabilities(isEtfRotation).poolInLabel
+                  : getStrategyCapabilities(isEtfRotation).poolOutLabel}
               </span>
               {detail.protected_holding && (
                 <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
@@ -99,7 +104,7 @@ export const SymbolDetailPanel: React.FC<SymbolDetailPanelProps> = ({
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${isFetching ? "animate-spin" : ""}`} />
-                刷新实时盘口限价
+                {getStrategyCapabilities(isEtfRotation).refreshQuoteLabel}
               </button>
             </div>
             <div className="flex items-baseline gap-2.5">
@@ -163,63 +168,98 @@ export const SymbolDetailPanel: React.FC<SymbolDetailPanelProps> = ({
           </div>
         </div>
 
-        {/* Band 3: Flat 4-Column Risk Stops & Trigger Strip */}
-        <div className="grid grid-cols-2 divide-y divide-slate-200 border-t border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-          <div className="px-4 py-3">
-            <div className="text-[11px] text-slate-500">硬止损价</div>
-            <div
-              className={`mt-1 font-mono ${
-                detail.hard_stop_price && detail.hard_stop_price > 0
-                  ? "text-sm font-semibold text-green-700"
-                  : "text-xs text-slate-400"
-              }`}
-            >
-              {detail.hard_stop_price && detail.hard_stop_price > 0
-                ? formatPrice(detail.hard_stop_price)
-                : "建仓后设置"}
+        {/* Band 3: Flat 4-Column Risk Stops or ETF Position/Rank Strip */}
+        {isEtfRotation ? (
+          <div className="grid grid-cols-2 divide-y divide-slate-200 border-t border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">观察池排名</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-slate-900">
+                {detail.rank != null && detail.universe_size
+                  ? `#${detail.rank} / ${detail.universe_size}`
+                  : detail.in_watchlist
+                    ? "池内"
+                    : "池外"}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">目标仓位权重</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-slate-900">
+                {detail.target_weight != null ? formatPct(detail.target_weight) : "—"}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">当前持仓</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-slate-900">
+                {(detail.position_shares ?? 0) > 0 ? `${detail.position_shares} 股` : "未持仓"}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">建议调仓</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-slate-900">
+                {(detail.suggested_shares ?? 0) > 0 && detail.order_side
+                  ? `${detail.order_side === "BUY" ? "买入" : "卖出"} ${detail.suggested_shares} 股`
+                  : "保持观望"}
+              </div>
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] text-slate-500">移动止盈价</div>
-            <div
-              className={`mt-1 font-mono ${
-                detail.trailing_stop_price && detail.trailing_stop_price > 0
-                  ? "text-sm font-semibold text-amber-700"
-                  : "text-xs text-slate-400"
-              }`}
-            >
-              {detail.trailing_stop_price && detail.trailing_stop_price > 0
-                ? formatPrice(detail.trailing_stop_price)
-                : "盈利后激活"}
+        ) : (
+          <div className="grid grid-cols-2 divide-y divide-slate-200 border-t border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">硬止损价</div>
+              <div
+                className={`mt-1 font-mono ${
+                  detail.hard_stop_price && detail.hard_stop_price > 0
+                    ? "text-sm font-semibold text-green-700"
+                    : "text-xs text-slate-400"
+                }`}
+              >
+                {detail.hard_stop_price && detail.hard_stop_price > 0
+                  ? formatPrice(detail.hard_stop_price)
+                  : "建仓后设置"}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">移动止盈价</div>
+              <div
+                className={`mt-1 font-mono ${
+                  detail.trailing_stop_price && detail.trailing_stop_price > 0
+                    ? "text-sm font-semibold text-amber-700"
+                    : "text-xs text-slate-400"
+                }`}
+              >
+                {detail.trailing_stop_price && detail.trailing_stop_price > 0
+                  ? formatPrice(detail.trailing_stop_price)
+                  : "盈利后激活"}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">临界买入触发价</div>
+              <div
+                className={`mt-1 font-mono ${
+                  detail.next_buy_trigger_price
+                    ? "text-sm font-semibold text-red-600"
+                    : "text-xs text-slate-300"
+                }`}
+              >
+                {detail.next_buy_trigger_price ? formatPrice(detail.next_buy_trigger_price) : "—"}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[11px] text-slate-500">临界止损触发价</div>
+              <div
+                className={`mt-1 font-mono ${
+                  detail.next_sell_trigger_price && detail.next_sell_trigger_price > 0
+                    ? "text-sm font-semibold text-green-600"
+                    : "text-xs text-slate-300"
+                }`}
+              >
+                {detail.next_sell_trigger_price && detail.next_sell_trigger_price > 0
+                  ? formatPrice(detail.next_sell_trigger_price)
+                  : "—"}
+              </div>
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] text-slate-500">临界买入触发价</div>
-            <div
-              className={`mt-1 font-mono ${
-                detail.next_buy_trigger_price
-                  ? "text-sm font-semibold text-red-600"
-                  : "text-xs text-slate-300"
-              }`}
-            >
-              {detail.next_buy_trigger_price ? formatPrice(detail.next_buy_trigger_price) : "—"}
-            </div>
-          </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] text-slate-500">临界止损触发价</div>
-            <div
-              className={`mt-1 font-mono ${
-                detail.next_sell_trigger_price && detail.next_sell_trigger_price > 0
-                  ? "text-sm font-semibold text-green-600"
-                  : "text-xs text-slate-300"
-              }`}
-            >
-              {detail.next_sell_trigger_price && detail.next_sell_trigger_price > 0
-                ? formatPrice(detail.next_sell_trigger_price)
-                : "—"}
-            </div>
-          </div>
-        </div>
+        )}
 
         {/* Band 4: Position & Order Footer Strip */}
         {((detail.position_shares ?? 0) > 0 || (detail.suggested_shares ?? 0) > 0) && (

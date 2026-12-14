@@ -7,9 +7,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TAB_DEFS, validateResearchDateRange, type LabTab } from "./researchFormatters";
+import {
+  ETF_SWEEP_PRESETS,
+  ETF_TAB_DEFS,
+  TAB_DEFS,
+  validateResearchDateRange,
+  type LabTab,
+} from "./researchFormatters";
 import { ResearchDateRangeBar } from "./ResearchDateRangeBar";
 import { ResearchJobProgressBanner } from "./ResearchJobProgressBanner";
+import { getStrategyCapabilities } from "@/constants/strategyCapabilities";
 
 export interface ResearchParamsState {
   source: "release" | "draft";
@@ -18,7 +25,7 @@ export interface ResearchParamsState {
   useLatestEnd: boolean;
   scoringMode: string;
   profileName: string;
-  fillMode: "next_open" | "next_vwap";
+  fillMode: "next_open" | "next_vwap" | "same_close_approx";
   usePit: boolean;
   includeZoo: boolean;
   saveExperiment: boolean;
@@ -27,6 +34,17 @@ export interface ResearchParamsState {
   wfTestDays: number;
   wfStepDays: number;
   wfMode: "expanding" | "rolling";
+  // ETF-specific research controls
+  etfSweepPreset: string;
+  etfUseCustomOverrides: boolean;
+  etfAllocationMode: "static" | "inv_vol";
+  etfCoreWeight: number;
+  etfSatelliteWeight: number;
+  etfCoreMaxAssetWeight: number;
+  etfSatelliteTopK: number;
+  etfSatelliteRebalanceFreq: "weekly" | "biweekly" | "monthly" | "daily_trigger";
+  etfSlippageBps: number;
+  etfUseSplice: boolean;
 }
 
 export interface ResearchParameterPanelProps {
@@ -69,15 +87,26 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
     availableDateRange?.earliest_date ?? "",
     availableDateRange?.latest_date ?? ""
   );
+  const strategyCaps = getStrategyCapabilities(params.scoringMode);
+  const isEtfRotation = strategyCaps.isEtfRotation;
+  const visibleTabs = isEtfRotation ? ETF_TAB_DEFS : TAB_DEFS;
+
+  const etfRatioPresets = [
+    { label: "60/40", mode: "static" as const, cw: 0.6, sw: 0.4 },
+    { label: "70/30", mode: "static" as const, cw: 0.7, sw: 0.3 },
+    { label: "75/25", mode: "static" as const, cw: 0.75, sw: 0.25 },
+    { label: "80/20", mode: "static" as const, cw: 0.8, sw: 0.2 },
+    { label: "50/50", mode: "static" as const, cw: 0.5, sw: 0.5 },
+    { label: "100/0", mode: "static" as const, cw: 1.0, sw: 0.0 },
+    { label: "动态inv_vol", mode: "inv_vol" as const, cw: 0.5, sw: 0.5 },
+  ];
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-bold text-slate-900">策略研究实验室</h1>
-          <p className="text-xs text-slate-500">
-            所有重计算均通过独立异步 Worker 执行，支持在生产版本与未发布草稿间无副作用切换验证。
-          </p>
+          <p className="text-xs text-slate-500">{strategyCaps.researchSubtitle}</p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -111,7 +140,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
 
       {/* Tab Bar */}
       <div className="mt-3 flex flex-wrap gap-1 border-b border-slate-200 pb-2.5">
-        {TAB_DEFS.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -139,10 +168,12 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
         onChange={onParamsChange}
       />
 
-      {/* Row 2: Model, Risk Profile, Fill Mode & Submit */}
+      {/* Row 2: Model, Mode/Preset, Fill Mode & Submit */}
       <div className="mt-3 grid grid-cols-1 items-end gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] font-medium text-slate-500">Alpha 模型</span>
+          <span className="text-[11px] font-medium text-slate-500">
+            {strategyCaps.researchModelFieldLabel}
+          </span>
           <Select
             value={params.scoringMode}
             onValueChange={(scoringMode) => onParamsChange({ scoringMode })}
@@ -160,38 +191,112 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
           </Select>
         </div>
 
-        <div className="flex flex-col gap-1">
-          <span className="text-[11px] font-medium text-slate-500">风险档位</span>
-          <Select
-            value={params.profileName}
-            onValueChange={(profileName) => onParamsChange({ profileName })}
-          >
-            <SelectTrigger aria-label="风险档位">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="aggressive">aggressive (进取)</SelectItem>
-              <SelectItem value="balanced">balanced (均衡)</SelectItem>
-              <SelectItem value="defensive">defensive (防守)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
+        {isEtfRotation ? (
+          activeTab === "sensitivity" ? (
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <span className="text-[11px] font-medium text-slate-500">消融 / 扫描实验套件</span>
+              <Select
+                value={params.etfSweepPreset}
+                onValueChange={(etfSweepPreset) => onParamsChange({ etfSweepPreset })}
+              >
+                <SelectTrigger aria-label="消融实验套件">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ETF_SWEEP_PRESETS.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-slate-500">撮合口径</span>
+                <Select
+                  value={params.fillMode === "next_vwap" ? "next_open" : params.fillMode}
+                  onValueChange={(v) =>
+                    onParamsChange({ fillMode: v as "next_open" | "same_close_approx" })
+                  }
+                >
+                  <SelectTrigger aria-label="撮合模式">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="next_open">次日开盘 (next_open · 零前视)</SelectItem>
+                    <SelectItem value="same_close_approx">14:50 尾盘近似 (same_close)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-slate-500">实验参数模式</span>
+                <div className="inline-flex h-8.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => onParamsChange({ etfUseCustomOverrides: false })}
+                    className={`flex-1 rounded-md px-2 font-medium transition-colors ${
+                      !params.etfUseCustomOverrides
+                        ? "bg-white text-slate-900"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    跟随{params.source === "draft" ? "草稿" : "生产"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onParamsChange({ etfUseCustomOverrides: true })}
+                    className={`flex-1 rounded-md px-2 font-medium transition-colors ${
+                      params.etfUseCustomOverrides
+                        ? "bg-slate-900 text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    临时调参
+                  </button>
+                </div>
+              </div>
+            </>
+          )
+        ) : (
+          <>
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-slate-500">风险档位</span>
+              <Select
+                value={params.profileName}
+                onValueChange={(profileName) => onParamsChange({ profileName })}
+              >
+                <SelectTrigger aria-label="风险档位">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="aggressive">aggressive (进取)</SelectItem>
+                  <SelectItem value="balanced">balanced (均衡)</SelectItem>
+                  <SelectItem value="defensive">defensive (防守)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
 
-        <div className="flex flex-col gap-1">
-          <span className="text-[11px] font-medium text-slate-500">撮合模式</span>
-          <Select
-            value={params.fillMode}
-            onValueChange={(v) => onParamsChange({ fillMode: v as "next_open" | "next_vwap" })}
-          >
-            <SelectTrigger aria-label="撮合模式">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="next_open">次日开盘 (next_open)</SelectItem>
-              <SelectItem value="next_vwap">次日均价 (next_vwap)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-slate-500">撮合模式</span>
+              <Select
+                value={params.fillMode === "same_close_approx" ? "next_open" : params.fillMode}
+                onValueChange={(v) =>
+                  onParamsChange({ fillMode: v as "next_open" | "next_vwap" })
+                }
+              >
+                <SelectTrigger aria-label="撮合模式">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="next_open">次日开盘 (next_open)</SelectItem>
+                  <SelectItem value="next_vwap">次日均价 (next_vwap)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </>
+        )}
 
         <button
           type="button"
@@ -203,17 +308,190 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
         </button>
       </div>
 
+      {/* ETF Quick Parameter Override Bar */}
+      {isEtfRotation && activeTab !== "sensitivity" && (
+        <div className="mt-3 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-slate-700">Core/Sat 快捷实验配比：</span>
+              {etfRatioPresets.map((p) => {
+                const active =
+                  params.etfUseCustomOverrides &&
+                  params.etfAllocationMode === p.mode &&
+                  (p.mode === "inv_vol" ||
+                    (Math.abs(params.etfCoreWeight - p.cw) < 1e-4 &&
+                      Math.abs(params.etfSatelliteWeight - p.sw) < 1e-4));
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() =>
+                      onParamsChange({
+                        etfUseCustomOverrides: true,
+                        etfAllocationMode: p.mode,
+                        etfCoreWeight: p.cw,
+                        etfSatelliteWeight: p.sw,
+                      })
+                    }
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                      active
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+            {params.etfUseCustomOverrides && (
+              <button
+                type="button"
+                onClick={() => onParamsChange({ etfUseCustomOverrides: false })}
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-900"
+              >
+                清除临时调参
+              </button>
+            )}
+          </div>
+
+          {params.etfUseCustomOverrides && (
+            <div className="mt-2.5 grid grid-cols-2 gap-2.5 border-t border-slate-200/70 pt-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-500">Core 权重</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0}
+                  max={1}
+                  disabled={params.etfAllocationMode === "inv_vol"}
+                  value={params.etfCoreWeight}
+                  onChange={(e) => {
+                    const cw = Math.max(0, Math.min(1, Number(e.target.value) || 0));
+                    onParamsChange({
+                      etfCoreWeight: cw,
+                      etfSatelliteWeight: Number((1 - cw).toFixed(2)),
+                    });
+                  }}
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs disabled:opacity-50"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-500">Satellite 权重</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0}
+                  max={1}
+                  disabled={params.etfAllocationMode === "inv_vol"}
+                  value={params.etfSatelliteWeight}
+                  onChange={(e) => {
+                    const sw = Math.max(0, Math.min(1, Number(e.target.value) || 0));
+                    onParamsChange({
+                      etfSatelliteWeight: sw,
+                      etfCoreWeight: Number((1 - sw).toFixed(2)),
+                    });
+                  }}
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs disabled:opacity-50"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-500">Core 单标上限</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.3}
+                  max={1}
+                  value={params.etfCoreMaxAssetWeight}
+                  onChange={(e) =>
+                    onParamsChange({
+                      etfCoreMaxAssetWeight: Math.max(0.3, Math.min(1, Number(e.target.value) || 0.55)),
+                    })
+                  }
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-500">Sat Top-K</span>
+                <input
+                  type="number"
+                  step={1}
+                  min={1}
+                  max={5}
+                  value={params.etfSatelliteTopK}
+                  onChange={(e) =>
+                    onParamsChange({
+                      etfSatelliteTopK: Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 2))),
+                    })
+                  }
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-500">Sat 调仓频率</span>
+                <select
+                  value={params.etfSatelliteRebalanceFreq}
+                  onChange={(e) =>
+                    onParamsChange({
+                      etfSatelliteRebalanceFreq: e.target.value as
+                        | "weekly"
+                        | "biweekly"
+                        | "monthly"
+                        | "daily_trigger",
+                    })
+                  }
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs"
+                >
+                  <option value="weekly">周频</option>
+                  <option value="biweekly">双周频</option>
+                  <option value="monthly">月频</option>
+                  <option value="daily_trigger">日频触发</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-500">单边滑点 (bps)</span>
+                <input
+                  type="number"
+                  step={1}
+                  min={0}
+                  max={50}
+                  value={params.etfSlippageBps}
+                  onChange={(e) =>
+                    onParamsChange({
+                      etfSlippageBps: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Row 3: Context-specific options */}
       <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-slate-100 pt-2.5 text-xs text-slate-600">
-        <label className="inline-flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            checked={params.usePit}
-            onChange={(e) => onParamsChange({ usePit: e.target.checked })}
-            className="accent-slate-900"
-          />
-          启用 PIT 历史股票池快照
-        </label>
+        {isEtfRotation ? (
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={params.etfUseSplice}
+              onChange={(e) => onParamsChange({ etfUseSplice: e.target.checked })}
+              className="accent-slate-900"
+            />
+            启用口径 B（上市前底层指数向后拼接压测）
+          </label>
+        ) : (
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={params.usePit}
+              onChange={(e) => onParamsChange({ usePit: e.target.checked })}
+              className="accent-slate-900"
+            />
+            启用 PIT 历史股票池快照
+          </label>
+        )}
 
         {activeTab === "factor_lab" && (
           <label className="inline-flex cursor-pointer items-center gap-1.5">

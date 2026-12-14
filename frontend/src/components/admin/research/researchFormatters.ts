@@ -8,6 +8,28 @@ export const TAB_DEFS: Array<{ id: LabTab; label: string; jobType: string }> = [
   { id: "walk_forward", label: "Walk-Forward 验证", jobType: "run_walk_forward" },
 ];
 
+export const ETF_TAB_DEFS: Array<{ id: LabTab; label: string; jobType: string }> = [
+  { id: "backtest", label: "历史回测", jobType: "run_backtest" },
+  { id: "sensitivity", label: "配比与消融实验", jobType: "sensitivity" },
+  { id: "compare_fills", label: "执行与成本压测", jobType: "compare_fills" },
+  { id: "walk_forward", label: "Walk-Forward 验证", jobType: "run_walk_forward" },
+];
+
+export const ETF_SWEEP_PRESETS: Array<{ id: string; label: string }> = [
+  { id: "core_sat_ratio", label: "Core / Satellite 配比全扫描 (12组 + 动态inv_vol)" },
+  { id: "core_cap", label: "Core 单资产权重上限扫描 (40% ~ 无上限)" },
+  { id: "E-01", label: "E-01 顶层 Core/Satellite 配比消融" },
+  { id: "E-02", label: "E-02 Core A股底仓对比 (沪深300 / 红利 / 各半)" },
+  { id: "E-04", label: "E-04 Core 定权与窗口对照 (IVW / ERC)" },
+  { id: "E-05", label: "E-05 Core 调仓频率与死区对照" },
+  { id: "E-06", label: "E-06 Satellite 候选池对比 (P1 ~ P4)" },
+  { id: "E-07", label: "E-07 Satellite 动量因子与窗口对比" },
+  { id: "E-08", label: "E-08 Satellite 趋势过滤与防御方式对照" },
+  { id: "E-09", label: "E-09 Satellite Top-K / 频率 / 防抖对照" },
+  { id: "E-11", label: "E-11 组合风控护栏消融" },
+  { id: "E-12", label: "E-12 交易成本与执行方式压测" },
+];
+
 export function fmtPct(v: unknown, signed = false): string {
   const n = Number(v);
   if (!Number.isFinite(n)) return "-";

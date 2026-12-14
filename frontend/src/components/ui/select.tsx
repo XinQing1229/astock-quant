@@ -29,13 +29,13 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        "group flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white text-slate-800 shadow-xs transition-[color,border-color,box-shadow] outline-none",
+        "group flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white text-left text-slate-800 shadow-xs transition-[color,border-color,box-shadow] outline-none",
         "hover:border-slate-300 hover:bg-slate-50/40",
         "focus-visible:border-slate-900 focus-visible:ring-2 focus-visible:ring-slate-900/10",
         "data-[state=open]:border-slate-900 data-[state=open]:ring-2 data-[state=open]:ring-slate-900/10",
         "disabled:cursor-not-allowed disabled:opacity-50",
         "data-[placeholder]:text-slate-400",
-        "*:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2",
+        "*:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1 *:data-[slot=select-value]:truncate *:data-[slot=select-value]:text-left",
         size === "sm" ? "h-7 px-2.5 text-xs" : "h-8.5 px-3 text-xs",
         className
       )}
@@ -102,7 +102,7 @@ function SelectContent({
         className={cn(
           "relative z-50 max-h-72 min-w-[8rem] overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-lg ring-1 ring-slate-900/5",
           position === "popper" &&
-            "w-[var(--radix-select-trigger-width)] min-w-[var(--radix-select-trigger-width)]",
+            "w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(90vw,24rem)]",
           className
         )}
         {...props}
@@ -112,7 +112,7 @@ function SelectContent({
           className={cn(
             "p-1",
             position === "popper" &&
-              "h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)]"
+              "w-full min-w-[var(--radix-select-trigger-width)]"
           )}
         >
           {children}
@@ -142,7 +142,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex w-full cursor-pointer items-center gap-2 rounded-lg py-1.5 pr-8 pl-2.5 text-xs text-slate-700 outline-none select-none transition-colors",
+        "relative flex w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg py-1.5 pr-8 pl-2.5 text-xs text-slate-700 outline-none select-none transition-colors",
         "focus:bg-slate-100 focus:text-slate-900",
         "data-[state=checked]:bg-slate-100/80 data-[state=checked]:font-medium data-[state=checked]:text-slate-900",
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",

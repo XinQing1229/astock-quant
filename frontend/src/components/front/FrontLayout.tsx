@@ -3,7 +3,9 @@ import { Link, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ShieldAlert, Clock, RefreshCw } from "lucide-react";
 import {
+  DEFAULT_PAPER_ACCOUNT_ID,
   fetchFrontAccounts,
+  isPaperAccountType,
   type AccountMeta,
   type AccountType,
   type AutoFillMode,
@@ -41,6 +43,7 @@ const AUTO_FILL_SHORT_LABELS: Record<AutoFillMode, string> = {
   manual: "",
   preclose_ref: "尾盘自动入账",
   review_close: "盘后自动入账",
+  next_open_catchup: "一键追平自动成交",
 };
 
 const SnapshotAgeTimer: React.FC<{
@@ -79,10 +82,6 @@ const SnapshotAgeTimer: React.FC<{
   );
 };
 
-const preloadReviewPage = () => {
-  void import("@/pages/front/ReviewPage");
-};
-
 const preloadLookupPage = () => {
   void import("@/pages/front/SymbolLookupPage");
 };
@@ -116,13 +115,13 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
   });
 
   const allAccounts: AccountMeta[] = Array.isArray(accountsQuery.data) ? accountsQuery.data : [];
-  const paperAccounts = allAccounts.filter((a) => a.account_type === "paper");
+  const paperAccounts = allAccounts.filter((a) => isPaperAccountType(a.account_type));
   const currentMeta = allAccounts.find((a) => a.account === account);
   const effectiveLabel = accountLabel || currentMeta?.label || "PAPER 模拟盘";
   const effectiveAutoFill: AutoFillMode =
     autoFillMode ?? currentMeta?.auto_fill_mode ?? "manual";
   const autoFillTag = AUTO_FILL_SHORT_LABELS[effectiveAutoFill];
-  const defaultPaperId = paperAccounts[0]?.account ?? "paper";
+  const defaultPaperId = paperAccounts[0]?.account ?? DEFAULT_PAPER_ACCOUNT_ID;
 
   return (
     <div
@@ -140,7 +139,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               data-testid="account-badge"
               className="px-2 py-0.5 rounded text-[11px] font-semibold tracking-wider bg-slate-700/80 text-slate-200 border border-slate-600/80"
             >
-              {account === "paper" ? "PAPER 模拟盘" : `PAPER · ${effectiveLabel}`}
+              {account === DEFAULT_PAPER_ACCOUNT_ID ? "PAPER 模拟盘" : `PAPER · ${effectiveLabel}`}
             </span>
             {autoFillTag && (
               <span
@@ -171,17 +170,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
                 isPreclose ? "bg-white text-slate-900" : "text-white/75 hover:text-white"
               }`}
             >
-              14:30 持仓建议
-            </Link>
-            <Link
-              to={`/front/review?account=${encodeURIComponent(account)}`}
-              onMouseEnter={preloadReviewPage}
-              onFocus={preloadReviewPage}
-              className={`px-3 py-1 rounded text-xs font-medium transition ${
-                isReview ? "bg-white text-slate-900" : "text-white/75 hover:text-white"
-              }`}
-            >
-              盘后复盘
+              持仓与调仓
             </Link>
             <Link
               to={`/front/lookup?account=${encodeURIComponent(account)}`}
@@ -192,7 +181,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
                 isLookup ? "bg-white text-slate-900" : "text-white/75 hover:text-white"
               }`}
             >
-              个股查询
+              ETF 诊断
             </Link>
           </nav>
         }
@@ -264,7 +253,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
                   待处理除权除息阻断提醒（{pendingCorporateActions.length} 项）
                 </div>
                 <p className="mt-0.5 text-red-800">
-                  以下持仓存在未同步至账本的除权除息事件，继续基于未除权成本判断止损存在误判风险：
+                  以下持仓存在未同步至账本的除权除息/分红事件，继续基于未除权成本计算持仓收益与调仓金额存在偏差风险：
                   {pendingCorporateActions
                     .slice(0, 4)
                     .map(
@@ -318,8 +307,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
           >
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span>
-              当前为 14:30 前盘中预览态（已按 A 股 U 型曲线折算量能），确认成交按钮已锁定；请于
-              14:30–14:55 刷新确认最终指令。
+              当前为盘中实时预览态（日线尚未收盘结算），确认成交按钮已锁定；请于收盘后刷新确认最终指令。
             </span>
           </div>
         )}

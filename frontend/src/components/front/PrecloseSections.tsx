@@ -3,50 +3,124 @@ import { ChevronRight, Shield, CheckCircle2, CheckCheck, Lock, RefreshCw } from 
 import type { AccountType, ActionableOrderView, HoldingView, TopCandidateView } from "@/api/client";
 import { formatMoney, formatPct, formatPrice } from "@/lib/format";
 import { getBatchEligibleOrders } from "@/lib/orders";
+import { getStrategyCapabilities } from "@/constants/strategyCapabilities";
 
 export const PrecloseKpiStrip: React.FC<{
   summary: Record<string, number | string>;
-}> = React.memo(({ summary }) => (
-  <section className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-    <div className="px-4 py-3">
-      <div className="text-[11px] font-medium text-slate-500">总资产</div>
-      <div className="mt-1 font-mono text-base font-semibold text-slate-900">
-        {formatMoney(Number(summary.total_equity))}
+}> = React.memo(({ summary }) => {
+  const totalEquity = Number(summary.total_equity);
+  const cash = Number(summary.cash);
+  const cashRatio =
+    Number.isFinite(totalEquity) && totalEquity > 0 && Number.isFinite(cash)
+      ? cash / totalEquity
+      : 0;
+  const marketValue =
+    summary.market_value !== undefined
+      ? Number(summary.market_value)
+      : Number.isFinite(totalEquity) && Number.isFinite(cash)
+        ? Math.max(0, totalEquity - cash)
+        : 0;
+  const positionRatio = Number(summary.position_ratio);
+
+  return (
+    <section className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      <div className="px-4 py-3">
+        <div className="text-[11px] font-medium text-slate-500">总资产</div>
+        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
+          {formatMoney(totalEquity)}
+        </div>
       </div>
-    </div>
-    <div className="px-4 py-3">
-      <div className="text-[11px] font-medium text-slate-500">可用现金</div>
-      <div className="mt-1 font-mono text-base font-semibold text-slate-900">
-        {formatMoney(Number(summary.cash))}
+      <div className="px-4 py-3">
+        <div className="text-[11px] font-medium text-slate-500">可用现金</div>
+        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
+          {formatMoney(cash)}{" "}
+          <span className="text-xs font-medium text-slate-500">
+            ({formatPct(cashRatio)})
+          </span>
+        </div>
       </div>
-    </div>
-    <div className="px-4 py-3">
-      <div className="text-[11px] font-medium text-slate-500">当前仓位</div>
-      <div className="mt-1 font-mono text-base font-semibold text-slate-900">
-        {formatPct(Number(summary.position_ratio))}
+      <div className="px-4 py-3">
+        <div className="text-[11px] font-medium text-slate-500">持仓市值</div>
+        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
+          {formatMoney(marketValue)}{" "}
+          <span className="text-xs font-medium text-slate-500">
+            ({formatPct(positionRatio)})
+          </span>
+        </div>
       </div>
-    </div>
-    <div className="px-4 py-3">
-      <div className="text-[11px] font-medium text-slate-500">累计盈亏</div>
-      <div
-        className={`mt-1 font-mono text-base font-semibold ${
-          Number(summary.total_pnl) >= 0 ? "text-red-600" : "text-green-600"
-        }`}
+      <div className="px-4 py-3">
+        <div className="text-[11px] font-medium text-slate-500">累计盈亏</div>
+        <div
+          className={`mt-1 font-mono text-base font-semibold ${
+            Number(summary.total_pnl) >= 0 ? "text-red-600" : "text-green-600"
+          }`}
+        >
+          {formatMoney(Number(summary.total_pnl), true)}{" "}
+          <span className="text-xs font-medium">
+            ({formatPct(Number(summary.total_pnl_pct), true)})
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+});
+
+function renderEtfEngineAndPremiumCell(
+  engineType: "core" | "satellite" | "fallback" | null | undefined,
+  engineLabel: string | null | undefined,
+  targetWeight: number | undefined,
+  premiumRate: number | null | undefined
+) {
+  const resolvedType =
+    engineType ??
+    (engineLabel?.includes("Core")
+      ? "core"
+      : engineLabel?.includes("Satellite")
+        ? "satellite"
+        : null);
+  const isCore = resolvedType === "core";
+  const isSat = resolvedType === "satellite";
+  const engine = engineLabel || "ETF";
+  const badgeClass = isCore
+    ? "bg-indigo-50 text-indigo-700 ring-indigo-200/80"
+    : isSat
+      ? "bg-sky-50 text-sky-700 ring-sky-200/80"
+      : "bg-slate-100 text-slate-600 ring-slate-200";
+  const weightText = targetWeight !== undefined ? formatPct(targetWeight) : "—";
+  const hasPrem = typeof premiumRate === "number" && Number.isFinite(premiumRate);
+  const premText = hasPrem ? formatPct(premiumRate, true) : "—";
+  const premClass = !hasPrem
+    ? "text-slate-400"
+    : premiumRate > 0.08
+      ? "font-semibold text-red-600"
+      : premiumRate > 0.03
+        ? "font-semibold text-amber-600"
+        : "text-slate-700";
+
+  return (
+    <div className="inline-flex items-center justify-end gap-1.5 font-mono text-[11px]">
+      <span
+        className={`inline-flex items-center rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ring-1 ring-inset ${badgeClass}`}
       >
-        {formatMoney(Number(summary.total_pnl), true)}{" "}
-        <span className="text-xs font-medium">
-          ({formatPct(Number(summary.total_pnl_pct), true)})
-        </span>
-      </div>
+        {isCore ? "Core" : isSat ? "Sat" : engine}
+      </span>
+      <span className="text-slate-700">{weightText}</span>
+      <span className="text-slate-300">/</span>
+      <span className={premClass} title={hasPrem ? `QDII 实时溢价率 ${premText}` : "非 QDII 或暂无溢价数据"}>
+        {premText}
+      </span>
     </div>
-  </section>
-));
+  );
+}
 
 export const ActionableOrdersCard: React.FC<{
   account?: AccountType;
   orders: ActionableOrderView[];
   selectedSymbol: string | null;
   isIntradayPreview: boolean;
+  isEtfRotation?: boolean;
+  isCatchupMode?: boolean;
+  isRebalanceDay?: boolean;
   hasNewerRelease?: boolean;
   batchPending?: boolean;
   batchEligibleCount?: number;
@@ -59,6 +133,9 @@ export const ActionableOrdersCard: React.FC<{
     orders,
     selectedSymbol,
     isIntradayPreview,
+    isEtfRotation = false,
+    isCatchupMode = false,
+    isRebalanceDay = true,
     hasNewerRelease = false,
     batchPending = false,
     batchEligibleCount,
@@ -70,6 +147,7 @@ export const ActionableOrdersCard: React.FC<{
     const orderLocked = isIntradayPreview || hasNewerRelease;
     const resolvedBatchCount = batchEligibleCount ?? getBatchEligibleOrders(orders).length;
     const showPaperBatchBtn =
+      !isCatchupMode &&
       !hasNewerRelease &&
       resolvedBatchCount > 0 &&
       Boolean(onBatchConfirm);
@@ -79,7 +157,7 @@ export const ActionableOrdersCard: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-slate-900">
-              今日可执行建议单
+              {isCatchupMode ? "待下一交易日开盘自动执行" : "今日可执行建议单"}
               <span className="ml-1.5 font-mono text-xs font-normal text-slate-500">
                 {orders.length} 笔 · 先卖后买
               </span>
@@ -104,7 +182,11 @@ export const ActionableOrdersCard: React.FC<{
             ) : (
               <>
                 <span className="text-[11px] text-slate-400">
-                  红买绿卖 · 点击标的查看止损位与推荐理由
+                  {isCatchupMode
+                    ? "无需手动确认 · 下一交易日收盘后点「刷新行情与信号」自动按真实开盘价 ± 4bps 成交"
+                    : isEtfRotation
+                      ? "红买绿卖 · next_open 次日开盘执行 · 点击查看动量与溢价详情"
+                      : "红买绿卖 · 点击标的查看止损位与推荐理由"}
                 </span>
                 {showPaperBatchBtn && (
                   <button
@@ -114,7 +196,7 @@ export const ActionableOrdersCard: React.FC<{
                     data-testid="batch-confirm-paper-btn"
                     title={
                       isIntradayPreview
-                        ? "14:30 前盘中预览态已锁定，禁止入账"
+                        ? "盘中实时预览态已锁定，禁止入账"
                         : "按建议限价/参考价一键入账今日全部待确认建议单（先卖后买）"
                     }
                     className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition ${
@@ -141,7 +223,15 @@ export const ActionableOrdersCard: React.FC<{
         </div>
 
         {orders.length === 0 ? (
-          <div className="px-4 py-5 text-xs text-slate-500">今日暂无需要执行的调仓建议单。</div>
+          <div className="px-4 py-5 text-xs text-slate-500">
+            {isCatchupMode
+              ? "当前持仓已自动追平至最新完整交易日，暂无待开盘执行挂单（Core 月末 / Satellite 周五自动评估调仓）。"
+              : isEtfRotation
+                ? isRebalanceDay
+                  ? "当前持仓已与最新目标权重对齐（差额低于 3,000 元最小交易额），暂无需要执行的调仓单。"
+                  : "当前为非调仓观察日（遵循 Core 月末 / Satellite 周五防抖），暂无常规调仓单；已更新净值、排名与 QDII 溢价监控。如需手动对齐仓位可点击右上角「强制重算调仓」。"
+                : "今日暂无需要执行的调仓建议单。"}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -151,7 +241,9 @@ export const ActionableOrdersCard: React.FC<{
                   <th className="px-3 py-2.5">标的</th>
                   <th className="px-3 py-2.5 text-right">评分</th>
                   <th className="px-3 py-2.5 text-right">建议限价</th>
-                  <th className="px-3 py-2.5 text-right">硬止损 / 移动止盈</th>
+                  <th className="px-3 py-2.5 text-right">
+                    {getStrategyCapabilities(isEtfRotation).riskColumnHeader}
+                  </th>
                   <th className="px-3 py-2.5 text-right">预估金额</th>
                   <th className="px-3 py-2.5 text-right">剩余 / 建议股数</th>
                   <th className="px-4 py-2.5 text-right">操作</th>
@@ -235,15 +327,26 @@ export const ActionableOrdersCard: React.FC<{
                       </td>
 
                       <td className="px-3 py-2.5 text-right font-mono text-[11px] text-slate-500">
-                        <span className={o.hard_stop_price ? "text-slate-700" : "text-slate-400"}>
-                          {hardStopText}
-                        </span>
-                        <span className="mx-1 text-slate-300">/</span>
-                        <span
-                          className={o.trailing_stop_price ? "text-slate-700" : "text-slate-400"}
-                        >
-                          {trailingStopText}
-                        </span>
+                        {isEtfRotation ? (
+                          renderEtfEngineAndPremiumCell(
+                            o.engine_type,
+                            o.engine_label,
+                            o.target_weight,
+                            o.etf_premium_rate
+                          )
+                        ) : (
+                          <>
+                            <span className={o.hard_stop_price ? "text-slate-700" : "text-slate-400"}>
+                              {hardStopText}
+                            </span>
+                            <span className="mx-1 text-slate-300">/</span>
+                            <span
+                              className={o.trailing_stop_price ? "text-slate-700" : "text-slate-400"}
+                            >
+                              {trailingStopText}
+                            </span>
+                          </>
+                        )}
                       </td>
 
                       <td
@@ -263,7 +366,11 @@ export const ActionableOrdersCard: React.FC<{
 
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          {done ? (
+                          {isCatchupMode ? (
+                            <span className="inline-flex items-center rounded bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 ring-1 ring-inset ring-sky-200/80">
+                              待开盘自动执行
+                            </span>
+                          ) : done ? (
                             <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
                               <CheckCircle2 className="h-3 w-3" />
                               {o.status === "filled" ? "已入账" : "已跳过"}
@@ -318,8 +425,9 @@ export const ActionableOrdersCard: React.FC<{
 export const CurrentHoldingsCard: React.FC<{
   holdings: HoldingView[];
   selectedSymbol: string | null;
+  isEtfRotation?: boolean;
   onSelectSymbol: (code: string) => void;
-}> = React.memo(({ holdings, selectedSymbol, onSelectSymbol }) => {
+}> = React.memo(({ holdings, selectedSymbol, isEtfRotation = false, onSelectSymbol }) => {
   if (holdings.length === 0) {
     return (
       <section className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-4 py-3">
@@ -350,7 +458,9 @@ export const CurrentHoldingsCard: React.FC<{
               <th className="px-4 py-2.5 text-right">总股 / 可卖</th>
               <th className="px-4 py-2.5 text-right">成本 / 现价</th>
               <th className="px-4 py-2.5 text-right">浮盈亏</th>
-              <th className="px-4 py-2.5 text-right">硬止损 / 移动止盈</th>
+              <th className="px-4 py-2.5 text-right">
+                {getStrategyCapabilities(isEtfRotation).riskColumnHeader}
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -384,7 +494,14 @@ export const CurrentHoldingsCard: React.FC<{
                   {formatMoney(h.unrealized_pnl, true)} ({formatPct(h.unrealized_pnl_pct, true)})
                 </td>
                 <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                  {formatPrice(h.hard_stop_price)} / {formatPrice(h.trailing_stop_price)}
+                  {isEtfRotation
+                    ? renderEtfEngineAndPremiumCell(
+                        h.engine_type,
+                        h.engine_label,
+                        h.target_weight,
+                        h.etf_premium_rate
+                      )
+                    : `${formatPrice(h.hard_stop_price)} / ${formatPrice(h.trailing_stop_price)}`}
                 </td>
               </tr>
             ))}

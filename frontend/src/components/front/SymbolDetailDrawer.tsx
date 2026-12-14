@@ -9,11 +9,13 @@ import { fetchFrontSymbolDetail, type AccountType, type DecisionMode } from "@/a
 import { queryKeys } from "@/api/queryKeys";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { FACTOR_LABELS } from "@/constants/labels";
+import { getStrategyCapabilities } from "@/constants/strategyCapabilities";
 
 interface SymbolDetailDrawerProps {
   code: string | null;
   account: AccountType;
   mode: DecisionMode;
+  isEtfRotation?: boolean;
   onClose: () => void;
 }
 
@@ -21,6 +23,7 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
   code,
   account,
   mode,
+  isEtfRotation = true,
   onClose,
 }) => {
   const { data, isLoading, error } = useQuery({
@@ -67,7 +70,11 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
         </div>
 
         <div className="p-5 overflow-y-auto flex-1 space-y-5 text-sm">
-          {isLoading && <div className="text-slate-500">正在加载标的止损位与因子详情...</div>}
+          {isLoading && (
+            <div className="text-slate-500">
+              {getStrategyCapabilities(isEtfRotation).drawerLoadingText}
+            </div>
+          )}
           {error && (
             <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-red-700 text-xs">
               加载失败：{error instanceof Error ? error.message : "未知错误"}
@@ -129,50 +136,85 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <div className="text-xs text-slate-500">硬止损价</div>
-                  {data.hard_stop_price && data.hard_stop_price > 0 ? (
-                    <div className="text-base font-bold text-green-700 mt-0.5">
-                      {formatPrice(data.hard_stop_price)}
+              {isEtfRotation ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">观察池排名</div>
+                    <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                      {data.rank != null && data.universe_size
+                        ? `#${data.rank} / ${data.universe_size}`
+                        : data.in_watchlist
+                          ? "池内标的"
+                          : "池外标的"}
                     </div>
-                  ) : (
-                    <div className="text-xs font-medium text-slate-500 mt-1">
-                      {data.action === "BUY" ? "建仓后按成本设置" : "未持仓 / 暂无"}
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">目标仓位权重</div>
+                    <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                      {data.target_weight != null ? formatPct(data.target_weight) : "—"}
                     </div>
-                  )}
-                </div>
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <div className="text-xs text-slate-500">移动止盈价</div>
-                  {data.trailing_stop_price && data.trailing_stop_price > 0 ? (
-                    <div className="text-base font-bold text-amber-700 mt-0.5">
-                      {formatPrice(data.trailing_stop_price)}
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">当前持仓</div>
+                    <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                      {(data.position_shares ?? 0) > 0 ? `${data.position_shares} 股` : "未持仓"}
                     </div>
-                  ) : (
-                    <div className="text-xs font-medium text-slate-500 mt-1">
-                      {data.action === "BUY" ? "建仓盈利后激活" : "未触发移动止盈"}
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">建议调仓</div>
+                    <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                      {(data.suggested_shares ?? 0) > 0 && data.order_side
+                        ? `${data.order_side === "BUY" ? "买入" : "卖出"} ${data.suggested_shares} 股`
+                        : "保持观望"}
                     </div>
-                  )}
-                </div>
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <div className="text-xs text-slate-500">临界买入触发价</div>
-                  <div className="text-base font-bold text-red-600 mt-0.5">
-                    {formatPrice(data.next_buy_trigger_price)}
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <div className="text-xs text-slate-500">临界止损触发价</div>
-                  {data.next_sell_trigger_price && data.next_sell_trigger_price > 0 ? (
-                    <div className="text-base font-bold text-green-600 mt-0.5">
-                      {formatPrice(data.next_sell_trigger_price)}
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">硬止损价</div>
+                    {data.hard_stop_price && data.hard_stop_price > 0 ? (
+                      <div className="text-base font-bold text-green-700 mt-0.5">
+                        {formatPrice(data.hard_stop_price)}
+                      </div>
+                    ) : (
+                      <div className="text-xs font-medium text-slate-500 mt-1">
+                        {data.action === "BUY" ? "建仓后按成本设置" : "未持仓 / 暂无"}
+                      </div>
+                    )}
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">移动止盈价</div>
+                    {data.trailing_stop_price && data.trailing_stop_price > 0 ? (
+                      <div className="text-base font-bold text-amber-700 mt-0.5">
+                        {formatPrice(data.trailing_stop_price)}
+                      </div>
+                    ) : (
+                      <div className="text-xs font-medium text-slate-500 mt-1">
+                        {data.action === "BUY" ? "建仓盈利后激活" : "未触发移动止盈"}
+                      </div>
+                    )}
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">临界买入触发价</div>
+                    <div className="text-base font-bold text-red-600 mt-0.5">
+                      {formatPrice(data.next_buy_trigger_price)}
                     </div>
-                  ) : (
-                    <div className="text-xs font-medium text-slate-500 mt-1">
-                      {data.action === "BUY" ? "建仓后生效" : "暂无触发价"}
-                    </div>
-                  )}
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">临界止损触发价</div>
+                    {data.next_sell_trigger_price && data.next_sell_trigger_price > 0 ? (
+                      <div className="text-base font-bold text-green-600 mt-0.5">
+                        {formatPrice(data.next_sell_trigger_price)}
+                      </div>
+                    ) : (
+                      <div className="text-xs font-medium text-slate-500 mt-1">
+                        {data.action === "BUY" ? "建仓后生效" : "暂无触发价"}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {data.component_scores && Object.keys(data.component_scores).length > 0 && (
                 <div className="space-y-2">
@@ -233,7 +275,7 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-900 transition"
           >
             <LineChart className="w-4 h-4" />
-            前往个股诊断查看完整 K 线与 MACD/RSI →
+            前往诊断工作台查看完整 K 线与技术指标 →
           </Link>
         </div>
       </div>

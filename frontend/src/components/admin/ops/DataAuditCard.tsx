@@ -55,7 +55,7 @@ export const DataAuditCard: React.FC<DataAuditCardProps> = React.memo(({
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
             >
-              {m === "database" ? "全库审计" : "尾盘就绪审计"}
+              {m === "database" ? "全库审计" : "决策就绪审计"}
             </button>
           ))}
         </div>

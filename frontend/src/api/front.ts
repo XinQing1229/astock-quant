@@ -5,6 +5,7 @@ import type {
   AccountType,
   ActionableOrderView,
   AutoFillMode,
+  CatchupSummary,
   DecisionMode,
   HoldingView,
   TopCandidateView,
@@ -21,6 +22,7 @@ export type FrontDecisionDTO = Omit<
   actionable_orders?: ActionableOrderView[];
   holdings?: HoldingView[];
   top_candidates?: TopCandidateView[];
+  catchup_summary?: CatchupSummary | null;
 };
 
 export type FrontSymbolSearchItemDTO = components["schemas"]["FrontSymbolSearchItemDTO"];
@@ -88,12 +90,16 @@ export async function fetchFrontSymbolDetail(
   );
 }
 
-export function triggerPrecloseRefresh(account: AccountType): Promise<RefreshDecisionResponse> {
+export function triggerPrecloseRefresh(
+  account: AccountType,
+  options?: { forceRebalance?: boolean }
+): Promise<RefreshDecisionResponse> {
   const body = {
     account,
     mode: "preclose",
     auto_sync_stale: true,
     force_data_gate: false,
+    force_rebalance: Boolean(options?.forceRebalance),
   };
   return requestJson<RefreshDecisionResponse>("/api/front/decision/refresh", {
     method: "POST",

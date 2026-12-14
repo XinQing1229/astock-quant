@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
+  DEFAULT_PAPER_ACCOUNT_ID,
+  PAPER_ACCOUNT_TYPE,
   fetchAdminAccounts,
   fetchAdminAccountSummary,
   fetchAdminDiagnostics,
@@ -51,10 +53,24 @@ export const DiagnosticsPage: React.FC = () => {
   const accountOptions = useMemo(() => {
     const rows = Array.isArray(accountsQuery.data) ? accountsQuery.data : [];
     if (rows.length === 0) {
-      return [{ account: "paper", label: "模拟盘", account_type: "paper" as const }];
+      return [
+        {
+          account: DEFAULT_PAPER_ACCOUNT_ID,
+          label: "模拟盘",
+          account_type: PAPER_ACCOUNT_TYPE,
+        },
+      ];
     }
     return rows;
   }, [accountsQuery.data]);
+
+  const isEtfRotation = useMemo(() => {
+    const currentAcct = accountOptions.find((a) => a.account === account);
+    if (currentAcct && "resolved_strategy_key" in currentAcct && currentAcct.resolved_strategy_key) {
+      return currentAcct.resolved_strategy_key === "etf_rotation";
+    }
+    return draftQuery.data?.strategy_key === "etf_rotation";
+  }, [accountOptions, account, draftQuery.data?.strategy_key]);
 
   const [range, setRange] = useState<"120d" | "250d" | "all">("120d");
   const [source, setSource] = useState<"release" | "draft">("release");
@@ -108,7 +124,9 @@ export const DiagnosticsPage: React.FC = () => {
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-base font-bold text-slate-900">个股 / ETF 交互诊断工作台</h1>
+            <h1 className="text-base font-bold text-slate-900">
+              {isEtfRotation ? "ETF 交互诊断工作台" : "个股 / ETF 交互诊断工作台"}
+            </h1>
             <p className="text-xs text-slate-500">
               TradingView 日K线与 ECharts MACD/RSI 联动，支持生产版本与草稿配置对比诊断。
             </p>
@@ -298,7 +316,7 @@ export const DiagnosticsPage: React.FC = () => {
             </section>
           </div>
 
-          <DiagnosticsSidePanels data={data} account={account} />
+          <DiagnosticsSidePanels data={data} account={account} isEtfRotation={isEtfRotation} />
         </div>
       )}
     </div>

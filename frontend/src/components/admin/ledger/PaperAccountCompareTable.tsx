@@ -1,0 +1,231 @@
+import React from "react";
+import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
+import {
+  DEFAULT_PAPER_ACCOUNT_ID,
+  updateAdminAccountConfig,
+  type AccountMeta,
+  type AccountType,
+  type AutoFillMode,
+  type PaperAccountComparisonRow,
+  type StrategyLineSummary,
+} from "@/api/client";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { AUTO_FILL_OPTIONS, SENTINEL_GLOBAL } from "./paperAccountConstants";
+
+interface PaperAccountCompareTableProps {
+  paperAccounts: AccountMeta[];
+  compareByAccount: Map<string, PaperAccountComparisonRow>;
+  strategies: StrategyLineSummary[];
+  activeAccount: AccountType;
+  updating: boolean;
+  onSelectAccount: (next: AccountType) => void;
+  onUpdateConfig: (
+    account: string,
+    payload: Parameters<typeof updateAdminAccountConfig>[1]
+  ) => void;
+  onRequestDelete: (account: AccountMeta) => void;
+}
+
+export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> = ({
+  paperAccounts,
+  compareByAccount,
+  strategies,
+  activeAccount,
+  updating,
+  onSelectAccount,
+  onUpdateConfig,
+  onRequestDelete,
+}) => (
+  <div className="overflow-x-auto rounded-lg border border-slate-200">
+    <table className="w-full text-left text-xs">
+      <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
+        <tr>
+          <th className="px-3 py-2.5">模拟盘</th>
+          <th className="px-3 py-2.5">绑定策略线</th>
+          <th className="px-3 py-2.5">自动入账</th>
+          <th className="px-3 py-2.5 text-right">单位净值 / 收益</th>
+          <th className="px-3 py-2.5 text-right">最大回撤</th>
+          <th className="px-3 py-2.5 text-right">验证天数 / 成交</th>
+          <th className="px-3 py-2.5 text-right">操作</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-slate-100">
+        {paperAccounts.map((acct) => {
+          const cmp = compareByAccount.get(acct.account);
+          const isSelected = activeAccount === acct.account;
+          const isArchived = acct.status === "archived";
+          const isBuiltin = acct.account === DEFAULT_PAPER_ACCOUNT_ID;
+          return (
+            <tr
+              key={acct.account}
+              data-testid={`paper-row-${acct.account}`}
+              className={isSelected ? "bg-slate-50/90" : "hover:bg-slate-50/60"}
+            >
+              <td className="px-3 py-2.5">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSelectAccount(acct.account)}
+                    className="cursor-pointer font-semibold text-slate-900 hover:underline"
+                  >
+                    {acct.label}
+                  </button>
+                  {isSelected && (
+                    <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                      当前
+                    </span>
+                  )}
+                  {isArchived && (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                      已归档
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                  {acct.account}
+                  {acct.resolved_version_tag ? ` · ${acct.resolved_version_tag}` : ""}
+                </div>
+              </td>
+
+              <td className="px-3 py-2.5">
+                <Select
+                  value={acct.strategy_key ?? SENTINEL_GLOBAL}
+                  disabled={updating}
+                  onValueChange={(val) =>
+                    onUpdateConfig(
+                      acct.account,
+                      val !== SENTINEL_GLOBAL
+                        ? { strategy_key: val, clear_release_id: true }
+                        : { clear_strategy_key: true, clear_release_id: true }
+                    )
+                  }
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={`${acct.account} 绑定策略`}
+                    className="w-[248px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={SENTINEL_GLOBAL}>
+                      跟随全局 ({acct.resolved_strategy_key || "默认"})
+                    </SelectItem>
+                    {strategies.map((s) => {
+                      const versionSuffix =
+                        s.active_version_tag && !s.label.includes(s.active_version_tag)
+                          ? ` (${s.active_version_tag})`
+                          : "";
+                      return (
+                        <SelectItem key={s.strategy_key} value={s.strategy_key}>
+                          {s.label}
+                          {versionSuffix}
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+              </td>
+
+              <td className="px-3 py-2.5">
+                <Select
+                  value={acct.auto_fill_mode}
+                  disabled={updating}
+                  onValueChange={(val) =>
+                    onUpdateConfig(acct.account, {
+                      auto_fill_mode: val as AutoFillMode,
+                    })
+                  }
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={`${acct.account} 自动入账模式`}
+                    data-testid={`autofill-select-${acct.account}`}
+                    className="w-[208px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {AUTO_FILL_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </td>
+
+              <td className="px-3 py-2.5 text-right font-mono">
+                <div className="font-semibold text-slate-900">
+                  {(cmp?.unit_nav ?? 1).toFixed(4)}
+                </div>
+                <div
+                  className={`text-[11px] ${
+                    (cmp?.cum_return ?? 0) >= 0 ? "text-red-600" : "text-green-600"
+                  }`}
+                >
+                  {(cmp?.cum_return ?? 0) >= 0 ? "+" : ""}
+                  {((cmp?.cum_return ?? 0) * 100).toFixed(2)}%
+                </div>
+              </td>
+
+              <td className="px-3 py-2.5 text-right font-mono text-slate-700">
+                {((cmp?.max_drawdown ?? 0) * 100).toFixed(2)}%
+              </td>
+
+              <td className="px-3 py-2.5 text-right font-mono text-slate-700">
+                {cmp?.soak_days ?? 0} 天 / {cmp?.trade_count ?? 0} 笔
+              </td>
+
+              <td className="px-3 py-2.5 text-right">
+                <div className="inline-flex items-center gap-1.5">
+                  {!isSelected && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectAccount(acct.account)}
+                      className="cursor-pointer rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      查看
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title={isArchived ? "恢复活跃" : "归档（停止每日调度）"}
+                    onClick={() =>
+                      onUpdateConfig(acct.account, {
+                        status: isArchived ? "active" : "archived",
+                      })
+                    }
+                    className="cursor-pointer rounded border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    {isArchived ? (
+                      <ArchiveRestore className="h-3.5 w-3.5" />
+                    ) : (
+                      <Archive className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  {!isBuiltin && (
+                    <button
+                      type="button"
+                      title="删除模拟盘"
+                      onClick={() => onRequestDelete(acct)}
+                      className="cursor-pointer rounded border border-red-200 bg-white p-1 text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  </div>
+);

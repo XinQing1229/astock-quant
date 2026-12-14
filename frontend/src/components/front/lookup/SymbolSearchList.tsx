@@ -22,7 +22,7 @@ export const SymbolSearchList: React.FC<SymbolSearchListProps> = ({
       <span className="text-[11px] font-medium text-slate-600">
         {queryInput.trim()
           ? `匹配结果（${candidates.length}）`
-          : `快捷选股 · 持仓与高分标的（${candidates.length}）`}
+          : `快捷检索 · 持仓与高分标的（${candidates.length}）`}
       </span>
       {isFetching && <span className="text-[11px] text-slate-400">检索中...</span>}
     </div>

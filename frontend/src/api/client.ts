@@ -64,14 +64,21 @@ export type ExperimentDatasetGroupDTO = components["schemas"]["ExperimentDataset
 export type ExperimentListResponse = components["schemas"]["ExperimentListResponse"];
 export type DeleteExperimentResponse = components["schemas"]["DeleteExperimentResponse"];
 
+export const PAPER_ACCOUNT_TYPE = "paper" as const;
+export const DEFAULT_PAPER_ACCOUNT_ID = "paper" as const;
+
 export type AccountType = string;
-export type AutoFillMode = "manual" | "preclose_ref" | "review_close";
+export type AutoFillMode = "manual" | "preclose_ref" | "review_close" | "next_open_catchup";
 export type DecisionMode = "preclose" | "review";
+
+export function isPaperAccountType(accountType?: string | null): boolean {
+  return accountType === PAPER_ACCOUNT_TYPE;
+}
 
 export interface AccountMeta {
   account: string;
   label: string;
-  account_type: "paper";
+  account_type: typeof PAPER_ACCOUNT_TYPE;
   strategy_key?: string | null;
   release_id?: number | null;
   profile_name?: string | null;
@@ -89,7 +96,7 @@ export interface AccountMeta {
 export interface PaperAccountComparisonRow {
   account: string;
   label: string;
-  account_type: "paper";
+  account_type: typeof PAPER_ACCOUNT_TYPE;
   status: "active" | "archived";
   auto_fill_mode: AutoFillMode;
   strategy_key?: string | null;
@@ -185,6 +192,11 @@ export interface ActionableOrderView {
   est_fee?: number;
   hard_stop_price?: number | null;
   trailing_stop_price?: number | null;
+  current_weight?: number;
+  target_weight?: number;
+  engine_type?: "core" | "satellite" | "fallback" | null;
+  engine_label?: string | null;
+  etf_premium_rate?: number | null;
   reasons?: string[];
   warnings?: string[];
   suggested_shares: number;
@@ -211,6 +223,11 @@ export interface HoldingView {
   signal_score?: number;
   hard_stop_price?: number | null;
   trailing_stop_price?: number | null;
+  engine_type?: "core" | "satellite" | "fallback" | null;
+  engine_label?: string | null;
+  current_weight?: number;
+  target_weight?: number;
+  etf_premium_rate?: number | null;
 }
 
 export interface TopCandidateView {
@@ -222,6 +239,34 @@ export interface TopCandidateView {
   price: number;
   change_pct: number;
   reasons: string[];
+}
+
+export interface CatchupExecutedTrade {
+  trade_date: string;
+  signal_date?: string;
+  code: string;
+  name: string;
+  side: "BUY" | "SELL" | string;
+  shares: number;
+  price: number;
+  raw_open?: number;
+  fee: number;
+  amount: number;
+  trigger_reason?: string;
+}
+
+export interface CatchupSummary {
+  ran_at?: string;
+  from_date?: string | null;
+  to_date?: string;
+  last_settled_date?: string;
+  days_replayed: number;
+  trades_executed: number;
+  buy_count: number;
+  sell_count: number;
+  executed_trades?: CatchupExecutedTrade[];
+  pending_next_open?: Record<string, unknown> | null;
+  incomplete_codes?: string[];
 }
 
 export { ApiError, createBatchUuid, requestJson } from "./http";

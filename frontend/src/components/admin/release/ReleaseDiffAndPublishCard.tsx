@@ -59,7 +59,11 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
           <div className="mb-3 rounded-md border border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
             <strong>脱池持仓保护提醒：</strong>当前持仓标的{" "}
             <span className="font-mono">{(diff.protected_holdings_warning ?? []).join(", ")}</span>{" "}
-            不在新草稿股票池中。发布后它们将自动进入「保护态」（仅监控硬止损/移动止盈与退出，禁止开仓或加仓）。
+            不在新草稿标的池中。发布后它们将自动进入「保护态」（
+            {strategyKey === "etf_rotation"
+              ? "仅允许按策略退出，禁止新开仓或加仓"
+              : "仅监控硬止损/移动止盈与退出，禁止开仓或加仓"}
+            ）。
           </div>
         )}
 
@@ -120,7 +124,11 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
           <input
             type="text"
             aria-label="发布变更说明"
-            placeholder="必填：填写本次发布变更说明（例如：收紧硬止损至 6%，剔除非防御 ETF）"
+            placeholder={
+              strategyKey === "etf_rotation"
+                ? "必填：填写本次发布变更说明（例如：调整 Core/Satellite 配比至 75/25，收紧单标上限至 50%）"
+                : "必填：填写本次发布变更说明（例如：调整因子权重或风控参数）"
+            }
             value={publishNote}
             onChange={(e) => setNoteState({ token: resetToken, value: e.target.value })}
             className="min-w-[280px] flex-1 rounded-md border border-slate-200 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"

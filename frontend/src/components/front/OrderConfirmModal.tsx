@@ -73,7 +73,7 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
       return `后台已发布更新的生产版本（当前快照来自 ${versionTag}），旧版本建议单已锁定；请先点击「按新版本重算」后再确认成交。`;
     }
     if (isIntradayPreview) {
-      return "14:30 前盘中预览态已锁定，禁止确认成交。";
+      return "盘中实时预览态已锁定，禁止确认成交。";
     }
     if (isBuy && order.protected_holding) {
       return "脱池保护态持仓禁止买入或加仓。";

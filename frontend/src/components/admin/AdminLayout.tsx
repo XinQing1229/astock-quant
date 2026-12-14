@@ -5,7 +5,7 @@ import { fetchAdminDraftDiff, fetchAdminHealth } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
 import { AppHeader } from "@/components/common/AppHeader";
 
-const NAV_ITEMS = [
+const buildNavItems = (isEtfActive: boolean) => [
   {
     to: "/admin/releases",
     label: "发布治理中心",
@@ -13,7 +13,7 @@ const NAV_ITEMS = [
   },
   {
     to: "/admin/universe",
-    label: "草稿股票池",
+    label: isEtfActive ? "ETF 标的池" : "草稿股票池",
     preload: () => void import("@/pages/admin/UniversePage"),
   },
   {
@@ -28,7 +28,7 @@ const NAV_ITEMS = [
   },
   {
     to: "/admin/diagnostics",
-    label: "个股诊断",
+    label: isEtfActive ? "ETF 诊断" : "个股诊断",
     preload: () => void import("@/pages/admin/DiagnosticsPage"),
   },
   {
@@ -114,7 +114,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
             <span>草稿未发布变更：{totalChanges} 项</span>
           </Link>
         }
-        subNav={NAV_ITEMS.map((item) => (
+        subNav={buildNavItems(!activeStrategyKey || activeStrategyKey === "etf_rotation").map((item) => (
           <NavLink
             key={item.to}
             to={item.to}

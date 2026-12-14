@@ -144,7 +144,7 @@ describe("Critical Red-Line: Trade Confirmation", () => {
     );
 
     expect(screen.getByTestId("confirm-validation-error")).toHaveTextContent(
-      "14:30 前盘中预览态已锁定"
+      "盘中实时预览态已锁定"
     );
     expect(screen.getByTestId("submit-confirm-btn")).toBeDisabled();
 

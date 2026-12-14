@@ -55,7 +55,7 @@ const FrontRoutes: React.FC = () => (
       <Route
         path="lookup"
         element={
-          <Suspense fallback={<PageFallback label="正在加载个股查询..." />}>
+          <Suspense fallback={<PageFallback label="正在加载 ETF 诊断..." />}>
             <SymbolLookupPage />
           </Suspense>
         }

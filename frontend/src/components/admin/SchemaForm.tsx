@@ -76,6 +76,60 @@ const FIELD_LABELS: Record<string, string> = {
   min_avg_daily_amount: "最低日均成交额",
   enable_fundamental_filter: "启用基本面排雷过滤",
   defensive_etfs_only: "仅保留防御型 ETF",
+  // ETF Dual-Engine Rotation
+  etf_allocation_mode: "顶层配比模式",
+  etf_core_weight: "Core 底仓目标权重",
+  etf_satellite_weight: "Satellite 卫星目标权重",
+  etf_dynamic_vol_window: "动态配比波动率窗口",
+  etf_core_weighting_method: "Core 内部定权方式",
+  etf_core_vol_window: "Core 波动率窗口",
+  etf_core_max_asset_weight: "Core 单资产权重上限",
+  etf_core_rebalance_freq: "Core 调仓频率",
+  etf_core_drift_deadband: "Core 偏离死区阈值",
+  etf_satellite_pool_name: "Satellite 轮动标的池",
+  etf_satellite_score_method: "Satellite 动量打分因子",
+  etf_satellite_lookback_days: "Satellite 动量回看窗口",
+  etf_satellite_volume_factor_weight: "量价协同因子权重",
+  etf_satellite_trend_filter: "绝对趋势过滤规则",
+  etf_satellite_ma_window: "趋势均线窗口 (MA)",
+  etf_satellite_vol_percentile_cap: "新开仓波动分位刹车上限",
+  etf_satellite_top_k: "Satellite 最大持仓只数 (Top-K)",
+  etf_satellite_weighting_method: "Satellite 内部配权方式",
+  etf_satellite_rebalance_freq: "Satellite 调仓频率",
+  etf_satellite_exit_rank: "排名防抖退出线 (进K出N)",
+  etf_max_premium_rate: "QDII 新买入溢价拦截上限",
+  etf_holding_high_premium_rotate_rate: "QDII 已持仓高溢价轮换线",
+  etf_min_trade_amount: "防碎单最小交易金额",
+  cash_buffer_ratio: "买入现金安全缓冲比例",
+  etf_slippage_rate: "单边回测滑点率",
+  etf_exempt_min5: "券商佣金免 5 元最低收费",
+};
+
+const ENUM_OPTION_LABELS: Record<string, string> = {
+  static: "static · 静态配比",
+  inv_vol: "inv_vol · 波动率倒数动态配比",
+  inv_var: "inv_var · 方差倒数 (1/σ²)",
+  ivw: "ivw · 波动率倒数 (1/σ)",
+  erc: "erc · 收缩协方差风险平价",
+  equal: "equal · 等权重",
+  monthly: "monthly · 月频",
+  quarterly: "quarterly · 季频",
+  weekly: "weekly · 周频",
+  biweekly: "biweekly · 双周频",
+  daily_trigger: "daily_trigger · 日频触发",
+  P3_cross_equity: "P3_cross_equity · 中美港6只纯权益 (0重叠)",
+  P1_broad: "P1_broad · 纯A股宽基池",
+  P2_sector: "P2_sector · 纯行业ETF池",
+  P3_cross_asset: "P3_cross_asset · 跨资产大类池",
+  P4_hybrid: "P4_hybrid · 大类+行业混合池",
+  slope_r2: "slope_r2 · 年化斜率 × R²",
+  sharpe: "sharpe · 收益/波动率",
+  sortino: "sortino · 收益/下行波动率",
+  composite_20_60: "composite_20_60 · 20d+60d 复合动量",
+  raw_momentum: "raw_momentum · 区间纯涨幅",
+  score_and_ma: "score_and_ma · Score>0 且 Close>MA",
+  score_only: "score_only · 仅 Score>0",
+  none: "none · 无趋势过滤",
 };
 
 const FIELD_UNITS: Record<string, string> = {
@@ -103,6 +157,23 @@ const FIELD_UNITS: Record<string, string> = {
   trailing_atr_mult: "×ATR",
   liquidity_bottom_pct: "比例",
   min_avg_daily_amount: "元",
+  etf_core_weight: "比例",
+  etf_satellite_weight: "比例",
+  etf_dynamic_vol_window: "日",
+  etf_core_vol_window: "日",
+  etf_core_max_asset_weight: "比例",
+  etf_core_drift_deadband: "比例",
+  etf_satellite_lookback_days: "日",
+  etf_satellite_volume_factor_weight: "比例",
+  etf_satellite_ma_window: "日",
+  etf_satellite_vol_percentile_cap: "比例",
+  etf_satellite_top_k: "只",
+  etf_satellite_exit_rank: "名",
+  etf_max_premium_rate: "比例",
+  etf_holding_high_premium_rotate_rate: "比例",
+  etf_min_trade_amount: "元",
+  cash_buffer_ratio: "比例",
+  etf_slippage_rate: "比例",
 };
 
 function formatRangeHint(min?: number, max?: number): string {
@@ -282,7 +353,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = React.memo(({
                       <SelectContent>
                         {nonEmptyOptions.map((opt) => (
                           <SelectItem key={opt} value={opt}>
-                            {opt}
+                            {ENUM_OPTION_LABELS[opt] ?? opt}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -360,6 +431,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = React.memo(({
                 );
               }
 
+              const isObjectVal = typeof cur === "object" && cur !== null;
               return (
                 <label key={field} className="flex flex-col gap-1 text-xs">
                   {renderLabelHeader()}
@@ -367,9 +439,23 @@ export const SchemaForm: React.FC<SchemaFormProps> = React.memo(({
                     type="text"
                     aria-label={label}
                     disabled={disabled}
-                    value={String(cur ?? "")}
-                    onChange={(e) => updateField(field, e.target.value)}
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900 ${changedRing}`}
+                    value={isObjectVal ? JSON.stringify(cur) : String(cur ?? "")}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (isObjectVal) {
+                        try {
+                          const parsed = JSON.parse(raw);
+                          if (parsed && typeof parsed === "object") {
+                            updateField(field, parsed);
+                          }
+                        } catch {
+                          // Wait for valid JSON object input
+                        }
+                      } else {
+                        updateField(field, raw);
+                      }
+                    }}
+                    className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900 ${changedRing}`}
                   />
                 </label>
               );

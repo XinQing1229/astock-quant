@@ -20,10 +20,10 @@ const ResearchResultPanels = lazy(() =>
 
 const DEFAULT_PARAMS: ResearchParamsState = {
   source: "draft",
-  startDate: "2023-01-01",
+  startDate: "2016-01-01",
   endDate: "",
   useLatestEnd: true,
-  scoringMode: "alpha_static_pit",
+  scoringMode: "etf_rotation",
   profileName: "aggressive",
   fillMode: "next_open",
   usePit: true,
@@ -34,6 +34,16 @@ const DEFAULT_PARAMS: ResearchParamsState = {
   wfTestDays: 126,
   wfStepDays: 126,
   wfMode: "expanding",
+  etfSweepPreset: "core_sat_ratio",
+  etfUseCustomOverrides: false,
+  etfAllocationMode: "static",
+  etfCoreWeight: 0.75,
+  etfSatelliteWeight: 0.25,
+  etfCoreMaxAssetWeight: 0.5,
+  etfSatelliteTopK: 1,
+  etfSatelliteRebalanceFreq: "weekly",
+  etfSlippageBps: 4,
+  etfUseSplice: false,
 };
 
 const PROFILE_SHORT: Record<string, string> = {
@@ -46,8 +56,35 @@ function buildDefaultExpTag(activeTab: LabTab, params: ResearchParamsState): str
   const prefix = activeTab === "walk_forward" ? "wf" : "bt";
   const src = params.source === "release" ? "rel" : "draft";
   const model = params.scoringMode || "alpha";
-  const prof = PROFILE_SHORT[params.profileName] ?? params.profileName;
   const fill = params.fillMode;
+  if (model === "etf_rotation") {
+    const parts = [prefix, src, "etf"];
+    if (params.etfUseCustomOverrides) {
+      if (params.etfAllocationMode === "inv_vol") {
+        parts.push("dyn_inv_vol");
+      } else {
+        const cPct = Math.round(params.etfCoreWeight * 100);
+        const sPct = Math.round(params.etfSatelliteWeight * 100);
+        parts.push(`${cPct}-${sPct}`);
+      }
+      if (Math.abs(params.etfCoreMaxAssetWeight - 0.5) > 1e-4) {
+        parts.push(`cap${Math.round(params.etfCoreMaxAssetWeight * 100)}`);
+      }
+      if (params.etfSlippageBps !== 4) {
+        parts.push(`${params.etfSlippageBps}bps`);
+      }
+    }
+    if (params.etfUseSplice) {
+      parts.push("splice");
+    }
+    parts.push(fill);
+    if (activeTab === "walk_forward") {
+      const modeShort = params.wfMode === "rolling" ? "roll" : "exp";
+      parts.push(`${modeShort}_${params.wfTrainDays}-${params.wfTestDays}-${params.wfStepDays}`);
+    }
+    return parts.join("_");
+  }
+  const prof = PROFILE_SHORT[params.profileName] ?? params.profileName;
   const pit = params.usePit ? "pit" : "nopit";
   const parts = [prefix, src, model, prof, fill, pit];
   if (activeTab === "walk_forward") {
@@ -94,9 +131,42 @@ export const ResearchLabPage: React.FC = () => {
       },
     });
 
-  const defaultExpTag = useMemo(() => buildDefaultExpTag(activeTab, params), [activeTab, params]);
+  const alphaModels = useMemo(
+    () =>
+      alphaModelsQuery.data?.models ?? [
+        {
+          name: "etf_rotation",
+          label: "ETF轮动大类配置 (v1.6.0-aggressive) (etf_rotation)",
+          factor_lab_supported: false,
+        },
+      ],
+    [alphaModelsQuery.data?.models]
+  );
 
-  const effectiveExpTag = expTagCustomized ? params.expTag : defaultExpTag;
+  const effectiveScoringMode = useMemo(() => {
+    if (alphaModels.length === 0) return params.scoringMode;
+    return alphaModels.some((m) => m.name === params.scoringMode)
+      ? params.scoringMode
+      : alphaModels[0].name;
+  }, [alphaModels, params.scoringMode]);
+
+  const effectiveActiveTab: LabTab =
+    effectiveScoringMode === "etf_rotation" && activeTab === "factor_lab" ? "backtest" : activeTab;
+
+  const effectiveParams = useMemo(
+    () =>
+      effectiveScoringMode === params.scoringMode
+        ? params
+        : { ...params, scoringMode: effectiveScoringMode },
+    [params, effectiveScoringMode]
+  );
+
+  const defaultExpTag = useMemo(
+    () => buildDefaultExpTag(effectiveActiveTab, effectiveParams),
+    [effectiveActiveTab, effectiveParams]
+  );
+
+  const effectiveExpTag = expTagCustomized ? effectiveParams.expTag : defaultExpTag;
 
   const handleParamsChange = (patch: Partial<ResearchParamsState>) => {
     if ("expTag" in patch) {
@@ -110,52 +180,94 @@ export const ResearchLabPage: React.FC = () => {
     setParams((prev) => ({ ...prev, expTag: "" }));
   };
 
+  const handleApplyEtfOverrides = (overrides: Record<string, unknown>, label?: string) => {
+    setParams((prev) => ({
+      ...prev,
+      etfUseCustomOverrides: true,
+      etfAllocationMode:
+        overrides.allocation_mode === "inv_vol" ? "inv_vol" : prev.etfAllocationMode === "inv_vol" && overrides.allocation_mode === undefined ? "inv_vol" : "static",
+      etfCoreWeight:
+        typeof overrides.core_weight === "number" ? overrides.core_weight : prev.etfCoreWeight,
+      etfSatelliteWeight:
+        typeof overrides.satellite_weight === "number"
+          ? overrides.satellite_weight
+          : prev.etfSatelliteWeight,
+      etfCoreMaxAssetWeight:
+        typeof overrides.core_max_asset_weight === "number"
+          ? overrides.core_max_asset_weight
+          : prev.etfCoreMaxAssetWeight,
+      etfSatelliteTopK:
+        typeof overrides.satellite_top_k === "number"
+          ? overrides.satellite_top_k
+          : prev.etfSatelliteTopK,
+    }));
+    setExpTagCustomized(false);
+    setActiveTab("backtest");
+    if (label) {
+      showSuccess(`已将「${label}」参数载入历史回测面板，可直接点击提交运行。`);
+    }
+  };
+
   const handleSubmit = () => {
-    const tabDef = TAB_DEFS.find((t) => t.id === activeTab)!;
+    const tabDef = TAB_DEFS.find((t) => t.id === effectiveActiveTab)!;
     const resolvedExpTag = effectiveExpTag.trim() || defaultExpTag;
+    const isEtf = effectiveParams.scoringMode === "etf_rotation";
     const payload: Record<string, unknown> = {
-      source: params.source,
-      start_date: params.startDate || null,
-      end_date: params.endDate || null,
-      scoring_mode: params.scoringMode,
-      profile_name: params.profileName,
-      fill_mode: params.fillMode,
-      use_pit_snapshots: params.usePit,
+      source: effectiveParams.source,
+      start_date: effectiveParams.startDate || null,
+      end_date: effectiveParams.endDate || null,
+      scoring_mode: effectiveParams.scoringMode,
+      profile_name: effectiveParams.profileName,
+      fill_mode: effectiveParams.fillMode,
+      use_pit_snapshots: effectiveParams.usePit,
     };
-    if (activeTab === "backtest") {
-      payload.save_experiment = params.saveExperiment;
+    if (isEtf) {
+      payload.use_splice = effectiveParams.etfUseSplice;
+      if (effectiveParams.etfUseCustomOverrides && effectiveActiveTab !== "sensitivity") {
+        payload.etf_overrides = {
+          allocation_mode: effectiveParams.etfAllocationMode,
+          core_weight: effectiveParams.etfCoreWeight,
+          satellite_weight: effectiveParams.etfSatelliteWeight,
+          core_max_asset_weight: effectiveParams.etfCoreMaxAssetWeight,
+          satellite_top_k: effectiveParams.etfSatelliteTopK,
+          satellite_rebalance_freq: effectiveParams.etfSatelliteRebalanceFreq,
+          slippage_rate: effectiveParams.etfSlippageBps / 10000,
+        };
+      }
+      if (effectiveActiveTab === "sensitivity") {
+        payload.sweep_preset = effectiveParams.etfSweepPreset;
+      }
+    }
+    if (effectiveActiveTab === "backtest") {
+      payload.save_experiment = effectiveParams.saveExperiment;
       payload.exp_tag = resolvedExpTag;
-    } else if (activeTab === "factor_lab") {
-      payload.include_zoo = params.includeZoo;
-    } else if (activeTab === "walk_forward") {
-      payload.train_days = params.wfTrainDays;
-      payload.test_days = params.wfTestDays;
-      payload.step_days = params.wfStepDays;
-      payload.window_mode = params.wfMode;
-      payload.save_experiment = params.saveExperiment;
+    } else if (effectiveActiveTab === "factor_lab") {
+      payload.include_zoo = effectiveParams.includeZoo;
+    } else if (effectiveActiveTab === "walk_forward") {
+      payload.train_days = effectiveParams.wfTrainDays;
+      payload.test_days = effectiveParams.wfTestDays;
+      payload.step_days = effectiveParams.wfStepDays;
+      payload.window_mode = effectiveParams.wfMode;
+      payload.save_experiment = effectiveParams.saveExperiment;
       payload.exp_tag = resolvedExpTag;
     }
     submitJob({
       jobType: tabDef.jobType,
-      fallbackKind: activeTab,
+      fallbackKind: effectiveActiveTab,
       payload,
     });
   };
 
-  const alphaModels = alphaModelsQuery.data?.models ?? [
-    { name: "alpha_static_pit", label: "PIT基本面静态 (alpha_static_pit)", factor_lab_supported: true },
-  ];
-
-  const hasActiveResult = Boolean(resultsByKind[activeTab]);
+  const hasActiveResult = Boolean(resultsByKind[effectiveActiveTab]);
 
   return (
     <div className="space-y-5">
       <FeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
 
       <ResearchParameterPanel
-        activeTab={activeTab}
+        activeTab={effectiveActiveTab}
         onTabChange={setActiveTab}
-        params={{ ...params, expTag: effectiveExpTag }}
+        params={{ ...effectiveParams, expTag: effectiveExpTag }}
         expTagCustomized={expTagCustomized}
         onResetExpTag={handleResetExpTag}
         onParamsChange={handleParamsChange}
@@ -178,7 +290,13 @@ export const ResearchLabPage: React.FC = () => {
             </div>
           }
         >
-          <ResearchResultPanels activeTab={activeTab} resultsByTab={resultsByKind} />
+          <ResearchResultPanels
+            activeTab={effectiveActiveTab}
+            resultsByTab={resultsByKind}
+            onApplyEtfOverrides={
+              effectiveParams.scoringMode === "etf_rotation" ? handleApplyEtfOverrides : undefined
+            }
+          />
         </Suspense>
       )}
 
