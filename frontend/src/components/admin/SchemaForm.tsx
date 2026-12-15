@@ -77,6 +77,7 @@ const FIELD_LABELS: Record<string, string> = {
   enable_fundamental_filter: "启用基本面排雷过滤",
   defensive_etfs_only: "仅保留防御型 ETF",
   // ETF Dual-Engine Rotation
+  etf_engine_version: "ETF 引擎代码版本",
   etf_allocation_mode: "顶层配比模式",
   etf_core_weight: "Core 底仓目标权重",
   etf_satellite_weight: "Satellite 卫星目标权重",

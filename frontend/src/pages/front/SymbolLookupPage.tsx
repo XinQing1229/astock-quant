@@ -35,7 +35,7 @@ export const SymbolLookupPage: React.FC = () => {
 
   const decisionQuery = useQuery({
     queryKey: queryKeys.front.decision(account, mode),
-    queryFn: ({ signal }) => fetchFrontDecision(account, mode, signal),
+    queryFn: () => fetchFrontDecision(account, mode),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
     refetchOnWindowFocus: false,

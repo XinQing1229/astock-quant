@@ -13,6 +13,8 @@ export const queryKeys = {
     decisionByAccount: (account: AccountType) => ["front-decision", account] as const,
     decision: (account: AccountType, mode: DecisionMode) =>
       ["front-decision", account, mode] as const,
+    activeRefresh: (account: AccountType, mode: DecisionMode) =>
+      ["front-active-refresh", account, mode] as const,
     allSymbolDetails: ["front-symbol-detail"] as const,
     symbolDetail: (
       code: string,
@@ -35,6 +37,7 @@ export const queryKeys = {
     draftDiffByStrategy: (strategyKey?: string) =>
       strategyKey ? (["admin-draft-diff", strategyKey] as const) : (["admin-draft-diff"] as const),
     releases: ["admin-releases"] as const,
+    allReleases: ["admin-releases", "__all__"] as const,
     releasesByStrategy: (strategyKey?: string) =>
       strategyKey ? (["admin-releases", strategyKey] as const) : (["admin-releases"] as const),
     releaseAudit: ["admin-release-audit"] as const,
@@ -114,6 +117,7 @@ export function invalidateReleaseQueries(
     qc.invalidateQueries({ queryKey: queryKeys.admin.draftByStrategy(strategyKey) }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.draftDiffByStrategy(strategyKey) }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.releasesByStrategy(strategyKey) }),
+    qc.invalidateQueries({ queryKey: queryKeys.admin.allReleases }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.releaseAuditByStrategy(strategyKey) }),
     qc.invalidateQueries({ queryKey: queryKeys.admin.health }),
   ];

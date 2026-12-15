@@ -7,11 +7,13 @@ import {
   deleteAdminPaperAccount,
   fetchAdminAccountsCompare,
   fetchAdminStrategies,
+  fetchAllAdminReleases,
   isPaperAccountType,
   updateAdminAccountConfig,
   type AccountMeta,
   type AccountType,
   type PaperAccountComparisonRow,
+  type ReleaseMeta,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
@@ -42,6 +44,13 @@ export const PaperAccountsManager: React.FC<PaperAccountsManagerProps> = ({
   const strategiesQuery = useQuery({
     queryKey: queryKeys.admin.strategies,
     queryFn: ({ signal }) => fetchAdminStrategies(signal),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const allReleasesQuery = useQuery({
+    queryKey: queryKeys.admin.allReleases,
+    queryFn: ({ signal }) => fetchAllAdminReleases(signal, 200),
     staleTime: 30_000,
     retry: false,
   });
@@ -121,6 +130,22 @@ export const PaperAccountsManager: React.FC<PaperAccountsManagerProps> = ({
 
   const strategies = Array.isArray(strategiesQuery.data) ? strategiesQuery.data : [];
 
+  const releasesByStrategy = useMemo(() => {
+    const map = new Map<string, ReleaseMeta[]>();
+    const list = Array.isArray(allReleasesQuery.data) ? allReleasesQuery.data : [];
+    for (const rel of list) {
+      const sk = rel.strategy_key || "";
+      if (!sk) continue;
+      const arr = map.get(sk);
+      if (arr) {
+        arr.push(rel);
+      } else {
+        map.set(sk, [rel]);
+      }
+    }
+    return map;
+  }, [allReleasesQuery.data]);
+
   return (
     <section
       data-testid="paper-accounts-manager"
@@ -150,7 +175,7 @@ export const PaperAccountsManager: React.FC<PaperAccountsManagerProps> = ({
             </span>
           </h3>
           <p className="mt-0.5 text-xs text-slate-500">
-            为不同策略线独立建立模拟盘，可按账户开启次日开盘一键追平、尾盘参考价或盘后收盘价自动入账，并横向对比净值、回撤与验证天数。
+            为不同策略线或指定发布版本（release）独立建立模拟盘，支持锁定历史版本防止后续发版覆盖，并横向对比净值、回撤与验证天数。
           </p>
         </div>
 
@@ -179,6 +204,7 @@ export const PaperAccountsManager: React.FC<PaperAccountsManagerProps> = ({
       {showCreate && (
         <PaperAccountCreateForm
           strategies={strategies}
+          releasesByStrategy={releasesByStrategy}
           pending={createMut.isPending}
           onCancel={() => setShowCreate(false)}
           onSubmit={(payload) => createMut.mutateAsync(payload)}
@@ -189,6 +215,7 @@ export const PaperAccountsManager: React.FC<PaperAccountsManagerProps> = ({
         paperAccounts={paperAccounts}
         compareByAccount={compareByAccount}
         strategies={strategies}
+        releasesByStrategy={releasesByStrategy}
         activeAccount={activeAccount}
         updating={updateMut.isPending}
         onSelectAccount={onSelectAccount}

@@ -71,7 +71,6 @@ type AccountSummary = components["schemas"]["AccountSummary"];
 type Position = components["schemas"]["Position"];
 type TradeRecord = components["schemas"]["TradeRecord"];
 type CashFlowRecord = components["schemas"]["CashFlowRecord"];
-type NavPointDTO = components["schemas"]["NavPointDTO"];
 type FeeConfig = components["schemas"]["FeeConfig"];
 type ImportPositionRequest = components["schemas"]["ImportPositionRequest"];
 type AdjustCashRequest = components["schemas"]["AdjustCashRequest"];
@@ -161,6 +160,16 @@ export function fetchAdminReleases(
   return requestJson<ReleaseMeta[]>(withStrategyQuery("/api/admin/releases", strategyKey), {
     signal,
   });
+}
+
+export function fetchAllAdminReleases(
+  signal?: AbortSignal,
+  limit = 200
+): Promise<ReleaseMeta[]> {
+  return requestJson<ReleaseMeta[]>(
+    `/api/admin/releases?all_strategies=true&limit=${limit}`,
+    { signal }
+  );
 }
 
 export function fetchAdminReleaseAudit(
@@ -366,15 +375,6 @@ export function fetchAdminAccountTrades(
   signal?: AbortSignal
 ): Promise<TradeRecord[]> {
   return requestJson<TradeRecord[]>(`/api/admin/accounts/${account}/trades?limit=${limit}`, {
-    signal,
-  });
-}
-
-export function fetchAdminAccountNav(
-  account: AccountType,
-  signal?: AbortSignal
-): Promise<NavPointDTO[]> {
-  return requestJson<NavPointDTO[]>(`/api/admin/accounts/${account}/nav`, {
     signal,
   });
 }

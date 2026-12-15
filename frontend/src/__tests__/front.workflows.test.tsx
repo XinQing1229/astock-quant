@@ -338,4 +338,48 @@ describe("Front-Desk Core Workflows", () => {
     });
     expect(await screen.findByText("¥1505.50")).toBeInTheDocument();
   });
+
+  it("deduplicates initial front-desk requests under React.StrictMode without canceling fetches", async () => {
+    const counts = { accounts: 0, decision: 0, active: 0 };
+    let abortedCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      init?.signal?.addEventListener("abort", () => {
+        abortedCount += 1;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      if (url.includes("/api/front/accounts")) {
+        counts.accounts += 1;
+        return jsonResp([]);
+      }
+      if (url.includes("/api/front/decision/refresh/active")) {
+        counts.active += 1;
+        return jsonResp(null);
+      }
+      if (url.includes("/api/front/decision?")) {
+        counts.decision += 1;
+        return jsonResp(makePrecloseDecision("paper"));
+      }
+      return jsonResp({});
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const React = await import("react");
+    render(
+      <React.StrictMode>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/front?account=paper"]}>
+            <AppRouter />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </React.StrictMode>
+    );
+
+    await screen.findByTestId("order-row-SH601318");
+    expect(counts).toEqual({ accounts: 1, decision: 1, active: 1 });
+    expect(abortedCount).toBe(0);
+  });
 });

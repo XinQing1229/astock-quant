@@ -94,7 +94,12 @@ export function usePrecloseRefreshJob(account: AccountType) {
     unsubRef.current?.();
     unsubRef.current = null;
 
-    void fetchActivePrecloseRefresh(account, "preclose")
+    void queryClient
+      .fetchQuery({
+        queryKey: queryKeys.front.activeRefresh(account, "preclose"),
+        queryFn: () => fetchActivePrecloseRefresh(account, "preclose"),
+        staleTime: 2_000,
+      })
       .then((runningJob) => {
         if (cancelled || !runningJob) return;
         attachJobStream(runningJob, account);
@@ -108,12 +113,15 @@ export function usePrecloseRefreshJob(account: AccountType) {
       unsubRef.current?.();
       unsubRef.current = null;
     };
-  }, [account, attachJobStream]);
+  }, [account, attachJobStream, queryClient]);
 
   const triggerRefresh = useCallback(
     async (options?: { forceRebalance?: boolean }) => {
       const targetAccount = account;
       const seq = (requestSeqRef.current += 1);
+      queryClient.removeQueries({
+        queryKey: queryKeys.front.activeRefresh(targetAccount, "preclose"),
+      });
       setJobState((prev) => ({
         account: targetAccount,
         job: prev.account === targetAccount ? prev.job : null,
@@ -158,7 +166,7 @@ export function usePrecloseRefreshJob(account: AccountType) {
         }));
       }
     },
-    [account, attachJobStream]
+    [account, attachJobStream, queryClient]
   );
 
   const activeJob = jobState.account === account ? jobState.job : null;

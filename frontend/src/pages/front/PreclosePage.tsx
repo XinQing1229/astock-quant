@@ -55,7 +55,7 @@ export const PreclosePage: React.FC = () => {
 
   const { data, isLoading, isPlaceholderData, error } = useQuery({
     queryKey: queryKeys.front.decision(account, "preclose"),
-    queryFn: ({ signal }) => fetchFrontDecision(account, "preclose", signal),
+    queryFn: () => fetchFrontDecision(account, "preclose"),
     placeholderData: keepPreviousData,
     retry: 1,
   });

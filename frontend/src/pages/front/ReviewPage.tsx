@@ -33,7 +33,7 @@ export const ReviewPage: React.FC = () => {
 
   const { data, isLoading, isPlaceholderData, error } = useQuery({
     queryKey: queryKeys.front.decision(account, "review"),
-    queryFn: ({ signal }) => fetchFrontDecision(account, "review", signal),
+    queryFn: () => fetchFrontDecision(account, "review"),
     placeholderData: keepPreviousData,
     retry: 1,
   });

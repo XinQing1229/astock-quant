@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import type { AutoFillMode, StrategyLineSummary } from "@/api/client";
+import React, { useMemo, useState } from "react";
+import type { AutoFillMode, ReleaseMeta, StrategyLineSummary } from "@/api/client";
 import {
   Select,
   SelectContent,
@@ -13,11 +13,13 @@ import {
   PROFILE_OPTIONS,
   SENTINEL_DEFAULT,
   SENTINEL_GLOBAL,
+  SENTINEL_LATEST,
   type CreatePaperAccountPayload,
 } from "./paperAccountConstants";
 
 interface PaperAccountCreateFormProps {
   strategies: StrategyLineSummary[];
+  releasesByStrategy: Map<string, ReleaseMeta[]>;
   pending: boolean;
   onCancel: () => void;
   onSubmit: (payload: CreatePaperAccountPayload) => Promise<unknown>;
@@ -25,6 +27,7 @@ interface PaperAccountCreateFormProps {
 
 export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
   strategies,
+  releasesByStrategy,
   pending,
   onCancel,
   onSubmit,
@@ -33,18 +36,31 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
   const [newLabel, setNewLabel] = useState("");
   const [newCapital, setNewCapital] = useState("100000");
   const [newStrategyKey, setNewStrategyKey] = useState("");
+  const [newReleaseId, setNewReleaseId] = useState("");
   const [newProfileName, setNewProfileName] = useState("");
   const [newAutoFillMode, setNewAutoFillMode] = useState<AutoFillMode>("preclose_ref");
+
+  const activeGlobalStrategyKey = useMemo(
+    () => strategies.find((s) => s.is_active_strategy)?.strategy_key ?? "",
+    [strategies]
+  );
+  const effectiveStrategyKey = newStrategyKey || activeGlobalStrategyKey;
+  const availableReleases = useMemo(
+    () => (effectiveStrategyKey ? releasesByStrategy.get(effectiveStrategyKey) ?? [] : []),
+    [effectiveStrategyKey, releasesByStrategy]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAccountId.trim()) return;
+    const parsedReleaseId = newReleaseId ? Number(newReleaseId) : null;
     try {
       await onSubmit({
         account: newAccountId.trim().toLowerCase(),
         label: newLabel.trim() || newAccountId.trim(),
         initial_capital: parseFloat(newCapital) || 100000,
-        strategy_key: newStrategyKey || null,
+        strategy_key: newStrategyKey || (parsedReleaseId ? effectiveStrategyKey || null : null),
+        release_id: parsedReleaseId,
         profile_name: newProfileName || null,
         auto_fill_mode: newAutoFillMode,
       });
@@ -52,6 +68,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
       setNewLabel("");
       setNewCapital("100000");
       setNewStrategyKey("");
+      setNewReleaseId("");
       setNewProfileName("");
     } catch {
       // Error feedback is handled by parent mutation onError
@@ -101,12 +118,15 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
         </label>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-1 text-xs">
           <span className="block font-medium text-slate-700">绑定策略线</span>
           <Select
             value={newStrategyKey || SENTINEL_GLOBAL}
-            onValueChange={(v) => setNewStrategyKey(v === SENTINEL_GLOBAL ? "" : v)}
+            onValueChange={(v) => {
+              setNewStrategyKey(v === SENTINEL_GLOBAL ? "" : v);
+              setNewReleaseId("");
+            }}
           >
             <SelectTrigger data-testid="new-paper-strategy-select">
               <SelectValue />
@@ -125,6 +145,27 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
                   </SelectItem>
                 );
               })}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1 text-xs">
+          <span className="block font-medium text-slate-700">版本锁定</span>
+          <Select
+            value={newReleaseId || SENTINEL_LATEST}
+            onValueChange={(v) => setNewReleaseId(v === SENTINEL_LATEST ? "" : v)}
+          >
+            <SelectTrigger data-testid="new-paper-release-select">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={SENTINEL_LATEST}>跟随策略线最新</SelectItem>
+              {availableReleases.map((rel) => (
+                <SelectItem key={rel.release_id} value={String(rel.release_id)}>
+                  锁定 {rel.version_tag} (#{rel.release_id})
+                  {rel.is_active ? " · 当前活跃" : ""}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>

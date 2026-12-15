@@ -109,7 +109,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
 
   const accountsQuery = useQuery({
     queryKey: queryKeys.front.accounts,
-    queryFn: ({ signal }) => fetchFrontAccounts(false, signal),
+    queryFn: () => fetchFrontAccounts(false),
     staleTime: 30_000,
     retry: false,
   });

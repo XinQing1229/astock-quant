@@ -1,5 +1,5 @@
 import React from "react";
-import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Lock, Trash2 } from "lucide-react";
 import {
   DEFAULT_PAPER_ACCOUNT_ID,
   updateAdminAccountConfig,
@@ -7,6 +7,7 @@ import {
   type AccountType,
   type AutoFillMode,
   type PaperAccountComparisonRow,
+  type ReleaseMeta,
   type StrategyLineSummary,
 } from "@/api/client";
 import {
@@ -16,12 +17,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { AUTO_FILL_OPTIONS, SENTINEL_GLOBAL } from "./paperAccountConstants";
+import { AUTO_FILL_OPTIONS, SENTINEL_GLOBAL, SENTINEL_LATEST } from "./paperAccountConstants";
 
 interface PaperAccountCompareTableProps {
   paperAccounts: AccountMeta[];
   compareByAccount: Map<string, PaperAccountComparisonRow>;
   strategies: StrategyLineSummary[];
+  releasesByStrategy: Map<string, ReleaseMeta[]>;
   activeAccount: AccountType;
   updating: boolean;
   onSelectAccount: (next: AccountType) => void;
@@ -36,6 +38,7 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
   paperAccounts,
   compareByAccount,
   strategies,
+  releasesByStrategy,
   activeAccount,
   updating,
   onSelectAccount,
@@ -48,6 +51,7 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
         <tr>
           <th className="px-3 py-2.5">模拟盘</th>
           <th className="px-3 py-2.5">绑定策略线</th>
+          <th className="px-3 py-2.5">版本绑定</th>
           <th className="px-3 py-2.5">自动入账</th>
           <th className="px-3 py-2.5 text-right">单位净值 / 收益</th>
           <th className="px-3 py-2.5 text-right">最大回撤</th>
@@ -61,6 +65,14 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
           const isSelected = activeAccount === acct.account;
           const isArchived = acct.status === "archived";
           const isBuiltin = acct.account === DEFAULT_PAPER_ACCOUNT_ID;
+          const effStrategyKey = acct.strategy_key || acct.resolved_strategy_key || "";
+          const strategyReleases = effStrategyKey
+            ? releasesByStrategy.get(effStrategyKey) ?? []
+            : [];
+          const isReleaseLocked = acct.release_id != null;
+          const lockedInList =
+            isReleaseLocked &&
+            strategyReleases.some((r) => r.release_id === acct.release_id);
           return (
             <tr
               key={acct.account}
@@ -87,9 +99,16 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] text-slate-400">
-                  {acct.account}
-                  {acct.resolved_version_tag ? ` · ${acct.resolved_version_tag}` : ""}
+                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
+                  <span>{acct.account}</span>
+                  {isReleaseLocked ? (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                      <Lock className="h-2.5 w-2.5" />
+                      {acct.resolved_version_tag || `#${acct.release_id}`}
+                    </span>
+                  ) : acct.resolved_version_tag ? (
+                    <span>· {acct.resolved_version_tag}</span>
+                  ) : null}
                 </div>
               </td>
 
@@ -109,7 +128,7 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
                   <SelectTrigger
                     size="sm"
                     aria-label={`${acct.account} 绑定策略`}
-                    className="w-[248px]"
+                    className="w-[220px]"
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -129,6 +148,49 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
                         </SelectItem>
                       );
                     })}
+                  </SelectContent>
+                </Select>
+              </td>
+
+              <td className="px-3 py-2.5">
+                <Select
+                  value={isReleaseLocked ? String(acct.release_id) : SENTINEL_LATEST}
+                  disabled={updating}
+                  onValueChange={(val) => {
+                    if (val === SENTINEL_LATEST) {
+                      onUpdateConfig(acct.account, { clear_release_id: true });
+                    } else {
+                      const rid = Number(val);
+                      onUpdateConfig(acct.account, {
+                        release_id: rid,
+                        ...(effStrategyKey ? { strategy_key: effStrategyKey } : {}),
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={`${acct.account} 版本绑定`}
+                    data-testid={`release-select-${acct.account}`}
+                    className="w-[196px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={SENTINEL_LATEST}>
+                      跟随最新 ({acct.resolved_version_tag || "active"})
+                    </SelectItem>
+                    {isReleaseLocked && !lockedInList && (
+                      <SelectItem value={String(acct.release_id)}>
+                        锁定 {acct.resolved_version_tag || `#${acct.release_id}`} (#{acct.release_id})
+                      </SelectItem>
+                    )}
+                    {strategyReleases.map((rel) => (
+                      <SelectItem key={rel.release_id} value={String(rel.release_id)}>
+                        锁定 {rel.version_tag} (#{rel.release_id})
+                        {rel.is_active ? " · 活跃" : ""}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </td>
