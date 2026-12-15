@@ -698,7 +698,7 @@ def _build_etf_regime_and_notes(
     )
 
     notes: list[str] = [
-        f"ETF 轮动独立引擎 v{etf_cfg.meta.version}（next_open 口径）：信号基准日 {signal_date}，执行/估值日 {as_of_date}（本次同步 {synced_bars_count} 条日线）。",
+        f"ETF 轮动独立引擎 {etf_cfg.meta.engine_version} (v{etf_cfg.meta.version}，next_open 口径)：信号基准日 {signal_date}，执行/估值日 {as_of_date}（本次同步 {synced_bars_count} 条日线）。",
         f"当前目标总仓位 {total_target_exp:.1%}（Core {sum(decision.core_decision.weights.values()) * decision.core_alloc:.1%} + Satellite {sat_invested * decision.satellite_alloc:.1%}），闲置现金可做 1 天期国债逆回购。",
     ]
     if catchup_res is not None and catchup_res.days_replayed > 0:
@@ -854,9 +854,30 @@ def generate_etf_rotation_decision(
     signal_date = bundle.dates[-1]
     date_idx = len(bundle.dates) - 1
 
+    if auto_sync_stale and reference_date is None and hasattr(svc.db, "get_meta"):
+        try:
+            from datetime import date as _date
+
+            last_ca_sync = str(svc.db.get_meta("etf_ca_last_synced") or "").strip()
+            today_str = now_dt.strftime("%Y-%m-%d")
+            need_ca_sync = True
+            if last_ca_sync:
+                try:
+                    delta_days = (_date.fromisoformat(today_str) - _date.fromisoformat(last_ca_sync[:10])).days
+                    need_ca_sync = delta_days >= 7
+                except ValueError:
+                    need_ca_sync = True
+            if need_ca_sync:
+                from astock_quant.data.corporate_actions import sync_etf_corporate_actions_to_db
+
+                sync_etf_corporate_actions_to_db(svc.db, all_codes)
+                svc.db.set_meta("etf_ca_last_synced", today_str)
+        except Exception as exc:
+            logger.debug("Periodic 7-day ETF corporate action refresh skipped: %s", exc)
+
     catchup_res = None
     pending_next_plan: dict[str, Any] | None = None
-    if is_catchup_mode and mode == "preclose" and save_report and reference_date is None:
+    if is_catchup_mode and mode in ("preclose", "review") and save_report and reference_date is None:
         from astock_quant.services.etf_catchup_runner import run_etf_catchup
 
         catchup_res = run_etf_catchup(
@@ -866,6 +887,7 @@ def generate_etf_rotation_decision(
             bundle=bundle,
             incomplete_codes=incomplete_latest_codes,
             progress_cb=progress_cb,
+            trigger_mode=mode,
         )
         pending_next_plan = catchup_res.pending_next_open
         held_positions = svc.db.list_positions(account)
@@ -1036,6 +1058,18 @@ def generate_etf_rotation_decision(
 
     state_fp = svc.compute_decision_fingerprint(account, resolved_profile, as_of_date=as_of_date)
     eff_release_id = int(svc.release_id or 0)
+    pending_cas: list[Any] = []
+    if not is_catchup_mode and hasattr(svc, "list_pending_corporate_actions"):
+        try:
+            from astock_quant.data.corporate_actions import AUTHORITATIVE_CA_SOURCES
+
+            raw_pending = svc.list_pending_corporate_actions(account, as_of_date=as_of_date)
+            pending_cas = [
+                a for a in raw_pending if str(getattr(a, "source", "") or "").lower() in AUTHORITATIVE_CA_SOURCES
+            ]
+        except Exception:
+            pending_cas = []
+
     report = DecisionReport(
         account=account,
         mode=mode,
@@ -1050,7 +1084,7 @@ def generate_etf_rotation_decision(
         regime=regime,
         style_regimes={},
         drawdown_guard=dd_guard,
-        pending_corporate_actions=[],
+        pending_corporate_actions=pending_cas,
         summary=summary,
         signals=signals,
         orders=orders,

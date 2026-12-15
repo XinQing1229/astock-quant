@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -916,6 +917,19 @@ class MarketBarsRepoMixin:
             ).fetchone()
         return bool(row["is_open"]) if row else False
 
+    def get_trading_calendar_fingerprint(self) -> tuple[int, str, int]:
+        """Return `(open_count, max_trade_date, data_version)` for multi-process cache invalidation."""
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(trade_date), '') AS max_dt "
+                "FROM trading_calendar WHERE is_open = 1"
+            ).fetchone()
+            dv_row = conn.execute("PRAGMA data_version").fetchone()
+        cnt = int(row["cnt"]) if row else 0
+        max_dt = str(row["max_dt"]) if row and row["max_dt"] else ""
+        dv = int(dv_row[0]) if dv_row else 0
+        return (cnt, max_dt, dv)
+
     def get_latest_trading_date(self, on_or_before: str | None = None) -> str | None:
         sql = "SELECT MAX(trade_date) AS max_dt FROM trading_calendar WHERE is_open = 1"
         params: list[object] = []
@@ -1035,3 +1049,127 @@ class MarketBarsRepoMixin:
             )
             for r in rows
         ]
+
+    def upsert_daily_etf_premium(
+        self,
+        rows: list[dict[str, object]],
+    ) -> int:
+        """Upsert daily ETF IOPV premium records, keeping the latest quote_time per (code, trade_date)."""
+        if not rows:
+            return 0
+        now = _now_iso()
+        payload = [
+            (
+                str(r["code"]),
+                str(r["trade_date"]),
+                float(r["close_price"]) if r.get("close_price") is not None else None,
+                float(r["iopv"]) if r.get("iopv") is not None else None,
+                float(r["premium_rate"]),
+                str(r.get("quote_time") or ""),
+                str(r.get("source") or "intraday_rollup"),
+                str(r.get("updated_at") or now),
+            )
+            for r in rows
+            if r.get("premium_rate") is not None
+        ]
+        if not payload:
+            return 0
+        with self.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT INTO daily_etf_premium
+                    (code, trade_date, close_price, iopv, premium_rate, quote_time, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, trade_date) DO UPDATE SET
+                    close_price = CASE
+                        WHEN COALESCE(excluded.quote_time, '') >= COALESCE(daily_etf_premium.quote_time, '')
+                        THEN excluded.close_price ELSE daily_etf_premium.close_price END,
+                    iopv = CASE
+                        WHEN COALESCE(excluded.quote_time, '') >= COALESCE(daily_etf_premium.quote_time, '')
+                        THEN excluded.iopv ELSE daily_etf_premium.iopv END,
+                    premium_rate = CASE
+                        WHEN COALESCE(excluded.quote_time, '') >= COALESCE(daily_etf_premium.quote_time, '')
+                        THEN excluded.premium_rate ELSE daily_etf_premium.premium_rate END,
+                    quote_time = CASE
+                        WHEN COALESCE(excluded.quote_time, '') >= COALESCE(daily_etf_premium.quote_time, '')
+                        THEN excluded.quote_time ELSE daily_etf_premium.quote_time END,
+                    source = CASE
+                        WHEN COALESCE(excluded.quote_time, '') >= COALESCE(daily_etf_premium.quote_time, '')
+                        THEN excluded.source ELSE daily_etf_premium.source END,
+                    updated_at = excluded.updated_at
+                """,
+                payload,
+            )
+        return len(payload)
+
+    def list_daily_etf_premium(
+        self,
+        codes: list[str] | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[dict[str, object]]:
+        sql = "SELECT * FROM daily_etf_premium WHERE 1=1"
+        params: list[object] = []
+        if codes:
+            placeholders = ",".join("?" for _ in codes)
+            sql += f" AND code IN ({placeholders})"
+            params.extend(codes)
+        if start_date:
+            sql += " AND trade_date >= ?"
+            params.append(start_date)
+        if end_date:
+            sql += " AND trade_date <= ?"
+            params.append(end_date)
+        sql += " ORDER BY trade_date ASC, code ASC"
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_etf_catchup_run(
+        self,
+        *,
+        account: str,
+        release_id: int | None,
+        trigger_mode: str,
+        from_date: str | None,
+        to_date: str,
+        days_replayed: int,
+        trades_executed: int,
+        ca_applied: int,
+        skipped_orders: list[dict[str, object]],
+        incomplete_codes: list[str],
+        ran_at: str,
+    ) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO etf_catchup_runs
+                    (account, release_id, trigger_mode, from_date, to_date, days_replayed,
+                     trades_executed, ca_applied, skipped_orders_count, skipped_orders_json,
+                     incomplete_codes_json, ran_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    account,
+                    release_id,
+                    trigger_mode,
+                    from_date,
+                    to_date,
+                    int(days_replayed),
+                    int(trades_executed),
+                    int(ca_applied),
+                    len(skipped_orders),
+                    json.dumps(skipped_orders, ensure_ascii=False),
+                    json.dumps(incomplete_codes, ensure_ascii=False),
+                    ran_at,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_etf_catchup_runs(self, account: str, limit: int = 50) -> list[dict[str, object]]:
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM etf_catchup_runs WHERE account = ? ORDER BY id DESC LIMIT ?",
+                (account, max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]

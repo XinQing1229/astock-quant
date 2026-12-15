@@ -559,13 +559,45 @@ def run_premarket_check(
                 + ", ".join(f"{k}({v})" for k, v in list(stale_held.items())[:8])
             )
 
+    from astock_quant.services.health_aggregator import evaluate_system_health
+
+    q_count = 0
     if hasattr(service.db, "list_quarantined_data"):
         try:
             q_rows = service.db.list_quarantined_data(resolved=False)
+            q_count = len(q_rows)
             if q_rows:
                 warnings.append(f"数据隔离表存在 {len(q_rows)} 条未处理异常记录")
         except Exception:
             pass
+
+    ledger_integrity: dict[str, Any] = {}
+    ledger_failures: list[str] = []
+    if hasattr(service.db, "list_accounts"):
+        try:
+            from astock_quant.storage.ledger_integrity import verify_all_accounts_ledger_integrity
+
+            reports = verify_all_accounts_ledger_integrity(service.db)
+            for rep in reports:
+                ledger_integrity[rep.account] = {
+                    "ok": rep.ok,
+                    "cash_diff": rep.cash_diff,
+                    "position_diffs": len(rep.position_diffs),
+                    "events_replayed": rep.events_replayed,
+                }
+                if not rep.ok:
+                    ledger_failures.extend(rep.issues)
+                    warnings.extend(rep.issues)
+        except Exception:
+            pass
+
+    health_report = evaluate_system_health(
+        run_date=eff_date,
+        premarket_errors=errors,
+        premarket_warnings=warnings,
+        unresolved_quarantine_count=q_count,
+        ledger_integrity_failures=ledger_failures,
+    )
 
     ok = len(errors) == 0
     status = "ok" if ok else "failed"
@@ -584,6 +616,9 @@ def run_premarket_check(
         "prev_trade_date": prev_td,
         "benchmark_date": bench_dt,
         "stale_held_codes": stale_held,
+        "ledger_integrity": ledger_integrity,
+        "health_level": health_report.level.value,
+        "health_report": health_report.model_dump(),
         "errors": errors,
         "warnings": warnings,
     }

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from sse_starlette.sse import EventSourceResponse
 
 from astock_quant.jobs.registry import JobType, resolve_job_spec
@@ -12,6 +12,7 @@ from astock_quant.storage.maintenance import restore_database_from_backup
 from astock_quant.core.time_utils import CN_TZ
 from astock_quant.web_server.common import (
     get_job_or_404,
+    mark_truncation_header,
     open_admin_service,
     open_queue,
     prevalidate_backup_file,
@@ -126,13 +127,15 @@ def restore_admin_database(
 @router.get("/jobs", response_model=list[AsyncJobRecord])
 def list_admin_jobs(
     request: Request,
+    response: Response,
     status: Optional[JobStatus] = Query(None),
     job_type: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=200),
 ) -> list[AsyncJobRecord]:
     """List async jobs from isolated ops.db."""
     queue = open_queue(request)
-    return queue.list_jobs(status=status, job_type=job_type, limit=limit)
+    items = queue.list_jobs(status=status, job_type=job_type, limit=limit)
+    return mark_truncation_header(response, items, limit, endpoint="/api/admin/jobs", request=request)
 
 
 @router.post("/jobs", response_model=AdminJobSubmitResponse)

@@ -127,6 +127,31 @@ def _apply_model_overrides_to_payload(
     return strat_copy, univ_copy
 
 
+def _build_frozen_etf_snapshot(
+    strat_payload: dict[str, Any],
+    *,
+    refresh_from_yaml: bool = False,
+    yaml_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Freeze full EtfStrategyConfig (core assets, pools, instruments/fallbacks, etc.) synced with scalar strategy_json."""
+    from astock_quant.services.etf_research_adapter import build_etf_config_from_app_config
+    from etf_quant.config import EtfStrategyConfig, load_etf_config
+
+    existing_snap = strat_payload.get("etf_config_snapshot")
+    if refresh_from_yaml or not (isinstance(existing_snap, dict) and existing_snap):
+        base_cfg = load_etf_config(yaml_path)
+        base_snap = base_cfg.model_dump(mode="json")
+    else:
+        base_cfg = EtfStrategyConfig.model_validate(existing_snap)
+        base_snap = base_cfg.model_dump(mode="json")
+
+    tmp_strat = dict(strat_payload)
+    tmp_strat["etf_config_snapshot"] = base_snap
+    app_cfg = AppConfig(strategy=StrategyConfig.model_validate(tmp_strat))
+    merged_cfg = build_etf_config_from_app_config(app_cfg, db_path="data/quant.db")
+    return merged_cfg.model_dump(mode="json")
+
+
 class ReleaseRepository:
     """SQLite persistence & governance repository for per-strategy config_releases, config_drafts, and audit log."""
 
@@ -244,8 +269,17 @@ class ReleaseRepository:
         resolved_u_payload = base_rel.resolved_universe_json
         if sk == "etf_rotation":
             from astock_quant.strategy.models.etf_rotation import build_etf_rotation_watchlist_items
+            from etf_quant.config import EtfStrategyConfig
 
-            resolved_u_payload = [it.model_dump() for it in build_etf_rotation_watchlist_items()]
+            snap = _build_frozen_etf_snapshot(strat_json, refresh_from_yaml=True)
+            strat_json["etf_config_snapshot"] = snap
+            strat_json["etf_engine_version"] = str(
+                snap.get("meta", {}).get("engine_version") or strat_json.get("etf_engine_version") or "v1.6"
+            )
+            resolved_u_payload = [
+                it.model_dump()
+                for it in build_etf_rotation_watchlist_items(EtfStrategyConfig.model_validate(snap))
+            ]
         c_hash = compute_release_content_hash(
             strat_json,
             base_rel.profiles_json,
@@ -885,6 +919,23 @@ class ReleaseRepository:
             if strat.scoring_mode == "etf_rotation":
                 if (strat.etf_core_weight + strat.etf_satellite_weight) <= 0.0:
                     errors.append("ETF 轮动 Core 与 Satellite 权重之和必须大于 0。")
+                try:
+                    from etf_quant.engines import normalize_etf_engine_version
+
+                    normalize_etf_engine_version(strat.etf_engine_version)
+                except ValueError as exc:
+                    errors.append(f"etf_engine_version 校验失败: {exc}")
+                if strat.etf_config_snapshot is not None:
+                    try:
+                        from etf_quant.config import EtfStrategyConfig
+
+                        snap_cfg = EtfStrategyConfig.model_validate(strat.etf_config_snapshot)
+                        if strat.etf_satellite_pool_name not in snap_cfg.pools:
+                            errors.append(
+                                f"etf_satellite_pool_name={strat.etf_satellite_pool_name} 不存在于 ETF 配置快照 pools 中。"
+                            )
+                    except Exception as exc:
+                        errors.append(f"etf_config_snapshot 校验失败: {exc}")
         except Exception as exc:
             errors.append(f"strategy_json 校验失败: {exc}")
             strat = None
@@ -1081,6 +1132,16 @@ class ReleaseRepository:
             if errors:
                 raise ReleaseValidationError(errors)
 
+            if eff_sk == "etf_rotation":
+                from etf_quant.engines import normalize_etf_engine_version
+
+                strat_payload["etf_engine_version"] = normalize_etf_engine_version(
+                    strat_payload.get("etf_engine_version")
+                )
+                strat_payload["etf_config_snapshot"] = _build_frozen_etf_snapshot(
+                    strat_payload, refresh_from_yaml=False
+                )
+
             version_tag = self._next_version_tag_for_strategy(conn, eff_sk)
             content_hash = compute_release_content_hash(
                 strat_payload,
@@ -1240,6 +1301,72 @@ class ReleaseRepository:
 
         return self._row_to_release(target_row)
 
+    def sync_etf_yaml_to_draft(
+        self,
+        *,
+        draft_id: str = "default",
+        strategy_key: str = "etf_rotation",
+        expected_revision: int | None = None,
+        yaml_path: str | Path | None = None,
+        sync_resolved_universe: bool = True,
+    ) -> ConfigDraft:
+        """Reload live config/etf_strategy.yaml into the etf_rotation draft snapshot & scalar fields."""
+        from astock_quant.strategy.models.etf_rotation import build_etf_rotation_watchlist_items
+        from etf_quant.config import load_etf_config
+        from etf_quant.engines import normalize_etf_engine_version
+
+        draft = self.get_draft(draft_id=draft_id, strategy_key=strategy_key)
+        yaml_cfg = load_etf_config(yaml_path)
+        yaml_cfg.meta.db_path = "data/quant.db"
+        snap = yaml_cfg.model_dump(mode="json")
+
+        strat = dict(draft.strategy_json)
+        strat["scoring_mode"] = draft.strategy_key
+        strat["etf_engine_version"] = normalize_etf_engine_version(yaml_cfg.meta.engine_version)
+        strat["etf_config_snapshot"] = snap
+        strat["etf_allocation_mode"] = yaml_cfg.portfolio.allocation_mode
+        strat["etf_core_weight"] = float(yaml_cfg.portfolio.core_weight)
+        strat["etf_satellite_weight"] = float(yaml_cfg.portfolio.satellite_weight)
+        strat["etf_dynamic_vol_window"] = int(yaml_cfg.portfolio.dynamic_vol_window)
+        strat["etf_core_weighting_method"] = yaml_cfg.core.weighting_method
+        strat["etf_core_vol_window"] = int(yaml_cfg.core.vol_window)
+        strat["etf_core_max_asset_weight"] = (
+            1.0 if yaml_cfg.core.max_asset_weight is None else float(yaml_cfg.core.max_asset_weight)
+        )
+        strat["etf_core_rebalance_freq"] = yaml_cfg.core.rebalance_freq
+        strat["etf_core_drift_deadband"] = float(yaml_cfg.core.drift_deadband)
+        strat["etf_satellite_pool_name"] = str(yaml_cfg.satellite.pool_name)
+        strat["etf_satellite_score_method"] = yaml_cfg.satellite.score_method
+        strat["etf_satellite_lookback_days"] = int(yaml_cfg.satellite.lookback_days)
+        strat["etf_satellite_volume_factor_weight"] = (
+            0.0 if yaml_cfg.satellite.volume_factor == "none" else float(yaml_cfg.satellite.volume_factor_weight)
+        )
+        strat["etf_satellite_trend_filter"] = yaml_cfg.satellite.trend_filter
+        strat["etf_satellite_ma_window"] = int(yaml_cfg.satellite.ma_window)
+        strat["etf_satellite_vol_percentile_cap"] = (
+            1.0 if yaml_cfg.satellite.vol_percentile_cap is None else float(yaml_cfg.satellite.vol_percentile_cap)
+        )
+        strat["etf_satellite_top_k"] = int(yaml_cfg.satellite.top_k)
+        strat["etf_satellite_weighting_method"] = yaml_cfg.satellite.weighting_method
+        strat["etf_satellite_rebalance_freq"] = yaml_cfg.satellite.rebalance_freq
+        strat["etf_satellite_exit_rank"] = int(yaml_cfg.satellite.exit_rank)
+        strat["etf_max_premium_rate"] = float(yaml_cfg.portfolio.max_premium_rate)
+        strat["etf_holding_high_premium_rotate_rate"] = float(
+            yaml_cfg.portfolio.holding_high_premium_rotate_rate or 0.08
+        )
+        strat["etf_min_trade_amount"] = float(yaml_cfg.portfolio.min_trade_amount)
+        strat["cash_buffer_ratio"] = float(yaml_cfg.portfolio.cash_buffer_ratio)
+        strat["etf_slippage_rate"] = float(yaml_cfg.execution.slippage_rate)
+        strat["etf_exempt_min5"] = bool(yaml_cfg.execution.exempt_min5)
+
+        updates: dict[str, Any] = {"strategy_json": strat}
+        if sync_resolved_universe:
+            updates["resolved_universe_json"] = [
+                it.model_dump() for it in build_etf_rotation_watchlist_items(yaml_cfg)
+            ]
+        eff_rev = draft.revision if expected_revision is None else int(expected_revision)
+        return self.save_draft(draft.model_copy(update=updates), expected_revision=eff_rev)
+
     def build_app_config_from_release(
         self,
         infra_config: AppConfig,
@@ -1394,16 +1521,30 @@ class ReleaseRepository:
                     sk,
                     spec_ov_map.get(sk, {}),
                 )
+                res_u_for_sk = resolved_universe_json
+                if sk == "etf_rotation":
+                    from astock_quant.strategy.models.etf_rotation import build_etf_rotation_watchlist_items
+                    from etf_quant.config import EtfStrategyConfig
+
+                    snap = _build_frozen_etf_snapshot(strat_json, refresh_from_yaml=True)
+                    strat_json["etf_config_snapshot"] = snap
+                    strat_json["etf_engine_version"] = str(
+                        snap.get("meta", {}).get("engine_version") or strat_json.get("etf_engine_version") or "v1.6"
+                    )
+                    res_u_for_sk = [
+                        it.model_dump()
+                        for it in build_etf_rotation_watchlist_items(EtfStrategyConfig.model_validate(snap))
+                    ]
                 c_hash = compute_release_content_hash(
                     strat_json,
                     profiles_json,
                     univ_json,
-                    resolved_universe_json,
+                    res_u_for_sk,
                 )
                 strat_s = json.dumps(strat_json, ensure_ascii=False)
                 prof_s = json.dumps(profiles_json, ensure_ascii=False)
                 univ_s = json.dumps(univ_json, ensure_ascii=False)
-                res_u_s = json.dumps(resolved_universe_json, ensure_ascii=False)
+                res_u_s = json.dumps(res_u_for_sk, ensure_ascii=False)
                 note = (
                     "初始化引导导入（default.yaml + user.yaml + watchlist）"
                     if sk == primary_sk

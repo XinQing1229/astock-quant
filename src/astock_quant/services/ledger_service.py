@@ -197,6 +197,10 @@ class LedgerServiceMixin:
             rel = repo.get_release(int(release_id))
             if rel is None:
                 raise ValueError(f"发布版本不存在: #{release_id}")
+            if strategy_key and rel.strategy_key != strategy_key:
+                raise ValueError(
+                    f"发布版本 #{release_id} 属于策略线 {rel.strategy_key!r}，与指定策略线 {strategy_key!r} 不匹配"
+                )
             if not strategy_key:
                 strategy_key = rel.strategy_key
         return strategy_key
@@ -252,7 +256,7 @@ class LedgerServiceMixin:
         auto_fill_mode: str | None = None,
         status: str | None = None,
     ) -> AccountMeta:
-        self._validate_strategy_and_release(
+        eff_strategy_key = self._validate_strategy_and_release(
             strategy_key=strategy_key if (strategy_key and not clear_strategy_key) else None,
             release_id=release_id if (release_id is not None and not clear_release_id) else None,
         )
@@ -260,7 +264,7 @@ class LedgerServiceMixin:
         row = self.db.update_account_config(
             account,
             label=label,
-            strategy_key=strategy_key,
+            strategy_key=eff_strategy_key if not clear_strategy_key else None,
             clear_strategy_key=clear_strategy_key,
             release_id=release_id,
             clear_release_id=clear_release_id,

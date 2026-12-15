@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from astock_quant.config import FeeConfig
 from astock_quant.data.symbol import detect_asset_type, normalize_code
@@ -15,7 +15,13 @@ from astock_quant.models import (
     Position,
     TradeRecord,
 )
-from astock_quant.web_server.common import open_admin_service, open_db, validate_account
+from astock_quant.web_server.common import (
+    mark_truncation_header,
+    open_admin_account_service,
+    open_admin_service,
+    open_db,
+    validate_account,
+)
 from astock_quant.web_server.schemas import (
     AdjustCashRequest,
     AdminAccountSummaryResponse,
@@ -119,7 +125,7 @@ def delete_admin_paper_account(request: Request, account: str) -> dict[str, obje
 def get_admin_account_summary(request: Request, account: str) -> AdminAccountSummaryResponse:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     summary = svc.get_account_summary(acct)
     fees = svc.get_account_fees(acct)
     hard_stops = svc.compute_positions_hard_stops(summary.positions)
@@ -133,20 +139,24 @@ def get_admin_account_summary(request: Request, account: str) -> AdminAccountSum
 @router.get("/accounts/{account}/trades", response_model=list[TradeRecord])
 def list_admin_account_trades(
     request: Request,
+    response: Response,
     account: str,
     limit: int = Query(200, ge=1, le=1000),
 ) -> list[TradeRecord]:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
-    return svc.list_trades(acct, limit=limit)
+    svc = open_admin_account_service(request, acct, db=db)
+    items = svc.list_trades(acct, limit=limit)
+    return mark_truncation_header(
+        response, items, limit, endpoint=f"/api/admin/accounts/{acct}/trades", request=request
+    )
 
 
 @router.get("/accounts/{account}/nav", response_model=list[NavPointDTO])
 def list_admin_account_nav(request: Request, account: str) -> list[NavPointDTO]:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     df = svc.list_nav(acct)
     if df is None or df.empty:
         return []
@@ -170,20 +180,24 @@ def list_admin_account_nav(request: Request, account: str) -> list[NavPointDTO]:
 @router.get("/accounts/{account}/cashflows", response_model=list[CashFlowRecord])
 def list_admin_account_cashflows(
     request: Request,
+    response: Response,
     account: str,
     limit: int = Query(200, ge=1, le=1000),
 ) -> list[CashFlowRecord]:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
-    return svc.list_cash_flows(acct, limit=limit)
+    svc = open_admin_account_service(request, acct, db=db)
+    items = svc.list_cash_flows(acct, limit=limit)
+    return mark_truncation_header(
+        response, items, limit, endpoint=f"/api/admin/accounts/{acct}/cashflows", request=request
+    )
 
 
 @router.get("/accounts/{account}/pending-ca", response_model=list[CorporateAction])
 def list_admin_account_pending_ca(request: Request, account: str) -> list[CorporateAction]:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     return svc.list_pending_corporate_actions(acct)
 
 
@@ -195,7 +209,7 @@ def import_admin_account_position(
 ) -> Position:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         norm = normalize_code(body.code.strip())
         atype = body.asset_type or detect_asset_type(norm)
@@ -226,7 +240,7 @@ def adjust_admin_account_cash(
 ) -> AccountSummary:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         svc.adjust_cash(
             account=acct,
@@ -246,7 +260,7 @@ def record_admin_account_cashflow(
 ) -> CashFlowRecord:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         return svc.record_cash_flow(
             account=acct,
@@ -266,7 +280,7 @@ def record_admin_account_trade(
 ) -> TradeRecord:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         return svc.record_trade(
             account=acct,
@@ -293,7 +307,7 @@ def apply_admin_pending_ca(
 ) -> Position | None:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         return svc.apply_pending_corporate_action(
             account=acct,
@@ -312,7 +326,7 @@ def apply_admin_manual_ca(
 ) -> Position | None:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         return svc.apply_manual_corporate_action(
             account=acct,
@@ -334,7 +348,7 @@ def update_admin_account_fees(
 ) -> FeeConfig:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         svc.update_account_fees(acct, body)
         return svc.get_account_fees(acct)
@@ -350,7 +364,7 @@ def reset_admin_account(
 ) -> AccountSummary:
     db = open_db(request)
     acct = validate_account(account, db)
-    svc = open_admin_service(request, db=db)
+    svc = open_admin_account_service(request, acct, db=db)
     try:
         svc.reset_account(acct, initial_capital=body.initial_capital)
         return svc.get_account_summary(acct)

@@ -67,7 +67,7 @@ def test_config_schema_and_draft_optimistic_lock(admin_client) -> None:
     resp = client.get("/api/admin/config/schema")
     assert resp.status_code == 200
     schema = resp.json()
-    assert schema["schema_version"] == "v8"
+    assert schema["schema_version"] == "v9"
     assert set(schema["sections"].keys()) == {"strategy", "risk_profile", "universe"}
     assert "ui_schema" in schema
 

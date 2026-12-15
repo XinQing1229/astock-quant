@@ -8,7 +8,7 @@ from astock_quant.models import AssetType, FeeBreakdown, OrderSide
 from astock_quant.portfolio.fees import calculate_fees
 from etf_quant.config import EtfStrategyConfig
 from etf_quant.data import MarketDataBundle
-from etf_quant.engines import DualEngineCombiner
+from etf_quant.engines import DualEngineCombiner, create_etf_combiner
 
 
 def round_etf_price(px: float) -> float:
@@ -22,7 +22,7 @@ def create_warmed_combiner(
     target_idx: int,
 ) -> DualEngineCombiner:
     """Instantiate, reset, and warm up DualEngineCombiner up to (but excluding) target_idx."""
-    combiner = DualEngineCombiner(etf_cfg)
+    combiner = create_etf_combiner(etf_cfg)
     combiner.reset()
     warmup_bars = max(etf_cfg.portfolio.dynamic_vol_window + 10, 65)
     warm_start = max(0, target_idx - warmup_bars)

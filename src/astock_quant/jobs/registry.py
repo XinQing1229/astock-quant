@@ -23,6 +23,7 @@ class JobType(str, Enum):
     RUN_CAPACITY_ESTIMATION = "run_capacity_estimation"
     RUN_MULTI_STRATEGY_EVAL = "run_multi_strategy_eval"
     RUN_PAPER_DRIFT_MONITOR = "run_paper_drift_monitor"
+    RUN_BIAS_AUDIT = "run_bias_audit"
     DATA_BACKUP = "data_backup"
     DATA_PRUNE = "data_prune"
     DATA_VACUUM = "data_vacuum"
@@ -36,6 +37,7 @@ class JobSpec:
     canonical_type: JobType
     lock_class: JobLockClass
     aliases: tuple[str, ...] = ()
+    stages: tuple[str, ...] = ()
 
 
 JOB_SPECS: tuple[JobSpec, ...] = (
@@ -44,7 +46,12 @@ JOB_SPECS: tuple[JobSpec, ...] = (
     JobSpec(JobType.SYNC_UNIVERSE, JobLockClass.DATA_WRITE),
     JobSpec(JobType.SCREEN_FUNDAMENTALS, JobLockClass.DATA_WRITE),
     JobSpec(JobType.BACKFILL_SNAPSHOTS, JobLockClass.DATA_WRITE),
-    JobSpec(JobType.RUN_BACKTEST, JobLockClass.CPU_READONLY, aliases=("backtest",)),
+    JobSpec(
+        JobType.RUN_BACKTEST,
+        JobLockClass.CPU_READONLY,
+        aliases=("backtest",),
+        stages=("load_data", "compute_factors", "ml_rolling", "simulate_portfolio", "gate_eval"),
+    ),
     JobSpec(
         JobType.COMPARE_FILLS,
         JobLockClass.CPU_READONLY,
@@ -76,6 +83,12 @@ JOB_SPECS: tuple[JobSpec, ...] = (
         JobType.RUN_PAPER_DRIFT_MONITOR,
         JobLockClass.CPU_READONLY,
         aliases=("paper_drift_monitor",),
+    ),
+    JobSpec(
+        JobType.RUN_BIAS_AUDIT,
+        JobLockClass.CPU_READONLY,
+        aliases=("bias_audit",),
+        stages=("load_data", "lookahead_audit", "warmup_sensitivity"),
     ),
     JobSpec(JobType.DATA_BACKUP, JobLockClass.DATA_WRITE),
     JobSpec(JobType.DATA_PRUNE, JobLockClass.MAINTENANCE_EXCLUSIVE),

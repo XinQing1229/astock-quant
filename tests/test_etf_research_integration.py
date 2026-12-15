@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from astock_quant.config import AppConfig, export_config_json_schema
+from astock_quant.config import AppConfig, FeeConfig, export_config_json_schema
 from astock_quant.models import AssetType, DailyBar, InstrumentMeta
 from astock_quant.service import QuantService
 from astock_quant.services.etf_research_adapter import build_etf_config_from_app_config
@@ -218,3 +218,105 @@ def test_etf_research_backtest_compare_sweep_walkforward_and_save(tmp_path: Path
     assert wf.scoring_mode == "etf_rotation"
     assert len(wf.windows) >= 2
     assert len(wf.stitched_equity_curve) > 50
+
+
+def test_etf_release_yaml_snapshot_and_engine_version_isolation(tmp_path: Path) -> None:
+    """Two paper accounts locked to v1.6 vs v1.7 releases remain 100% isolated in pools, core assets, fallbacks & engine dispatch."""
+    import yaml
+
+    from etf_quant.config import load_etf_config
+    from etf_quant.engines import (
+        ETF_ENGINE_REGISTRY,
+        DualEngineCombiner,
+        create_etf_combiner,
+        register_etf_engine,
+    )
+
+    class _MockV17Combiner(DualEngineCombiner):
+        engine_tag = "v1.7-test"
+
+    register_etf_engine("v1.7-test", overwrite=True)(_MockV17Combiner)
+    try:
+        db = _seed_synthetic_etf_db(tmp_path / "etf_ver_iso.db", n_days=120)
+        app_cfg = AppConfig()
+        app_cfg.database.path = str(db.db_path)
+        repo = ReleaseRepository(db)
+        repo.bootstrap_initial_release()
+        rel_v16 = repo.ensure_strategy_line("etf_rotation")
+        assert rel_v16 is not None
+        assert rel_v16.strategy_json["etf_engine_version"] == "v1.6"
+        assert isinstance(rel_v16.strategy_json["etf_config_snapshot"], dict)
+
+        # Build a mutated v1.7 YAML with different core overseas asset, custom pool, fallback, and engine_version
+        v17_raw = load_etf_config().model_dump(mode="json")
+        v17_raw["meta"]["version"] = "1.7.0-test"
+        v17_raw["meta"]["engine_version"] = "v1.7-test"
+        v17_raw["core"]["overseas_code"] = "SH513100"
+        v17_raw["pools"]["P5_v17_custom"] = ["SH510300", "SZ159915", "SH588000"]
+        v17_raw["satellite"]["pool_name"] = "P5_v17_custom"
+        v17_raw["instruments"]["SH513100"]["fallback"] = "SH513180"
+        v17_yaml = tmp_path / "etf_v17.yaml"
+        v17_yaml.write_text(yaml.safe_dump(v17_raw, allow_unicode=True), encoding="utf-8")
+
+        draft_v17 = repo.sync_etf_yaml_to_draft(
+            strategy_key="etf_rotation",
+            yaml_path=v17_yaml,
+        )
+        rel_v17 = repo.publish_draft(
+            note="发布 v1.7-test 独立池与引擎",
+            expected_revision=draft_v17.revision,
+            strategy_key="etf_rotation",
+        )
+        assert rel_v17.strategy_json["etf_engine_version"] == "v1.7-test"
+
+        # Bind two paper accounts to distinct releases
+        db.create_paper_account(
+            account="paper_v16",
+            label="模拟盘 v1.6",
+            initial_capital=100000.0,
+            fees=FeeConfig(),
+            strategy_key="etf_rotation",
+            release_id=rel_v16.release_id,
+        )
+        db.create_paper_account(
+            account="paper_v17",
+            label="模拟盘 v1.7",
+            initial_capital=100000.0,
+            fees=FeeConfig(),
+            strategy_key="etf_rotation",
+            release_id=rel_v17.release_id,
+        )
+
+        svc_v16 = QuantService.for_account(db, app_cfg, account="paper_v16")
+        svc_v17 = QuantService.for_account(db, app_cfg, account="paper_v17")
+        cfg_v16 = build_etf_config_from_app_config(svc_v16.config, db_path=str(db.db_path))
+        cfg_v17 = build_etf_config_from_app_config(svc_v17.config, db_path=str(db.db_path))
+
+        # v1.6 account stays frozen on original snapshot
+        assert cfg_v16.core.overseas_code == "SH513500"
+        assert cfg_v16.satellite.pool_name == "P3_cross_equity"
+        assert cfg_v16.fallback_code("SH513100") == "SH513500"
+        assert type(create_etf_combiner(cfg_v16)) is DualEngineCombiner
+
+        # v1.7 account runs new YAML snapshot + v1.7-test combiner subclass
+        assert cfg_v17.core.overseas_code == "SH513100"
+        assert cfg_v17.satellite.pool_name == "P5_v17_custom"
+        assert cfg_v17.satellite_pool_codes() == ["SH510300", "SZ159915", "SH588000"]
+        assert cfg_v17.fallback_code("SH513100") == "SH513180"
+        assert type(create_etf_combiner(cfg_v17)) is _MockV17Combiner
+
+        # Unknown engine_version must be rejected on publish validation
+        cur_draft = repo.get_draft(strategy_key="etf_rotation")
+        bad_strat = dict(cur_draft.strategy_json, etf_engine_version="v9.9")
+        saved_bad = repo.save_draft(
+            cur_draft.model_copy(update={"strategy_json": bad_strat}),
+            expected_revision=cur_draft.revision,
+        )
+        with pytest.raises(ReleaseValidationError, match="etf_engine_version"):
+            repo.publish_draft(
+                note="bad engine version",
+                expected_revision=saved_bad.revision,
+                strategy_key="etf_rotation",
+            )
+    finally:
+        ETF_ENGINE_REGISTRY.pop("v1.7-test", None)

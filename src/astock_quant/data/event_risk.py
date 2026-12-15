@@ -7,9 +7,8 @@ import math
 from datetime import date, timedelta
 from typing import Any
 
-import pandas as pd
-
 from astock_quant.core.time_utils import today_cn_str
+from astock_quant.core.utils import pick_col as _pick_col
 from astock_quant.data.symbol import normalize_code
 from astock_quant.models import EarningsForecastEvent, RestrictedUnlockEvent
 from astock_quant.storage.db import QuantDB
@@ -47,12 +46,7 @@ def _to_iso_date(val: Any) -> str:
     return ""
 
 
-def _pick_col(df: pd.DataFrame, candidates: tuple[str, ...]) -> str | None:
-    cols = set(df.columns)
-    for c in candidates:
-        if c in cols:
-            return c
-    return None
+
 
 
 def _normalize_ratio_decimal(val: float | None) -> float:

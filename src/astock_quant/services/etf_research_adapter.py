@@ -33,9 +33,14 @@ from etf_quant.backtest import (
     evaluate_gates,
     run_backtest as run_etf_engine_backtest,
 )
-from etf_quant.cli import DEFAULT_SPLICE_MAP, _all_pool_codes
 from etf_quant.config import EtfStrategyConfig, load_etf_config
-from etf_quant.data import MarketDataBundle, load_etf_data_from_sqlite, splice_index_history
+from etf_quant.data import (
+    DEFAULT_SPLICE_MAP,
+    MarketDataBundle,
+    collect_all_pool_codes,
+    load_etf_data_from_sqlite,
+    splice_index_history,
+)
 from etf_quant.experiments import ExperimentVariant, build_ablation_variants
 
 
@@ -87,8 +92,21 @@ def build_etf_config_from_app_config(
     db_path: str | None = None,
     overrides: dict[str, Any] | None = None,
 ) -> EtfStrategyConfig:
-    """Construct `EtfStrategyConfig` from `config/etf_strategy.yaml` overlaid with AppConfig & ad-hoc overrides."""
-    cfg = load_etf_config()
+    """Construct `EtfStrategyConfig` from frozen `etf_config_snapshot` (or `config/etf_strategy.yaml` fallback) overlaid with AppConfig & ad-hoc overrides."""
+    snapshot = (
+        app_cfg.strategy.etf_config_snapshot
+        if (
+            app_cfg is not None
+            and isinstance(app_cfg.strategy.etf_config_snapshot, dict)
+            and app_cfg.strategy.etf_config_snapshot
+        )
+        else None
+    )
+    cfg = (
+        EtfStrategyConfig.model_validate(deepcopy(snapshot))
+        if snapshot is not None
+        else load_etf_config()
+    )
     if db_path:
         cfg.meta.db_path = str(db_path)
     elif app_cfg is not None and app_cfg.database.path:
@@ -96,6 +114,8 @@ def build_etf_config_from_app_config(
 
     if app_cfg is not None:
         st = app_cfg.strategy
+        if st.etf_engine_version:
+            cfg.meta.engine_version = str(st.etf_engine_version).strip()
         cfg.portfolio.allocation_mode = st.etf_allocation_mode
         cfg.portfolio.core_weight = float(st.etf_core_weight)
         cfg.portfolio.satellite_weight = float(st.etf_satellite_weight)
@@ -160,6 +180,10 @@ def _apply_etf_overrides_inplace(cfg: EtfStrategyConfig, overrides: dict[str, An
             if n in ov:
                 return ov[n]
         return None
+
+    eng_ver = _pick("engine_version", "etf_engine_version")
+    if eng_ver is not None:
+        cfg.meta.engine_version = str(eng_ver).strip()
 
     alloc = _pick("allocation_mode", "etf_allocation_mode")
     if alloc in ("static", "inv_vol"):
@@ -259,6 +283,9 @@ def summarize_etf_config(cfg: EtfStrategyConfig) -> dict[str, Any]:
     """Return compact dict of key ETF parameters for UI display and experiment tracking."""
     return {
         "version": cfg.meta.version,
+        "engine_version": cfg.meta.engine_version,
+        "core_codes": list(cfg.core.active_codes()),
+        "satellite_pool_codes": list(cfg.satellite_pool_codes()),
         "allocation_mode": cfg.portfolio.allocation_mode,
         "core_weight": round(float(cfg.portfolio.core_weight), 4),
         "satellite_weight": round(float(cfg.portfolio.satellite_weight), 4),
@@ -298,7 +325,7 @@ def _load_etf_bundle(
     """Load ETF daily bar bundle with ~400d warmup prior to `start_date`."""
     eff_start = start_date or cfg.meta.start_date
     warmup_start = _shift_date_str(eff_start, -400) or "2014-01-01"
-    codes = _all_pool_codes(cfg)
+    codes = collect_all_pool_codes(cfg)
     if cfg.meta.benchmark_code and cfg.meta.benchmark_code not in codes:
         codes.append(cfg.meta.benchmark_code)
     bundle = load_etf_data_from_sqlite(

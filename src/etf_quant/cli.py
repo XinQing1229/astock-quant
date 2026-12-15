@@ -12,7 +12,12 @@ import typer
 
 from etf_quant.backtest import BacktestResult, evaluate_gates, run_backtest
 from etf_quant.config import EtfStrategyConfig, load_etf_config
-from etf_quant.data import load_etf_data_from_sqlite, splice_index_history
+from etf_quant.data import (
+    DEFAULT_SPLICE_MAP,
+    collect_all_pool_codes as _all_pool_codes,
+    load_etf_data_from_sqlite,
+    splice_index_history,
+)
 from etf_quant.experiments import (
     ExperimentRow,
     build_ablation_variants,
@@ -41,30 +46,6 @@ paper_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(paper_app, name="paper")
-
-# Default Caliber-B index splicing proxy map for pre-listing stress testing
-DEFAULT_SPLICE_MAP: dict[str, str] = {
-    "SH512100": "SH000852",  # 中证1000ETF <- 中证1000指数
-    "SH511260": "SH511010",  # 十年国债ETF <- 国债ETF
-}
-
-
-def _all_pool_codes(cfg: EtfStrategyConfig) -> list[str]:
-    codes = list(cfg.all_required_codes())
-    for plist in cfg.pools.values():
-        codes.extend(plist)
-    codes.extend(
-        [
-            cfg.core.cn_hs300_code,
-            cfg.core.cn_dividend_code,
-            cfg.core.overseas_code,
-            cfg.core.overseas_extra_code,
-            cfg.core.gold_code,
-            cfg.core.bond_code,
-            cfg.satellite.bond_etf_code,
-        ]
-    )
-    return list(dict.fromkeys(c for c in codes if c))
 
 
 def _load_data(cfg: EtfStrategyConfig, use_splice: bool = False):

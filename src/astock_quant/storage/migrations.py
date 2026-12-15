@@ -8,7 +8,7 @@ from pathlib import Path
 
 from astock_quant.core.time_utils import now_cn, now_cn_iso
 
-LATEST_SCHEMA_VERSION = 13
+LATEST_SCHEMA_VERSION = 14
 
 logger = logging.getLogger(__name__)
 
@@ -1318,6 +1318,89 @@ def _migrate_to_v13(conn: sqlite3.Connection) -> None:
     )
 
 
+def archive_intraday_premium_to_daily(
+    conn: sqlite3.Connection,
+    *,
+    before_date: str | None = None,
+    source: str = "intraday_rollup",
+) -> None:
+    """Shared SQL helper archiving latest daily non-null premium_rate from intraday_snapshots."""
+    from astock_quant.core.time_utils import now_cn_iso
+
+    where_extra = " AND trade_date < ?" if before_date else ""
+    params: list[object] = [source, now_cn_iso()]
+    if before_date:
+        params.append(before_date)
+    conn.execute(
+        f"""
+        INSERT OR IGNORE INTO daily_etf_premium
+            (code, trade_date, close_price, iopv, premium_rate, quote_time, source, updated_at)
+        SELECT code, trade_date, price, iopv, premium_rate, quote_time, ?, COALESCE(created_at, ?)
+        FROM (
+            SELECT code, trade_date, price, iopv, premium_rate, quote_time, created_at,
+                   ROW_NUMBER() OVER (PARTITION BY code, trade_date ORDER BY quote_time DESC, created_at DESC) AS rn
+            FROM intraday_snapshots
+            WHERE premium_rate IS NOT NULL{where_extra}
+        )
+        WHERE rn = 1
+        """,
+        params,
+    )
+
+
+def _migrate_to_v14(conn: sqlite3.Connection) -> None:
+    """Schema v14: Permanent daily_etf_premium archive & etf_catchup_runs audit log."""
+    _exec_statements(
+        conn,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS daily_etf_premium (
+                code TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                close_price REAL,
+                iopv REAL,
+                premium_rate REAL NOT NULL,
+                quote_time TEXT,
+                source TEXT NOT NULL DEFAULT 'intraday_rollup',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (code, trade_date)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_daily_etf_premium_date
+            ON daily_etf_premium (trade_date DESC, code)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS etf_catchup_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account TEXT NOT NULL,
+                release_id INTEGER,
+                trigger_mode TEXT NOT NULL DEFAULT 'catchup',
+                from_date TEXT,
+                to_date TEXT NOT NULL,
+                days_replayed INTEGER NOT NULL DEFAULT 0,
+                trades_executed INTEGER NOT NULL DEFAULT 0,
+                ca_applied INTEGER NOT NULL DEFAULT 0,
+                skipped_orders_count INTEGER NOT NULL DEFAULT 0,
+                skipped_orders_json TEXT NOT NULL DEFAULT '[]',
+                incomplete_codes_json TEXT NOT NULL DEFAULT '[]',
+                ran_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_etf_catchup_runs_acct
+            ON etf_catchup_runs (account, id DESC)
+            """,
+        ],
+    )
+    tables = {
+        str(r[0])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    if "intraday_snapshots" in tables:
+        archive_intraday_premium_to_daily(conn, source="intraday_rollup")
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     db_path: Path | str | None = None,
@@ -1344,6 +1427,7 @@ def apply_migrations(
         (11, _migrate_to_v11),
         (12, _migrate_to_v12),
         (13, _migrate_to_v13),
+        (14, _migrate_to_v14),
     )
     migrated = False
     for target_ver, fn in steps:

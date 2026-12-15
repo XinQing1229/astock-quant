@@ -391,6 +391,13 @@ def prune_ephemeral_tables(
                 cur = conn.execute("DELETE FROM daily_signals WHERE trade_date < ?", (sig_cutoff,))
                 del_signals = int(cur.rowcount or 0)
             if "intraday_snapshots" in tables:
+                # Archive non-null premium_rate to permanent daily_etf_premium before pruning
+                if "daily_etf_premium" in tables:
+                    from astock_quant.storage.migrations import archive_intraday_premium_to_daily
+
+                    archive_intraday_premium_to_daily(
+                        conn, before_date=intra_cutoff, source="prune_archive"
+                    )
                 cur = conn.execute(
                     "DELETE FROM intraday_snapshots WHERE trade_date < ?", (intra_cutoff,)
                 )

@@ -313,3 +313,95 @@ def ops_unfilled_reminder(
     )
     if not ok:
         raise typer.Exit(code=1)
+
+
+@ops_app.command("sync-etf-ca")
+def ops_sync_etf_ca(
+    codes: Optional[str] = typer.Option(None, "--codes", help="逗号分隔 ETF 代码（留空默认活跃持仓与 ETF 池）"),
+    prune_noisy_inferred: bool = typer.Option(False, "--prune-noisy-inferred", help="清理低置信度(<0.5%)或与官方冲突的 ETF inferred 伪分红"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="仅预检打印将被清理的噪声记录，不修改数据库"),
+) -> None:
+    """同步 ETF 官方除权除息并可选清理 inferred 伪分红噪声。"""
+    from astock_quant.data.corporate_actions import sync_etf_corporate_actions_to_db
+    from astock_quant.data.symbol import detect_asset_type, normalize_code
+    from astock_quant.models import AssetType
+
+    service = _get_service()
+    if codes:
+        target_codes = [normalize_code(c.strip()) for c in codes.split(",") if c.strip()]
+    else:
+        held = list(service.db.list_all_held_codes())
+        wl = [it.code for it in service.db.list_watchlist()]
+        target_codes = sorted({c for c in [*held, *wl] if detect_asset_type(c) == AssetType.ETF})
+
+    synced = 0 if dry_run else sync_etf_corporate_actions_to_db(service.db, target_codes)
+    pruned = 0
+    if prune_noisy_inferred and target_codes:
+        with service.db._read_conn() as conn:
+            placeholders = ",".join("?" for _ in target_codes)
+            rows = conn.execute(
+                f"""
+                SELECT ca.code, ca.ex_date, ca.cash_dividend_per_share,
+                       (SELECT raw_close FROM daily_bars b
+                        WHERE b.code = ca.code AND b.trade_date < ca.ex_date
+                        ORDER BY b.trade_date DESC LIMIT 1) AS prev_close
+                FROM corporate_actions ca
+                WHERE ca.source = 'inferred' AND ca.bonus_shares_ratio <= 0.0
+                  AND ca.code IN ({placeholders})
+                """,
+                target_codes,
+            ).fetchall()
+        noisy = [
+            (str(r["code"]), str(r["ex_date"]))
+            for r in rows
+            if r["prev_close"] and float(r["prev_close"]) > 0
+            and float(r["cash_dividend_per_share"]) / float(r["prev_close"]) < 0.005
+        ]
+        if dry_run:
+            console.print(f"[yellow]Dry-Run 预检：发现 {len(noisy)} 条 ETF 低置信度 inferred 噪声记录[/yellow]")
+        elif noisy:
+            with service.db.transaction() as conn:
+                conn.executemany(
+                    "DELETE FROM corporate_actions WHERE code = ? AND ex_date = ? AND source = 'inferred'",
+                    noisy,
+                )
+            pruned = len(noisy)
+    console.print(f"ETF 除权同步完成：目标 {len(target_codes)} 只，写入 {synced} 条官方记录，清理噪声 {pruned} 条。")
+
+
+@ops_app.command("import-etf-premium")
+def ops_import_etf_premium(
+    csv_path: str = typer.Option(..., "--csv", help="CSV 文件路径，需含 code,trade_date,premium_rate（可选 close_price,iopv,quote_time）"),
+) -> None:
+    """导入历史 ETF 折溢价率 CSV 到永久表 daily_etf_premium（source='nav_backfill'）。"""
+    import csv
+    from pathlib import Path
+    from astock_quant.data.symbol import normalize_code
+
+    path = Path(csv_path)
+    if not path.is_file():
+        console.print(f"[red]文件不存在：{path}[/red]")
+        raise typer.Exit(code=1)
+
+    service = _get_service()
+    rows: list[dict[str, object]] = []
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        for rec in csv.DictReader(f):
+            code = normalize_code(str(rec.get("code") or "").strip())
+            td = str(rec.get("trade_date") or "").strip()[:10]
+            prem_raw = rec.get("premium_rate")
+            if not code or not td or prem_raw in (None, ""):
+                continue
+            rows.append(
+                {
+                    "code": code,
+                    "trade_date": td,
+                    "close_price": float(rec["close_price"]) if rec.get("close_price") not in (None, "") else None,
+                    "iopv": float(rec["iopv"]) if rec.get("iopv") not in (None, "") else None,
+                    "premium_rate": float(prem_raw),
+                    "quote_time": str(rec.get("quote_time") or "15:00:00"),
+                    "source": "nav_backfill",
+                }
+            )
+    written = service.db.upsert_daily_etf_premium(rows)
+    console.print(f"历史 ETF 溢价导入完成：共写入 {written} 条至 daily_etf_premium。")

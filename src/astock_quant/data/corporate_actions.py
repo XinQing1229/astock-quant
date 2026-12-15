@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 _SLOPE_EPS = 1e-4
 _SPLIT_THRESHOLD = 0.008
 _DIV_YIELD_THRESHOLD = 0.0015
+_ETF_INFERRED_DIV_YIELD_THRESHOLD = 0.005  # 0.5%: suppress third-party adj_factor micro-drift on ETFs
+AUTHORITATIVE_CA_SOURCES: tuple[str, ...] = ("provider", "manual")
 _MULT_AF_THRESHOLD = 0.003
 _MULT_SPLIT_THRESHOLD = 0.05
 _MAX_INFERRED_BONUS_RATIO = 5.0
@@ -414,6 +416,40 @@ def infer_corporate_actions_from_bars(
             )
             cash_div = 0.0
             is_div = False
+
+        if bonus_ratio > 0.0 or cash_div > 0.0:
+            trade_date = str(td_arr[idx])
+            # ETF anti-noise guard: drop sub-0.5% inferred dividends and repeated micro-dividends within 30d
+            from astock_quant.data.symbol import detect_asset_type
+            from astock_quant.models import AssetType
+
+            is_etf_code = detect_asset_type(code) == AssetType.ETF
+            if is_etf_code and bonus_ratio <= 0.0 and cash_div > 0.0 and prev_rc > 0.0:
+                div_yield = cash_div / prev_rc
+                if div_yield < _ETF_INFERRED_DIV_YIELD_THRESHOLD:
+                    cash_div = 0.0
+                elif div_yield < 0.01 and actions:
+                    try:
+                        from datetime import date as _date
+
+                        cur_dt = _date.fromisoformat(trade_date[:10])
+                        recent_micro = [
+                            a
+                            for a in actions
+                            if a.source == "inferred"
+                            and a.bonus_shares_ratio <= 0.0
+                            and a.cash_dividend_per_share > 0.0
+                            and abs((cur_dt - _date.fromisoformat(a.ex_date[:10])).days) <= 30
+                        ]
+                        if recent_micro:
+                            noisy_dates = {a.ex_date for a in recent_micro}
+                            actions[:] = [
+                                a for a in actions
+                                if not (a.source == "inferred" and a.ex_date in noisy_dates)
+                            ]
+                            cash_div = 0.0
+                    except ValueError:
+                        pass
 
         if bonus_ratio > 0.0 or cash_div > 0.0:
             trade_date = str(td_arr[idx])

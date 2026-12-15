@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import bisect
 from datetime import date
 import math
+from typing import TYPE_CHECKING
 
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -15,6 +17,10 @@ from astock_quant.models import (
     StopLossCooldown,
     WatchlistItem,
 )
+
+if TYPE_CHECKING:
+    from astock_quant.data.calendar_service import TradingCalendarService
+    from astock_quant.data.preopen_snapshot import PreOpenInfo
 
 
 class PreTradeCheckResult(BaseModel):
@@ -43,6 +49,8 @@ def evaluate_pretrade_gate(
     upcoming_unlocks: list[RestrictedUnlockEvent] | None = None,
     recent_forecasts: list[EarningsForecastEvent] | None = None,
     trading_dates: list[str] | None = None,
+    calendar: TradingCalendarService | None = None,
+    preopen_info: PreOpenInfo | None = None,
 ) -> PreTradeCheckResult:
     """Evaluate pre-trade risk gate rules causally up to `trade_date`."""
     td_str = str(trade_date or "")
@@ -104,11 +112,18 @@ def evaluate_pretrade_gate(
                 f"历史交易样本仅 {len(work_df)} 日（< {min_listing_days} 日），次新/新样本暂不买入"
             )
 
-    # 3. Unadjusted single-day price anomaly Kill Switch (without corporate action)
+    # 0. Pre-open static suspension guard (if PreOpenInfo snapshot is provided)
+    if preopen_info is not None and preopen_info.is_suspended:
+        can_buy = False
+        triggered_rules.append("PREOPEN_SUSPENDED_BLOCK")
+        block_reasons.append("盘前静态快照显示标的当日停牌，拦截新开仓")
+
+    # 3. Unadjusted single-day price anomaly Kill Switch (without corporate action or pre-open ex-div flag)
+    is_ex_div_today = ex_action is not None or bool(preopen_info is not None and preopen_info.is_ex_dividend)
     if (
         config.strategy.enable_price_anomaly_guard
         and len(work_df) >= 2
-        and ex_action is None
+        and not is_ex_div_today
     ):
         cols = work_df.columns
         if "raw_close" in cols:
@@ -221,12 +236,17 @@ def evaluate_pretrade_gate(
         unlock_action = str(getattr(config.strategy, "unlock_event_action", "block") or "block").lower()
 
         cutoff_date = ""
-        if trading_dates:
-            future_tds = [d for d in trading_dates if d > td_str]
-            if len(future_tds) >= lookahead_tds:
-                cutoff_date = future_tds[lookahead_tds - 1]
-            elif future_tds:
-                cutoff_date = future_tds[-1]
+        if calendar is not None:
+            cutoff_date = calendar.offset_trade_date(td_str, lookahead_tds) or ""
+            if not cutoff_date:
+                latest_td = calendar.get_latest_trade_date()
+                if latest_td and latest_td > td_str:
+                    cutoff_date = latest_td
+        elif trading_dates:
+            idx = bisect.bisect_right(trading_dates, td_str)
+            if idx < len(trading_dates):
+                target_idx = min(idx + lookahead_tds - 1, len(trading_dates) - 1)
+                cutoff_date = trading_dates[target_idx]
         if not cutoff_date:
             td_dt = _parse_iso_date(td_str)
             if td_dt is not None:

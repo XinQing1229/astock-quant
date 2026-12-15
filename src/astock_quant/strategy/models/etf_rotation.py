@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pandas as pd
 
 from astock_quant.models import AssetType, WatchlistItem
@@ -47,11 +49,13 @@ class EtfRotationStrategyPlugin(BaseAlphaModel):
         )
 
 
-def build_etf_rotation_watchlist_items() -> list[WatchlistItem]:
-    """Build WatchlistItem list covering all v1.6.0-aggressive ETFs (Core + Satellite + fallbacks)."""
+def build_etf_rotation_watchlist_items(
+    etf_cfg: Any | None = None,
+) -> list[WatchlistItem]:
+    """Build WatchlistItem list covering all ETFs (Core + Satellite + fallbacks) from snapshot or YAML."""
     from etf_quant.config import load_etf_config
 
-    cfg = load_etf_config()
+    cfg = etf_cfg if etf_cfg is not None else load_etf_config()
     core_set = set(cfg.core.active_codes())
     sat_set = set(cfg.satellite_pool_codes())
     items: list[WatchlistItem] = []

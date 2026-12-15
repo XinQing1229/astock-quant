@@ -24,6 +24,19 @@ class CorporateActionEvent:
     bonus_shares_ratio: float = 0.0
 
 
+@dataclass(frozen=True)
+class OpenBarSnapshot:
+    """Public read-only snapshot of open-bar tradability fields for a single symbol/date."""
+
+    is_suspended: bool
+    raw_open: float
+    raw_high: float | None
+    raw_low: float | None
+    prev_raw_close: float
+    adj_high: float
+    adj_low: float
+
+
 @dataclass
 class MarketDataBundle:
     """对齐后的 ETF 日线面板集合（索引为升序 YYYY-MM-DD 交易日）。"""
@@ -37,6 +50,8 @@ class MarketDataBundle:
     is_suspended: pd.DataFrame
     corporate_actions: dict[str, dict[str, CorporateActionEvent]] = field(default_factory=dict)
     premium_rates: pd.DataFrame = field(default_factory=pd.DataFrame)
+    raw_high: pd.DataFrame | None = None
+    raw_low: pd.DataFrame | None = None
 
     def __post_init__(self) -> None:
         self.dates: list[str] = [str(d) for d in self.adj_close.index.tolist()]
@@ -50,6 +65,16 @@ class MarketDataBundle:
         self._adj_low_np: np.ndarray = self.adj_low.to_numpy(dtype=np.float64, copy=False)
         self._raw_open_np: np.ndarray = self.raw_open.to_numpy(dtype=np.float64, copy=False)
         self._raw_close_np: np.ndarray = self.raw_close.to_numpy(dtype=np.float64, copy=False)
+        self._raw_high_np: np.ndarray | None = (
+            self.raw_high.reindex(index=self.adj_close.index, columns=self.codes).to_numpy(dtype=np.float64, copy=False)
+            if self.raw_high is not None and not self.raw_high.empty
+            else None
+        )
+        self._raw_low_np: np.ndarray | None = (
+            self.raw_low.reindex(index=self.adj_close.index, columns=self.codes).to_numpy(dtype=np.float64, copy=False)
+            if self.raw_low is not None and not self.raw_low.empty
+            else None
+        )
         self._amount_np: np.ndarray = self.amount.to_numpy(dtype=np.float64, copy=False)
         self._is_suspended_np: np.ndarray = (
             self.is_suspended.reindex(index=self.adj_close.index, columns=self.codes)
@@ -205,6 +230,39 @@ class MarketDataBundle:
             return False
         return int(self._cum_valid_np[date_idx, col_i]) >= min_listing_days
 
+    def get_open_bar_snapshot(self, date_idx: int, code: str) -> OpenBarSnapshot | None:
+        """Return a public read-only snapshot for open tradability & limit-lock checks."""
+        col_i = self._code_to_idx.get(code)
+        if col_i is None or date_idx < 0 or date_idx >= len(self.dates):
+            return None
+        is_susp = int(self._is_suspended_np[date_idx, col_i]) != 0
+        raw_op = float(self._raw_open_np[date_idx, col_i])
+        raw_hi = (
+            float(self._raw_high_np[date_idx, col_i])
+            if self._raw_high_np is not None
+            else None
+        )
+        raw_lo = (
+            float(self._raw_low_np[date_idx, col_i])
+            if self._raw_low_np is not None
+            else None
+        )
+        prev_close = 0.0
+        if date_idx > 0:
+            prev_ser = self._raw_close_np[:date_idx, col_i]
+            valid_prev = prev_ser[np.isfinite(prev_ser) & (prev_ser > 0.0)]
+            if len(valid_prev) > 0:
+                prev_close = float(valid_prev[-1])
+        return OpenBarSnapshot(
+            is_suspended=is_susp,
+            raw_open=raw_op,
+            raw_high=raw_hi,
+            raw_low=raw_lo,
+            prev_raw_close=prev_close,
+            adj_high=float(self._adj_high_np[date_idx, col_i]),
+            adj_low=float(self._adj_low_np[date_idx, col_i]),
+        )
+
     def latest_premium_rate(self, trade_date: str, code: str) -> float | None:
         prem = self.premium_rates
         if prem.empty:
@@ -230,8 +288,17 @@ def load_etf_data_from_sqlite(
     start_date: str | None = None,
     end_date: str | None = None,
     warmup_calendar_days: int = 420,
+    *,
+    as_of_date: str | None = None,
 ) -> MarketDataBundle:
     """只读加载指定 ETF 池的复权/未复权日线、除权除息与盘中 IOPV 溢价率。"""
+    from astock_quant.core.query_semantics import validate_window_args
+
+    norm_start, eff_end, _ = validate_window_args(
+        start_date=start_date,
+        end_date=end_date,
+        as_of_date=as_of_date,
+    )
     resolved = Path(db_path)
     if not resolved.exists():
         raise FileNotFoundError(f"SQLite database not found: {resolved}")
@@ -242,8 +309,8 @@ def load_etf_data_from_sqlite(
 
     # Fetch extra warmup bars before start_date so indicators (60d/252d) are ready on day 1
     query_start: str | None = None
-    if start_date:
-        ts = pd.Timestamp(start_date) - pd.Timedelta(days=warmup_calendar_days)
+    if norm_start:
+        ts = pd.Timestamp(norm_start) - pd.Timedelta(days=warmup_calendar_days)
         query_start = ts.strftime("%Y-%m-%d")
 
     uri = f"file:{resolved.resolve()}?mode=ro"
@@ -255,14 +322,17 @@ def load_etf_data_from_sqlite(
         if query_start:
             where_clauses.append("trade_date >= ?")
             params.append(query_start)
-        if end_date:
+        if eff_end:
             where_clauses.append("trade_date <= ?")
-            params.append(end_date)
+            params.append(eff_end)
         where_sql = " AND ".join(where_clauses)
 
+        bar_cols_info = {str(r[1]) for r in conn.execute("PRAGMA table_info(daily_bars)").fetchall()}
+        has_raw_hl = "raw_high" in bar_cols_info and "raw_low" in bar_cols_info
+        raw_hl_sql = ", raw_high, raw_low" if has_raw_hl else ""
         bars_df = pd.read_sql_query(
             f"""
-            SELECT code, trade_date, raw_open, raw_close, adj_high, adj_low, adj_close,
+            SELECT code, trade_date, raw_open, raw_close{raw_hl_sql}, adj_high, adj_low, adj_close,
                    amount, COALESCE(is_suspended, 0) AS is_suspended
             FROM daily_bars
             WHERE {where_sql}
@@ -274,35 +344,74 @@ def load_etf_data_from_sqlite(
         if bars_df.empty:
             raise ValueError(f"No daily_bars found for codes={unique_codes} in {resolved}")
 
-        # Corporate actions (cash dividends & splits) for realistic raw-price share accounting
+        # Corporate actions: trust authoritative ('provider', 'manual') records when `source` column exists
+        ca_cols_info = {str(r[1]) for r in conn.execute("PRAGMA table_info(corporate_actions)").fetchall()}
+        ca_source_filter = " AND source IN ('provider', 'manual')" if "source" in ca_cols_info else ""
         ca_df = pd.read_sql_query(
             f"""
             SELECT code, ex_date,
                    COALESCE(cash_dividend_per_share, 0.0) AS cash_dividend_per_share,
                    COALESCE(bonus_shares_ratio, 0.0) AS bonus_shares_ratio
             FROM corporate_actions
-            WHERE code IN ({placeholders})
+            WHERE code IN ({placeholders}){ca_source_filter}
             ORDER BY ex_date ASC
             """,
             conn,
             params=list(unique_codes),
         )
 
-        # Latest daily intraday IOPV premium rate per (trade_date, code) if available
-        prem_df = pd.read_sql_query(
-            f"""
-            SELECT code, trade_date, premium_rate
-            FROM (
-                SELECT code, trade_date, premium_rate,
-                       ROW_NUMBER() OVER (PARTITION BY code, trade_date ORDER BY quote_time DESC, created_at DESC) AS rn
-                FROM intraday_snapshots
-                WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
+        # Merge permanent daily_etf_premium archive with latest intraday_snapshots (graceful fallback on older schemas)
+        existing_tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "daily_etf_premium" in existing_tables and "intraday_snapshots" in existing_tables:
+            prem_df = pd.read_sql_query(
+                f"""
+                SELECT code, trade_date, premium_rate
+                FROM (
+                    SELECT code, trade_date, premium_rate,
+                           ROW_NUMBER() OVER (PARTITION BY code, trade_date ORDER BY quote_time DESC, priority DESC) AS rn
+                    FROM (
+                        SELECT code, trade_date, premium_rate, COALESCE(quote_time, '') AS quote_time, 2 AS priority
+                        FROM daily_etf_premium
+                        WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
+                        UNION ALL
+                        SELECT code, trade_date, premium_rate, COALESCE(quote_time, '') AS quote_time, 1 AS priority
+                        FROM intraday_snapshots
+                        WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
+                    )
+                )
+                WHERE rn = 1
+                """,
+                conn,
+                params=[*unique_codes, *unique_codes],
             )
-            WHERE rn = 1
-            """,
-            conn,
-            params=list(unique_codes),
-        )
+        elif "daily_etf_premium" in existing_tables:
+            prem_df = pd.read_sql_query(
+                f"""
+                SELECT code, trade_date, premium_rate
+                FROM daily_etf_premium
+                WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
+                """,
+                conn,
+                params=list(unique_codes),
+            )
+        else:
+            prem_df = pd.read_sql_query(
+                f"""
+                SELECT code, trade_date, premium_rate
+                FROM (
+                    SELECT code, trade_date, premium_rate,
+                           ROW_NUMBER() OVER (PARTITION BY code, trade_date ORDER BY quote_time DESC, created_at DESC) AS rn
+                    FROM intraday_snapshots
+                    WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
+                )
+                WHERE rn = 1
+                """,
+                conn,
+                params=list(unique_codes),
+            )
     finally:
         conn.close()
 
@@ -318,6 +427,8 @@ def load_etf_data_from_sqlite(
     adj_low = _pivot("adj_low")
     raw_open = _pivot("raw_open")
     raw_close = _pivot("raw_close")
+    raw_high = _pivot("raw_high") if has_raw_hl and "raw_high" in bars_df.columns else None
+    raw_low = _pivot("raw_low") if has_raw_hl and "raw_low" in bars_df.columns else None
     amount = _pivot("amount", fill_value=0.0)
     is_suspended = _pivot("is_suspended", fill_value=0.0).astype(int)
 
@@ -356,6 +467,8 @@ def load_etf_data_from_sqlite(
         is_suspended=is_suspended,
         corporate_actions=corporate_actions,
         premium_rates=premium_rates,
+        raw_high=raw_high,
+        raw_low=raw_low,
     )
 
 
@@ -476,3 +589,28 @@ def splice_index_history(
         corporate_actions=bundle.corporate_actions,
         premium_rates=bundle.premium_rates,
     )
+
+
+DEFAULT_SPLICE_MAP: dict[str, str] = {
+    "SH512100": "SH000852",  # 中证1000ETF <- 中证1000指数
+    "SH511260": "SH511010",  # 十年国债ETF <- 国债ETF
+}
+
+
+def collect_all_pool_codes(cfg: object) -> list[str]:
+    """Collect all unique ETF/index codes referenced across core, satellite, and named pools."""
+    codes = list(cfg.all_required_codes())  # type: ignore[attr-defined]
+    for plist in cfg.pools.values():  # type: ignore[attr-defined]
+        codes.extend(plist)
+    codes.extend(
+        [
+            cfg.core.cn_hs300_code,  # type: ignore[attr-defined]
+            cfg.core.cn_dividend_code,  # type: ignore[attr-defined]
+            cfg.core.overseas_code,  # type: ignore[attr-defined]
+            cfg.core.overseas_extra_code,  # type: ignore[attr-defined]
+            cfg.core.gold_code,  # type: ignore[attr-defined]
+            cfg.core.bond_code,  # type: ignore[attr-defined]
+            cfg.satellite.bond_etf_code,  # type: ignore[attr-defined]
+        ]
+    )
+    return list(dict.fromkeys(c for c in codes if c))

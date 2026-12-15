@@ -755,9 +755,9 @@ class DecisionServiceMixin:
             raise ValueError(f"Unsupported decision mode: {mode!r}")
 
         if self.strategy_key == "etf_rotation" or self.config.strategy.scoring_mode == "etf_rotation":
-            from astock_quant.services.etf_rotation_adapter import generate_etf_rotation_decision
+            from astock_quant.strategy.plugin import get_strategy_plugin
 
-            return generate_etf_rotation_decision(
+            return get_strategy_plugin("etf_rotation").generate_decision(
                 self,
                 account=account,
                 mode=mode,

@@ -8,9 +8,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+import numpy as np
 import pandas as pd
 
 from astock_quant.core.time_utils import now_cn_iso
+from astock_quant.data.corporate_actions import AUTHORITATIVE_CA_SOURCES
 from astock_quant.models import AssetType, OrderSide
 from astock_quant.services.etf_execution_helpers import (
     calc_affordable_buy_shares,
@@ -79,6 +81,8 @@ class CatchupRunResult:
     buy_count: int
     sell_count: int
     executed_trades: list[dict[str, Any]] = field(default_factory=list)
+    applied_corporate_actions: list[dict[str, Any]] = field(default_factory=list)
+    skipped_orders: list[dict[str, Any]] = field(default_factory=list)
     pending_next_open: dict[str, Any] | None = None
     incomplete_codes: list[str] = field(default_factory=list)
     ran_at: str = field(default_factory=now_cn_iso)
@@ -93,10 +97,134 @@ class CatchupRunResult:
             "trades_executed": self.trades_executed,
             "buy_count": self.buy_count,
             "sell_count": self.sell_count,
+            "applied_corporate_actions": self.applied_corporate_actions,
+            "skipped_orders": self.skipped_orders,
             "executed_trades": self.executed_trades,
             "pending_next_open": self.pending_next_open,
             "incomplete_codes": self.incomplete_codes,
         }
+
+
+@dataclass(frozen=True)
+class TradableOpenSnapshot:
+    """Bundled open-bar tradability state for one trading day (replaces 3-dict clump)."""
+
+    tradable_prices: dict[str, float]
+    blocked_reasons: dict[str, str]
+    limit_locked: dict[str, tuple[bool, bool]]
+
+
+def _extract_tradable_open_info(
+    bundle: MarketDataBundle,
+    date_idx: int,
+    codes: list[str],
+) -> TradableOpenSnapshot:
+    """Extract strictly tradable open prices via public `bundle.get_open_bar_snapshot()`."""
+    from astock_quant.data.symbol import calc_limit_prices, default_limit_pct
+
+    tradable: dict[str, float] = {}
+    blocked: dict[str, str] = {}
+    limit_locked: dict[str, tuple[bool, bool]] = {}
+
+    for code in codes:
+        snap = bundle.get_open_bar_snapshot(date_idx, code)
+        if snap is None:
+            blocked[code] = "missing_open"
+            continue
+        if snap.is_suspended:
+            blocked[code] = "suspended"
+            continue
+        op = snap.raw_open
+        if not (math.isfinite(op) and op > 0.0):
+            blocked[code] = "missing_open"
+            continue
+        tradable[code] = op
+
+        locked_up = False
+        locked_down = False
+        if snap.prev_raw_close > 0.0:
+            lim_pct = default_limit_pct(code, AssetType.ETF, "")
+            limit_up, limit_down = calc_limit_prices(snap.prev_raw_close, lim_pct, asset_type=AssetType.ETF)
+            tick = 0.0015
+            if snap.raw_high is not None and snap.raw_low is not None:
+                if math.isfinite(snap.raw_low) and snap.raw_low > 0.0 and op >= limit_up - tick and snap.raw_low >= limit_up - tick:
+                    locked_up = True
+                if math.isfinite(snap.raw_high) and snap.raw_high > 0.0 and op <= limit_down + tick and snap.raw_high <= limit_down + tick:
+                    locked_down = True
+            else:
+                flat_bar = math.isfinite(snap.adj_high) and math.isfinite(snap.adj_low) and abs(snap.adj_high - snap.adj_low) <= 1e-6
+                if flat_bar and op >= limit_up - tick:
+                    locked_up = True
+                if flat_bar and op <= limit_down + tick:
+                    locked_down = True
+        limit_locked[code] = (locked_up, locked_down)
+
+    return TradableOpenSnapshot(
+        tradable_prices=tradable,
+        blocked_reasons=blocked,
+        limit_locked=limit_locked,
+    )
+
+
+def _apply_etf_corporate_actions_for_date(
+    svc: Any,
+    account: str,
+    exec_date: str,
+    etf_cfg: EtfStrategyConfig,
+) -> list[dict[str, Any]]:
+    """Apply authoritative ('provider', 'manual') corporate actions idempotently for held ETFs."""
+    applied_set = svc.db.list_applied_corporate_actions(account)
+    positions = svc.db.list_positions(account)
+    applied_events: list[dict[str, Any]] = []
+
+    for pos in positions:
+        if int(pos.total_shares) <= 0:
+            continue
+        # Must be held prior to ex-dividend date (excludes same-day new buys)
+        if str(pos.entry_date or "") >= exec_date:
+            continue
+        if (pos.code, exec_date) in applied_set:
+            continue
+
+        cas = svc.db.list_corporate_actions(code=pos.code)
+        day_cas = [
+            a
+            for a in cas
+            if str(a.ex_date) == exec_date and str(a.source or "").lower() in AUTHORITATIVE_CA_SOURCES
+        ]
+        if not day_cas:
+            continue
+
+        ca = day_cas[-1]
+        cash_div = max(0.0, float(ca.cash_dividend_per_share or 0.0))
+        bonus_ratio = max(0.0, float(ca.bonus_shares_ratio or 0.0))
+        if cash_div <= 0.0 and bonus_ratio <= 0.0:
+            continue
+
+        before_shares = int(pos.total_shares)
+        updated = svc.ledger.apply_corporate_action(
+            account=account,
+            code=pos.code,
+            cash_dividend_per_share=cash_div,
+            bonus_shares_ratio=bonus_ratio,
+            trade_date=exec_date,
+        )
+        svc.db.mark_corporate_action_applied(account, pos.code, exec_date)
+        applied_set.add((pos.code, exec_date))
+        applied_events.append(
+            {
+                "ex_date": exec_date,
+                "code": pos.code,
+                "name": etf_cfg.instrument_name(pos.code),
+                "source": ca.source,
+                "shares_before": before_shares,
+                "shares_after": int(updated.total_shares) if updated is not None else before_shares,
+                "cash_dividend_per_share": cash_div,
+                "cash_credited": round(before_shares * cash_div, 2),
+                "bonus_shares_ratio": bonus_ratio,
+            }
+        )
+    return applied_events
 
 
 def _extract_prices_at_idx(
@@ -184,7 +312,8 @@ def _execute_pending_plan_at_open(
     pending_plan: dict[str, Any],
     etf_cfg: EtfStrategyConfig,
     open_prices: dict[str, float],
-) -> list[dict[str, Any]]:
+    open_snapshot: TradableOpenSnapshot | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Execute a queued next_open target_weights plan at exec_date real raw_open ± slippage."""
     target_weights = {
         str(k): float(v)
@@ -199,7 +328,7 @@ def _execute_pending_plan_at_open(
     equity = float(summary_open.total_equity)
     avail_cash = float(summary_open.cash)
     if equity <= 0.0:
-        return []
+        return [], []
 
     fees_cfg = svc.ledger.get_account_fees(account)
     lot = etf_cfg.portfolio.lot_size
@@ -211,9 +340,28 @@ def _execute_pending_plan_at_open(
     plan_codes = sorted(set(pos_map.keys()) | set(target_weights.keys()))
     sell_items: list[tuple[str, int, float]] = []
     buy_items: list[tuple[str, float, float]] = []
+    skipped: list[dict[str, Any]] = []
+
+    blocked_open_reasons = open_snapshot.blocked_reasons if open_snapshot is not None else None
+    tradable_open_prices = open_snapshot.tradable_prices if open_snapshot is not None else None
+    limit_locked = open_snapshot.limit_locked if open_snapshot is not None else None
 
     for code in plan_codes:
-        raw_op = open_prices.get(code, 0.0)
+        if blocked_open_reasons and code in blocked_open_reasons:
+            pos = pos_map.get(code)
+            cur_sh = int(pos.total_shares) if pos else 0
+            tgt_w = float(target_weights.get(code, 0.0))
+            if cur_sh > 0 or tgt_w > 0.0:
+                skipped.append(
+                    {
+                        "trade_date": exec_date,
+                        "code": code,
+                        "side": "SELL" if tgt_w <= 0.0 and cur_sh > 0 else "REBALANCE",
+                        "reason": blocked_open_reasons[code],
+                    }
+                )
+            continue
+        raw_op = tradable_open_prices.get(code, 0.0) if tradable_open_prices is not None else open_prices.get(code, 0.0)
         if raw_op <= 0.0:
             continue
         pos = pos_map.get(code)
@@ -224,6 +372,7 @@ def _execute_pending_plan_at_open(
         tgt_val = equity * tgt_w * (1.0 - buf)
         delta_val = tgt_val - cur_val
 
+        locked_up, locked_down = (limit_locked or {}).get(code, (False, False))
         sell_sh = compute_sell_shares(
             cur_sh=cur_sh,
             avail_sh=avail_sh,
@@ -235,9 +384,29 @@ def _execute_pending_plan_at_open(
             allow_zero_avail_fallback=False,
         )
         if sell_sh > 0:
-            sell_items.append((code, sell_sh, raw_op))
+            if locked_down:
+                skipped.append(
+                    {
+                        "trade_date": exec_date,
+                        "code": code,
+                        "side": "SELL",
+                        "reason": "limit_down_unfillable",
+                    }
+                )
+            else:
+                sell_items.append((code, sell_sh, raw_op))
         elif delta_val > min_amt:
-            buy_items.append((code, delta_val, raw_op))
+            if locked_up:
+                skipped.append(
+                    {
+                        "trade_date": exec_date,
+                        "code": code,
+                        "side": "BUY",
+                        "reason": "limit_up_unfillable",
+                    }
+                )
+            else:
+                buy_items.append((code, delta_val, raw_op))
 
     executed: list[dict[str, Any]] = []
     projected_cash = avail_cash
@@ -361,7 +530,7 @@ def _execute_pending_plan_at_open(
         except Exception as exc:
             logger.debug("Order confirmation sync after catch-up skipped: %s", exc)
 
-    return executed
+    return executed, skipped
 
 
 def _sync_combiner_state_from_positions(
@@ -401,6 +570,7 @@ def run_etf_catchup(
     bundle: MarketDataBundle,
     incomplete_codes: list[str] | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
+    trigger_mode: str = "catchup",
 ) -> CatchupRunResult:
     """Replay all missed completed trading days in chronological order at real next_open prices."""
     if not bundle.dates:
@@ -563,6 +733,8 @@ def run_etf_catchup(
     _sync_combiner_state_from_positions(combiner, etf_cfg, pre_pos, pre_prices)
 
     all_executed: list[dict[str, Any]] = []
+    all_applied_ca: list[dict[str, Any]] = []
+    all_skipped: list[dict[str, Any]] = []
     total_days = len(replay_dates)
 
     for step_i, exec_date in enumerate(replay_dates, start=1):
@@ -572,23 +744,32 @@ def run_etf_catchup(
             progress_cb(pct, f"catchup_replaying:{step_i}/{total_days}:{exec_date}")
 
         open_prices = _extract_prices_at_idx(bundle, d_idx, all_codes, use_open=True)
+        open_snapshot = _extract_tradable_open_info(bundle, d_idx, all_codes)
         close_prices = _extract_prices_at_idx(bundle, d_idx, all_codes, use_open=False)
 
         with svc.db.transaction():
             # 1) Unlock T+1 available shares
             svc.ledger.refresh_t_plus_1(account, exec_date)
 
+            # 1.5) Apply authoritative ('provider', 'manual') ETF corporate actions prior to open execution
+            day_cas = _apply_etf_corporate_actions_for_date(svc, account, exec_date, etf_cfg)
+            if day_cas:
+                all_applied_ca.extend(day_cas)
+
             # 2) Execute any queued pending_plan from prior trading day at exec_date real raw_open ± slippage
             if pending_plan is not None:
-                day_fills = _execute_pending_plan_at_open(
+                day_fills, day_skipped = _execute_pending_plan_at_open(
                     svc,
                     account=account,
                     exec_date=exec_date,
                     pending_plan=pending_plan,
                     etf_cfg=etf_cfg,
                     open_prices=open_prices,
+                    open_snapshot=open_snapshot,
                 )
                 all_executed.extend(day_fills)
+                if day_skipped:
+                    all_skipped.extend(day_skipped)
                 pending_plan = None
 
             # 3) Mark-to-market at exec_date close & persist daily NAV snapshot
@@ -659,10 +840,29 @@ def run_etf_catchup(
         buy_count=buy_cnt,
         sell_count=sell_cnt,
         executed_trades=all_executed,
+        applied_corporate_actions=all_applied_ca,
+        skipped_orders=all_skipped,
         pending_next_open=pending_plan,
         incomplete_codes=inc_codes,
     )
     svc.db.set_meta(_meta_key_last_summary(account), json.dumps(res.to_dict(), ensure_ascii=False))
+    if hasattr(svc.db, "record_etf_catchup_run"):
+        try:
+            svc.db.record_etf_catchup_run(
+                account=account,
+                release_id=int(svc.release_id) if svc.release_id is not None else None,
+                trigger_mode=trigger_mode,
+                from_date=res.from_date,
+                to_date=res.to_date,
+                days_replayed=res.days_replayed,
+                trades_executed=res.trades_executed,
+                ca_applied=len(res.applied_corporate_actions),
+                skipped_orders=res.skipped_orders,
+                incomplete_codes=res.incomplete_codes,
+                ran_at=res.ran_at,
+            )
+        except Exception as exc:
+            logger.debug("etf_catchup_runs audit write skipped: %s", exc)
     logger.info(
         "ETF catch-up[%s] replayed %d days (%s..%s), executed %d trades (buy=%d, sell=%d), pending_next=%s",
         account,

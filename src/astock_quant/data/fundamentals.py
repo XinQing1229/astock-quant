@@ -14,6 +14,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from astock_quant.core.utils import pick_col as _pick_col
 from astock_quant.data.symbol import normalize_code
 from astock_quant.data.universe import normalize_sw_industry
 from astock_quant.storage.db import QuantDB
@@ -68,12 +69,6 @@ def _parse_announce_date(raw: Any, report_date: str) -> str:
             pass
     return deadline
 
-
-def _pick_col(cols: list[str], candidates: tuple[str, ...]) -> str | None:
-    for c in candidates:
-        if c in cols:
-            return c
-    return None
 
 
 def generate_quarter_dates(start_year: int = 2013, end_year: int = 2026, *, as_of: date | None = None) -> list[str]:

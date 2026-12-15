@@ -6,13 +6,20 @@ import math
 import statistics
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime
-from typing import Callable
+from datetime import date, datetime, timedelta, timezone
+from typing import Callable, Literal
 
 import pandas as pd
 
 from astock_quant.config import AppConfig
+from astock_quant.core.query_semantics import (
+    FillPausedMode,
+    apply_bar_query_semantics,
+    validate_window_args,
+)
+from astock_quant.data.calendar_service import TradingCalendarService
 from astock_quant.data.corporate_actions import (
     apply_multiplicative_adjustment,
     compute_multiplicative_adj_bars,
@@ -34,43 +41,24 @@ from astock_quant.storage.db import QuantDB
 
 logger = logging.getLogger(__name__)
 
-# A-share empirical U-shaped cumulative intraday volume fraction curves (09:30-11:30 & 13:00-15:00).
-# Lunch break 11:30-13:00 remains flat.
-_STOCK_VOLUME_CURVE_POINTS: list[tuple[int, float]] = [
-    (9 * 3600 + 30 * 60, 0.00),   # 09:30
-    (10 * 3600 + 0 * 60, 0.22),   # 10:00
-    (10 * 3600 + 30 * 60, 0.36),  # 10:30
-    (11 * 3600 + 0 * 60, 0.46),   # 11:00
-    (11 * 3600 + 30 * 60, 0.55),  # 11:30
-    (13 * 3600 + 0 * 60, 0.55),   # 13:00 (lunch break flat)
-    (13 * 3600 + 30 * 60, 0.64),  # 13:30
-    (14 * 3600 + 0 * 60, 0.73),   # 14:00
-    (14 * 3600 + 30 * 60, 0.83),  # 14:30
-    (14 * 3600 + 45 * 60, 0.90),  # 14:45
-    (15 * 3600 + 0 * 60, 1.00),   # 15:00
-]
-
-# ETFs trade heavier into the close and lighter at the morning open than individual stocks.
-_ETF_VOLUME_CURVE_POINTS: list[tuple[int, float]] = [
-    (9 * 3600 + 30 * 60, 0.00),   # 09:30
-    (10 * 3600 + 0 * 60, 0.19),   # 10:00
-    (10 * 3600 + 30 * 60, 0.32),  # 10:30
-    (11 * 3600 + 0 * 60, 0.42),   # 11:00
-    (11 * 3600 + 30 * 60, 0.50),  # 11:30
-    (13 * 3600 + 0 * 60, 0.50),   # 13:00 (lunch break flat)
-    (13 * 3600 + 30 * 60, 0.60),  # 13:30
-    (14 * 3600 + 0 * 60, 0.69),   # 14:00
-    (14 * 3600 + 30 * 60, 0.79),  # 14:30
-    (14 * 3600 + 45 * 60, 0.87),  # 14:45
-    (15 * 3600 + 0 * 60, 1.00),   # 15:00
-]
-
-_VOLUME_CURVE_POINTS = _STOCK_VOLUME_CURVE_POINTS
-
-_OPEN_SEC = 9 * 3600 + 30 * 60
-_PRECLOSE_SEC = 14 * 3600 + 30 * 60
-_CLOSE_SEC = 15 * 3600 + 0 * 60
-_MAX_VOLUME_SCALE = 5.0
+from astock_quant.data.adj_guards import (
+    _has_adjustment_drift,
+    _has_pathological_adj_drop,
+    _is_consistent_cross_source_rescale,
+)
+from astock_quant.data.intraday_volume import (
+    _CLOSE_SEC,
+    _ETF_VOLUME_CURVE_POINTS,
+    _MAX_VOLUME_SCALE,
+    _OPEN_SEC,
+    _PRECLOSE_SEC,
+    _STOCK_VOLUME_CURVE_POINTS,
+    _VOLUME_CURVE_POINTS,
+    _interpolate_curve_fraction,
+    _parse_time_to_seconds,
+    default_volume_curve,
+    estimate_intraday_volume_scale,
+)
 
 _BAR_COLUMNS = [
     "code",
@@ -89,129 +77,6 @@ _BAR_COLUMNS = [
     "turnover_rate",
     "is_suspended",
 ]
-
-
-def _parse_time_to_seconds(quote_time: str) -> int | None:
-    s = (quote_time or "").strip()
-    if not s:
-        return None
-    parts = s.split(":")
-    try:
-        if len(parts) == 2:
-            hh, mm, ss = int(parts[0]), int(parts[1]), 0
-        elif len(parts) == 3:
-            hh, mm, ss = int(parts[0]), int(parts[1]), int(parts[2])
-        else:
-            return None
-    except ValueError:
-        return None
-    if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
-        return None
-    return hh * 3600 + mm * 60 + ss
-
-
-def default_volume_curve(asset_type: AssetType | None = None) -> list[tuple[int, float]]:
-    if asset_type == AssetType.ETF:
-        return list(_ETF_VOLUME_CURVE_POINTS)
-    return list(_STOCK_VOLUME_CURVE_POINTS)
-
-
-def _interpolate_curve_fraction(sec: int, curve_points: list[tuple[int, float]]) -> float:
-    cum_frac = 1.0
-    for idx in range(len(curve_points) - 1):
-        t0, f0 = curve_points[idx]
-        t1, f1 = curve_points[idx + 1]
-        if t0 <= sec <= t1:
-            if t1 == t0:
-                cum_frac = f1
-            else:
-                ratio = (sec - t0) / (t1 - t0)
-                cum_frac = f0 + (f1 - f0) * ratio
-            break
-    return cum_frac
-
-
-def estimate_intraday_volume_scale(
-    quote_time: str,
-    asset_type: AssetType | None = None,
-    custom_curve: list[tuple[int, float]] | None = None,
-) -> tuple[float, bool]:
-    """Estimate full-day volume scaling factor from asset-specific U-shaped intraday curves.
-
-    Returns:
-        (scale_factor, is_intraday_preview):
-        - scale_factor: multiplier in [1.0, 5.0] to project intraday cumulative volume to full day.
-        - is_intraday_preview: True if 09:30:00 <= quote_time < 14:30:00, else False.
-    """
-    sec = _parse_time_to_seconds(quote_time)
-    if sec is None or sec < _OPEN_SEC or sec >= _CLOSE_SEC:
-        return 1.0, False
-
-    is_intraday_preview = _OPEN_SEC <= sec < _PRECLOSE_SEC
-    points = custom_curve if custom_curve else default_volume_curve(asset_type)
-    cum_frac = _interpolate_curve_fraction(sec, points)
-
-    if cum_frac <= 0.0:
-        return _MAX_VOLUME_SCALE, is_intraday_preview
-
-    scale = min(_MAX_VOLUME_SCALE, max(1.0, 1.0 / cum_frac))
-    return round(scale, 4), is_intraday_preview
-
-
-def _has_pathological_adj_drop(
-    cached_tail: pd.DataFrame,
-    fetched_bars: list[DailyBar],
-    known_ca_dates: set[str] | None = None,
-) -> bool:
-    """Detect dirty adj_factor collapse (>50% drop or reset to 1.0 after >1.01) without CA (D0-4)."""
-    if cached_tail.empty or not fetched_bars:
-        return False
-    ca_dates = known_ca_dates or set()
-    last_cached = cached_tail.iloc[-1]
-    last_cached_dt = str(last_cached["trade_date"])
-    last_cached_af = float(last_cached["adj_factor"])
-    cached_map = dict(zip(cached_tail["trade_date"].astype(str), cached_tail["adj_factor"].astype(float)))
-
-    for bar in sorted(fetched_bars, key=lambda b: b.trade_date):
-        ref_af = cached_map.get(bar.trade_date)
-        if ref_af is None and bar.trade_date > last_cached_dt:
-            ref_af = last_cached_af
-        if ref_af is None or ref_af <= 0.0:
-            continue
-        if ref_af > 1.01 and abs(bar.adj_factor - 1.0) < 1e-6:
-            return True
-        if (bar.adj_factor / ref_af) < 0.50 and bar.trade_date not in ca_dates:
-            return True
-    return False
-
-
-def _has_adjustment_drift(
-    cached_tail: pd.DataFrame,
-    fetched_bars: list[DailyBar],
-    drift_threshold: float = 0.001,
-) -> bool:
-    """Compare overlapping tail bars (up to last 5) to detect ex-dividend/split or source drift > 0.1%."""
-    if cached_tail.empty or not fetched_bars:
-        return False
-
-    fetched_map = {b.trade_date: b for b in fetched_bars}
-    for row in cached_tail.to_dict(orient="records"):
-        td = str(row["trade_date"])
-        fresh = fetched_map.get(td)
-        if fresh is None:
-            continue
-
-        old_af = float(row["adj_factor"])
-        old_rc = float(row["raw_close"])
-        old_ac = float(row["adj_close"])
-
-        if old_af > 0 and abs(fresh.adj_factor - old_af) / old_af > drift_threshold:
-            return True
-        if old_rc > 0 and abs(fresh.raw_close - old_rc) / old_rc > drift_threshold:
-            return True
-        if old_ac > 0 and abs(fresh.adj_close - old_ac) / old_ac > drift_threshold:
-            return True
-    return False
 
 
 class MarketDataService:
@@ -238,6 +103,10 @@ class MarketDataService:
         self._source_failure_counts: dict[str, int] = {}
         self._source_health_lock = threading.Lock()
         self._ca_lock = threading.Lock()
+        self._bars_cache_lock = threading.Lock()
+        self._bars_finalized_cache: OrderedDict[tuple[int, str, str | None, str | None], pd.DataFrame] = OrderedDict()
+        self._bars_finalized_cache_maxsize: int = 256
+        self.calendar = TradingCalendarService(db)
 
     def reload_config(self, config: AppConfig) -> None:
         """Refresh config and rebuild default CompositeMarketProvider so network/source settings take effect."""
@@ -704,7 +573,6 @@ class MarketDataService:
         allow_drift_full_refresh: bool = True,
         use_multiplicative: bool | None = None,
         *,
-        _preloaded_cal: tuple[str | None, str | None] | None = None,
         _preloaded_ca_dates: set[str] | None = None,
     ) -> int:
         is_index = asset_type == AssetType.INDEX
@@ -829,11 +697,8 @@ class MarketDataService:
                 return upserted
 
             # D0-3: Only skip network fetch when trading_calendar covers eff_end (not stale).
-            if _preloaded_cal is not None:
-                latest_cal_all, latest_cal = _preloaded_cal
-            else:
-                latest_cal_all = self.db.get_latest_trading_date()
-                latest_cal = self.db.get_latest_trading_date(eff_end)
+            latest_cal_all = self.calendar.get_latest_trade_date()
+            latest_cal = self.calendar.get_previous_trade_date(eff_end, inclusive=True)
             cal_covers_end = (latest_cal_all is not None) and (latest_cal_all >= eff_end)
             if (
                 cal_covers_end
@@ -947,7 +812,10 @@ class MarketDataService:
             # D0-4: Reject pathological adj_factor collapse (>50% or reset to 1.0) instead of full refresh;
             # first attempt clean fallback across alternative history providers before failing closed.
             if resolved_type != AssetType.INDEX and _has_pathological_adj_drop(
-                cached_tail, fetched, known_ca_dates=known_ca_dates
+                cached_tail,
+                fetched,
+                known_ca_dates=known_ca_dates,
+                allow_cross_source_rescale=allow_drift_full_refresh,
             ):
                 bad_src = next((b.source for b in fetched if b.source), eff_preferred or "")
                 self._record_source_failure(bad_src)
@@ -973,7 +841,10 @@ class MarketDataService:
                             alt_raw, resolved_type, known_ca_dates=known_ca_dates
                         )
                         if alt_clean and not _has_pathological_adj_drop(
-                            cached_tail, alt_clean, known_ca_dates=known_ca_dates
+                            cached_tail,
+                            alt_clean,
+                            known_ca_dates=known_ca_dates,
+                            allow_cross_source_rescale=allow_drift_full_refresh,
                         ):
                             logger.info(
                                 "Recovered %s from pathological adj_factor batch (%s) using fallback source %s.",
@@ -1003,17 +874,20 @@ class MarketDataService:
             if allow_drift_full_refresh and _has_adjustment_drift(
                 cached_tail, fetched, drift_threshold=self.DRIFT_THRESHOLD
             ):
+                fetched_src = next((b.source for b in fetched if b.source), "")
+                full_preferred = fetched_src or eff_preferred
                 logger.warning(
-                    "Ex-dividend/adjustment drift (>0.1%%) detected for %s; triggering full refresh from %s.",
+                    "Ex-dividend/adjustment drift (>0.1%%) detected for %s; triggering full refresh from %s (source=%s).",
                     norm_code,
                     full_start,
+                    full_preferred or "auto",
                 )
                 raw_full = self._fetch_and_track_source(
                     code=norm_code,
                     asset_type=resolved_type,
                     start_date=full_start,
                     end_date=eff_end,
-                    preferred_source=eff_preferred,
+                    preferred_source=full_preferred,
                 )
                 full_bars = self._clean_bars(raw_full, resolved_type)
                 if full_bars:
@@ -1144,11 +1018,7 @@ class MarketDataService:
         batches_completed = 0
 
         # Hoist repeated read-only DB queries once for the entire batch
-        eff_end_target = end_date or date.today().strftime("%Y-%m-%d")
-        preloaded_cal = (
-            self.db.get_latest_trading_date(),
-            self.db.get_latest_trading_date(eff_end_target),
-        )
+        self.calendar.refresh()
         preloaded_mult = self._is_multiplicative_mode()
         ca_batch_map = self.db.list_corporate_actions_batch([c for c, _ in targets])
         preloaded_ca_dates_map = {
@@ -1165,7 +1035,6 @@ class MarketDataService:
                     preferred_source=preferred_source,
                     is_held=(norm_code in eff_held_codes),
                     use_multiplicative=preloaded_mult,
-                    _preloaded_cal=preloaded_cal,
                     _preloaded_ca_dates=preloaded_ca_dates_map.get(norm_code, set()),
                 )
                 return norm_code, cnt
@@ -1321,7 +1190,9 @@ class MarketDataService:
                 self.last_calendar_sync_source = "none"
         if not dates:
             return 0
-        return self.db.upsert_trading_calendar(dates)
+        written = self.db.upsert_trading_calendar(dates)
+        self.calendar.refresh()
+        return written
 
     def ensure_trading_calendar(
         self,
@@ -1752,16 +1623,105 @@ class MarketDataService:
                     source=q.source,
                 )
             )
-        return self.db.upsert_intraday_snapshots(snaps)
+        written = self.db.upsert_intraday_snapshots(snaps)
+        # Dual-write non-null ETF IOPV premium_rate to permanent daily_etf_premium archive
+        # (enforce quote_time >= "14:25:00" when an entry already exists for the day)
+        prem_candidates = [s for s in snaps if s.premium_rate is not None]
+        if prem_candidates and hasattr(self.db, "upsert_daily_etf_premium"):
+            try:
+                existing_keys: set[tuple[str, str]] = set()
+                if hasattr(self.db, "list_daily_etf_premium"):
+                    dates = [s.trade_date for s in prem_candidates]
+                    codes = list({s.code for s in prem_candidates})
+                    for r in self.db.list_daily_etf_premium(
+                        codes=codes, start_date=min(dates), end_date=max(dates)
+                    ):
+                        existing_keys.add((str(r["code"]), str(r["trade_date"])))
+                prem_rows = [
+                    {
+                        "code": s.code,
+                        "trade_date": s.trade_date,
+                        "close_price": s.price,
+                        "iopv": s.iopv,
+                        "premium_rate": s.premium_rate,
+                        "quote_time": s.quote_time,
+                        "source": s.source or "intraday_rollup",
+                    }
+                    for s in prem_candidates
+                    if str(s.quote_time or "") >= "14:25:00"
+                    or (s.code, s.trade_date) not in existing_keys
+                ]
+                if prem_rows:
+                    self.db.upsert_daily_etf_premium(prem_rows)
+            except Exception as exc:
+                logger.debug("daily_etf_premium dual-write skipped: %s", exc)
+        return written
+
+    @staticmethod
+    def _is_finalized_bars_window(end_date: str | None, *, today_cst: str | None = None) -> bool:
+        """Only strictly historical windows (`end_date < today_cst`) are eligible for finalized LRU cache."""
+        if not end_date:
+            return False
+        ref_today = today_cst or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        return str(end_date) < ref_today
 
     def get_bars(
         self,
         code: str,
         start_date: str | None = None,
         end_date: str | None = None,
+        *,
+        count: int | None = None,
+        as_of_date: str | None = None,
+        skip_paused: bool = False,
+        fill_paused: FillPausedMode = "raw",
+        fq_ref_date: str | None = None,
     ) -> pd.DataFrame:
+        norm_start, eff_end, norm_count = validate_window_args(
+            start_date=start_date,
+            end_date=end_date,
+            count=count,
+            as_of_date=as_of_date,
+        )
         norm_code = normalize_code(code)
-        return self.db.get_bars_df(norm_code, start_date=start_date, end_date=end_date)
+        if self._is_finalized_bars_window(eff_end):
+            rev = self.db.get_bars_revision()
+            cache_key = (rev, norm_code, norm_start, eff_end)
+            with self._bars_cache_lock:
+                cached = self._bars_finalized_cache.get(cache_key)
+                if cached is not None:
+                    self._bars_finalized_cache.move_to_end(cache_key)
+                    df = cached.copy(deep=True)
+                else:
+                    df = None
+            if df is None:
+                df = self.db.get_bars_df(norm_code, start_date=norm_start, end_date=eff_end)
+                with self._bars_cache_lock:
+                    self._bars_finalized_cache[cache_key] = df.copy(deep=True)
+                    self._bars_finalized_cache.move_to_end(cache_key)
+                    while len(self._bars_finalized_cache) > self._bars_finalized_cache_maxsize:
+                        self._bars_finalized_cache.popitem(last=False)
+        else:
+            df = self.db.get_bars_df(norm_code, start_date=norm_start, end_date=eff_end)
+
+        if (
+            norm_count is not None
+            or as_of_date is not None
+            or skip_paused
+            or fill_paused != "raw"
+            or fq_ref_date is not None
+        ):
+            return apply_bar_query_semantics(
+                df,
+                start_date=norm_start,
+                end_date=eff_end,
+                count=norm_count,
+                as_of_date=as_of_date,
+                skip_paused=skip_paused,
+                fill_paused=fill_paused,
+                fq_ref_date=fq_ref_date,
+            )
+        return df
 
     @staticmethod
     def summarize_quote_fetch_span(quotes: dict[str, RealtimeQuote]) -> dict[str, object]:
@@ -1926,3 +1886,22 @@ class MarketDataService:
         stitched = stitched.sort_values("trade_date", ascending=True).reset_index(drop=True)
         stitched["is_suspended"] = stitched["is_suspended"].astype(bool)
         return stitched, scale_factor, is_intraday_preview
+
+
+__all__ = [
+    "MarketDataService",
+    "_CLOSE_SEC",
+    "_ETF_VOLUME_CURVE_POINTS",
+    "_MAX_VOLUME_SCALE",
+    "_OPEN_SEC",
+    "_PRECLOSE_SEC",
+    "_STOCK_VOLUME_CURVE_POINTS",
+    "_VOLUME_CURVE_POINTS",
+    "_has_adjustment_drift",
+    "_has_pathological_adj_drop",
+    "_interpolate_curve_fraction",
+    "_is_consistent_cross_source_rescale",
+    "_parse_time_to_seconds",
+    "default_volume_curve",
+    "estimate_intraday_volume_scale",
+]

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -1752,4 +1752,40 @@ class PaperDriftMonitorResult(BaseModel):
     status: str = "INSUFFICIENT_DATA"  # "HEALTHY" | "WATCH" | "DECAY_ALERT" | "INSUFFICIENT_DATA"
     checks: list[EvaluationGateCheck] = Field(default_factory=list)
     rolling_series: list[RollingDecayPoint] = Field(default_factory=list)
+    summary: str = ""
+
+
+class SignalInsight(BaseModel):
+    """Standardized cross-strategy signal contract (inspired by QuantConnect Lean Insight)."""
+
+    code: str
+    as_of_date: str
+    source_engine: str  # "alpha_static_pit" | "alpha_ml" | "etf_core" | "etf_satellite"
+    direction: Literal[1, 0, -1]
+    score: float
+    horizon_days: int = 10
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class SystemHealthLevel(str, Enum):
+    """Unified 3-state operational health model (inspired by NautilusTrader ComponentState)."""
+
+    HEALTHY = "HEALTHY"
+    DEGRADED = "DEGRADED"
+    FAULTED = "FAULTED"
+
+
+class HealthIssue(BaseModel):
+    component: str
+    severity: SystemHealthLevel
+    code: str
+    message: str
+
+
+class SystemHealthReport(BaseModel):
+    level: SystemHealthLevel = SystemHealthLevel.HEALTHY
+    run_date: str = ""
+    can_generate_decision: bool = True
+    can_auto_execute: bool = True
+    issues: list[HealthIssue] = Field(default_factory=list)
     summary: str = ""

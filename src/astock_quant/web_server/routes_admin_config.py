@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from astock_quant.config import export_config_json_schema
 from astock_quant.data.symbol import (
@@ -31,7 +31,12 @@ from astock_quant.storage.releases import (
     ReleaseValidationError,
     RevisionConflictError,
 )
-from astock_quant.web_server.common import open_admin_service, open_db, open_queue
+from astock_quant.web_server.common import (
+    mark_truncation_header,
+    open_admin_service,
+    open_db,
+    open_queue,
+)
 from astock_quant.web_server.schemas import (
     ActivateStrategyRequest,
     AdminHealthResponse,
@@ -184,6 +189,31 @@ def reset_admin_draft(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.post("/draft/sync-etf-yaml", response_model=ConfigDraft)
+def sync_admin_draft_etf_yaml(
+    request: Request,
+    draft_id: str = Query("default"),
+    strategy_key: str = Query("etf_rotation"),
+    expected_revision: int | None = Query(None),
+    sync_resolved_universe: bool = Query(True),
+) -> ConfigDraft:
+    """Reload config/etf_strategy.yaml into the etf_rotation draft snapshot before publishing a new version."""
+    db = open_db(request)
+    try:
+        return ReleaseRepository(db).sync_etf_yaml_to_draft(
+            draft_id=draft_id,
+            strategy_key=strategy_key,
+            expected_revision=expected_revision,
+            sync_resolved_universe=sync_resolved_universe,
+        )
+    except RevisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except MissingActiveReleaseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/draft/diff", response_model=DraftDiffResponse)
 def get_admin_draft_diff(
     request: Request,
@@ -239,27 +269,31 @@ def get_admin_draft_diff(
 @router.get("/releases", response_model=list[ReleaseMeta])
 def list_admin_releases(
     request: Request,
+    response: Response,
     limit: int = Query(50, ge=1, le=200),
     strategy_key: str | None = Query(None),
     all_strategies: bool = Query(False),
 ) -> list[ReleaseMeta]:
     """List immutable configuration releases ordered newest-first (per-strategy by default)."""
     db = open_db(request)
-    return ReleaseRepository(db).list_releases(
+    items = ReleaseRepository(db).list_releases(
         limit=limit,
         strategy_key=strategy_key,
         all_strategies=all_strategies,
     )
+    return mark_truncation_header(response, items, limit, endpoint="/api/admin/releases", request=request)
 
 
 @router.get("/releases/audit", response_model=list[ReleaseAuditEntry])
 def list_admin_release_audit(
     request: Request,
+    response: Response,
     limit: int = Query(100, ge=1, le=500),
     strategy_key: str | None = Query(None),
 ) -> list[ReleaseAuditEntry]:
     db = open_db(request)
-    return ReleaseRepository(db).list_audit_log(limit=limit, strategy_key=strategy_key)
+    items = ReleaseRepository(db).list_audit_log(limit=limit, strategy_key=strategy_key)
+    return mark_truncation_header(response, items, limit, endpoint="/api/admin/releases/audit", request=request)
 
 
 @router.get("/releases/l5-gate", response_model=ReleaseEvidencePack)

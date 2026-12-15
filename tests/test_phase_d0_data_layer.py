@@ -625,3 +625,90 @@ def test_d0_2_market_data_multiplicative_incremental_and_ex_date_sync(tmp_path: 
     # No inferred CA created in multiplicative mode
     assert all(a.source == "provider" for a in db.list_corporate_actions(code="SH600001"))
 
+
+def test_d0_4_cross_source_constant_adj_rescale_triggers_clean_full_refresh(tmp_path: Path) -> None:
+    """Cross-source constant adj_factor rescale (e.g. akshare 1.0 -> tencent 0.3776) must full-refresh cleanly."""
+    dates = ["2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15"]
+    closes = [7.709, 7.473, 7.574, 7.563]
+
+    def _bar(dt: str, rc: float, af: float, src: str) -> DailyBar:
+        return DailyBar(
+            code="SH518880",
+            trade_date=dt,
+            raw_open=rc,
+            raw_high=rc * 1.01,
+            raw_low=rc * 0.99,
+            raw_close=rc,
+            adj_open=rc * af,
+            adj_high=rc * 1.01 * af,
+            adj_low=rc * 0.99 * af,
+            adj_close=rc * af,
+            adj_factor=af,
+            volume=100000.0,
+            amount=rc * 100000.0 * 100.0,
+            source=src,
+        )
+
+    cached_bars = [_bar(dt, rc, 1.0, "akshare") for dt, rc in zip(dates[:3], closes[:3])]
+    cached_tail = pd.DataFrame([b.model_dump() for b in cached_bars])
+    tencent_bars = [_bar(dt, rc, 0.3776, "tencent") for dt, rc in zip(dates, closes)]
+
+    # 1) Clean cross-source constant-ratio rescale is NOT pathological
+    assert _has_pathological_adj_drop(cached_tail, tencent_bars) is False
+
+    # 2) Same-source >50% collapse remains blocked
+    same_src_drop = [_bar(dt, rc, 0.3776, "akshare") for dt, rc in zip(dates, closes)]
+    assert _has_pathological_adj_drop(cached_tail, same_src_drop) is True
+
+    # 3) Cross-source reset from >1.01 to 1.0 remains blocked
+    cached_high_af = pd.DataFrame(
+        [_bar(dt, rc, 2.5, "akshare").model_dump() for dt, rc in zip(dates[:3], closes[:3])]
+    )
+    reset_to_one = [_bar(dt, rc, 1.0, "tencent") for dt, rc in zip(dates, closes)]
+    assert _has_pathological_adj_drop(cached_high_af, reset_to_one) is True
+
+    # 4) End-to-end sync_symbol: akshare cached -> tencent fallback -> full refresh on tencent
+    db = QuantDB(tmp_path / "d0_4_cross_src.db")
+    cfg = load_config()
+    db.upsert_trading_calendar(dates)
+    db.upsert_bars(cached_bars, source="akshare")
+
+    class _CrossSourceStubProvider:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        def fetch_history(
+            self,
+            code: str,
+            asset_type: AssetType,
+            start_date: str,
+            end_date: str,
+            preferred_source: str | None = None,
+            *,
+            raw_only: bool = False,
+        ) -> list[DailyBar]:
+            self.calls.append(
+                {
+                    "code": code,
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "preferred_source": preferred_source,
+                }
+            )
+            return [b for b in tencent_bars if start_date <= b.trade_date <= end_date]
+
+    stub = _CrossSourceStubProvider()
+    mds = MarketDataService(db, cfg, provider=stub)  # type: ignore[arg-type]
+    written = mds.sync_symbol("SH518880", AssetType.ETF, end_date="2026-12-15")
+    assert written == len(tencent_bars)
+    assert len(stub.calls) == 2  # overlap fetch + drift full refresh
+    assert stub.calls[1]["preferred_source"] == "tencent"
+
+    df_after = db.get_bars_df("SH518880")
+    assert df_after["trade_date"].tolist() == dates
+    assert all(abs(float(af) - 0.3776) < 1e-6 for af in df_after["adj_factor"].tolist())
+    st = db.get_sync_state("SH518880")
+    assert st is not None
+    assert st.status == "ok"
+    assert st.last_source == "tencent"
+    assert st.last_trade_date == "2026-12-15"

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 import os
 from pathlib import Path
+import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,6 +19,7 @@ from astock_quant.web_server.routes_admin import router as admin_router
 from astock_quant.web_server.routes_front import router as front_router
 
 _MAINTENANCE_BYPASS_PATHS = {"/api/admin/health"}
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -75,7 +78,16 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Request-ID", "X-Truncated"],
     )
+
+    @app.middleware("http")
+    async def request_id_middleware(request: Request, call_next):
+        req_id = (request.headers.get("X-Request-ID") or "").strip() or f"req-{uuid.uuid4().hex[:12]}"
+        request.state.request_id = req_id
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        return response
 
     @app.middleware("http")
     async def maintenance_mode_guard(request: Request, call_next):

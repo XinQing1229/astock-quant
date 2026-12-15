@@ -12,7 +12,7 @@ import pandas as pd
 from astock_quant.core.stats import compute_return_performance_metrics
 from etf_quant.config import EtfStrategyConfig, ExecutionConfig
 from etf_quant.data import MarketDataBundle
-from etf_quant.engines import CombinedDecision, DualEngineCombiner
+from etf_quant.engines import CombinedDecision, create_etf_combiner
 from etf_quant.indicators import TRADING_DAYS_PER_YEAR
 
 
@@ -328,7 +328,7 @@ def run_backtest(
     if len(eval_indices) < 2:
         raise ValueError(f"Insufficient trading days in range [{s_date}, {e_date}]")
 
-    combiner = DualEngineCombiner(cfg)
+    combiner = create_etf_combiner(cfg)
     combiner.reset()
 
     exec_cfg = cfg.execution

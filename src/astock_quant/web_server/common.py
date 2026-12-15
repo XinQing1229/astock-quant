@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -20,6 +21,39 @@ from astock_quant.storage.releases import MissingActiveReleaseError
 
 TERMINAL_JOB_STATUSES = {JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}
 VALID_ACCOUNTS = {"paper"}
+logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+# Recommended layered timeout gradient (outer > inner by 3-5s buffer):
+# Provider HTTP request (15s) < FastAPI sync route (25s) < Frontend fetch (30s)
+TIMEOUT_GRADIENT_SEC: dict[str, float] = {
+    "provider_http": 15.0,
+    "fastapi_route": 25.0,
+    "frontend_fetch": 30.0,
+}
+
+
+def mark_truncation_header(
+    response: Response,
+    items: list[_T],
+    limit: int,
+    *,
+    endpoint: str,
+    request: Request | None = None,
+) -> list[_T]:
+    """Attach `X-Truncated` header and emit a warning when a list endpoint hits its `limit` cap."""
+    truncated = len(items) >= int(limit) > 0
+    response.headers["X-Truncated"] = "true" if truncated else "false"
+    if truncated:
+        req_id = getattr(getattr(request, "state", None), "request_id", "") if request is not None else ""
+        logger.warning(
+            "API list result hit limit cap (endpoint=%s, count=%d, limit=%d, request_id=%s)",
+            endpoint,
+            len(items),
+            int(limit),
+            req_id or "-",
+        )
+    return items
 
 
 def open_db(request: Request) -> QuantDB:
@@ -84,6 +118,20 @@ def open_admin_service(
         return QuantService.for_release(eff_db, infra, strategy_key=strategy_key)
     except MissingActiveReleaseError:
         return QuantService(config=infra, db=eff_db)
+
+
+def open_admin_account_service(
+    request: Request,
+    account: str,
+    db: QuantDB | None = None,
+) -> QuantService:
+    """Build an account-bound QuantService for admin ledger routes, falling back safely if uninitialized."""
+    eff_db = db or open_db(request)
+    infra = request.app.state.infra_config
+    try:
+        return QuantService.for_account(eff_db, infra, account)
+    except MissingActiveReleaseError:
+        return open_admin_service(request, db=eff_db)
 
 
 def validate_account(account: str, db: QuantDB | None = None) -> str:

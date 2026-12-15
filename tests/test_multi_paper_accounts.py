@@ -118,7 +118,7 @@ def test_schema_v12_to_v13_migration_and_idempotency(tmp_path: Path) -> None:
     conn.close()
 
     db = QuantDB(db_path)
-    assert db.get_schema_version() == LATEST_SCHEMA_VERSION == 13
+    assert db.get_schema_version() == LATEST_SCHEMA_VERSION >= 13
 
     paper = db.get_account("paper")
     assert paper is not None
@@ -128,7 +128,7 @@ def test_schema_v12_to_v13_migration_and_idempotency(tmp_path: Path) -> None:
 
     # Re-opening DB must be idempotent
     db2 = QuantDB(db_path)
-    assert db2.get_schema_version() == 13
+    assert db2.get_schema_version() == LATEST_SCHEMA_VERSION
 
 
 def test_paper_account_crud_binding_and_live_guards(tmp_path: Path) -> None:

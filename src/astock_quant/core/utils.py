@@ -39,3 +39,13 @@ def round_to_tick(price: float, tick: float = 0.01, digits: int = 2) -> float:
     """Round price to nearest positive price tick with safe minimum floor."""
     eff_tick = tick if (math.isfinite(tick) and tick > 0.0) else 0.01
     return max(eff_tick, round(round(float(price) / eff_tick) * eff_tick, digits))
+
+
+def pick_col(columns_or_df: object, candidates: tuple[str, ...]) -> str | None:
+    """Return the first candidate column name present in a DataFrame or column sequence."""
+    cols = getattr(columns_or_df, "columns", columns_or_df)
+    col_set = set(cols)
+    for c in candidates:
+        if c in col_set:
+            return c
+    return None

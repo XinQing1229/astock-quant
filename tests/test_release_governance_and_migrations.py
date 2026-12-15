@@ -353,7 +353,7 @@ def test_infra_config_isolation_fail_closed_and_json_schema(
 
     # JSON Schema export
     schema = export_config_json_schema()
-    assert schema["schema_version"] == "v8"
+    assert schema["schema_version"] == "v9"
     assert set(schema["sections"].keys()) == {"strategy", "risk_profile", "universe"}
     assert "groups" in schema["ui_schema"]["strategy"]
 

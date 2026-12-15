@@ -909,3 +909,161 @@ class DualEngineCombiner:
             drawdown_halted=self._drawdown_halted,
             premium_events=prem_events,
         )
+
+
+DEFAULT_ETF_ENGINE_VERSION = "v1.6"
+_ENGINE_MAJOR_MINOR_RE = __import__("re").compile(r"^v?(\d+\.\d+)")
+
+ETF_ENGINE_REGISTRY: dict[str, type[DualEngineCombiner]] = {
+    DEFAULT_ETF_ENGINE_VERSION: DualEngineCombiner,
+}
+
+
+def register_etf_engine(version: str, *, overwrite: bool = False):
+    """Register a DualEngineCombiner subclass under an immutable engine_version key (e.g. 'v1.7')."""
+    key = str(version or "").strip()
+    if not key:
+        raise ValueError("engine_version 不能为空")
+
+    def _decorator(cls: type[DualEngineCombiner]) -> type[DualEngineCombiner]:
+        if key in ETF_ENGINE_REGISTRY and not overwrite and ETF_ENGINE_REGISTRY[key] is not cls:
+            raise ValueError(f"ETF engine_version '{key}' 已注册，请使用新版本号或显式 overwrite=True")
+        ETF_ENGINE_REGISTRY[key] = cls
+        return cls
+
+    return _decorator
+
+
+def list_etf_engine_versions() -> list[str]:
+    """Return sorted list of registered ETF engine versions."""
+    return sorted(ETF_ENGINE_REGISTRY.keys())
+
+
+def normalize_etf_engine_version(version: str | None) -> str:
+    """Resolve an engine_version string (e.g. 'v1.6', '1.6.0-aggressive') to a registered key."""
+    raw = str(version or "").strip()
+    if not raw:
+        return DEFAULT_ETF_ENGINE_VERSION
+    if raw in ETF_ENGINE_REGISTRY:
+        return raw
+    m = _ENGINE_MAJOR_MINOR_RE.match(raw)
+    if m:
+        candidate = f"v{m.group(1)}"
+        if candidate in ETF_ENGINE_REGISTRY:
+            return candidate
+    raise ValueError(
+        f"未知的 ETF engine_version: '{raw}'（已注册版本: {', '.join(list_etf_engine_versions())}）"
+    )
+
+
+def create_etf_combiner(cfg: EtfStrategyConfig) -> DualEngineCombiner:
+    """Dispatch and instantiate the frozen combiner implementation for `cfg.meta.engine_version`."""
+    ver = normalize_etf_engine_version(cfg.meta.engine_version)
+    combiner_cls = ETF_ENGINE_REGISTRY[ver]
+    return combiner_cls(cfg)
+
+
+def compute_shrunk_risk_parity_weights(
+    returns_matrix: np.ndarray,
+    *,
+    shrinkage: float = 0.25,
+    max_weight: float = 0.50,
+    max_iter: int = 200,
+    tol: float = 1e-8,
+) -> np.ndarray:
+    """Solve Equal Risk Contribution (ERC / RiskParity) weights on shrunk covariance matrix.
+
+    Pure NumPy candidate optimizer for experimental engine `v1.7-rp` (never modifies frozen `v1.6`).
+    """
+    mat = np.asarray(returns_matrix, dtype=np.float64)
+    if mat.ndim != 2 or mat.shape[1] == 0:
+        return np.array([], dtype=np.float64)
+    n = mat.shape[1]
+    if n == 1:
+        return np.array([1.0], dtype=np.float64)
+    if mat.shape[0] < 5:
+        return np.full(n, 1.0 / n, dtype=np.float64)
+
+    cov = np.cov(mat, rowvar=False)
+    if cov.ndim == 0:
+        return np.full(n, 1.0 / n, dtype=np.float64)
+    cov = np.nan_to_num(cov, nan=0.0, posinf=0.0, neginf=0.0)
+    diag_target = np.diag(np.diag(cov))
+    alpha = max(0.0, min(1.0, float(shrinkage)))
+    shrunk = (1.0 - alpha) * cov + alpha * diag_target + np.eye(n) * 1e-10
+
+    w = np.full(n, 1.0 / n, dtype=np.float64)
+    for _ in range(max_iter):
+        port_var = float(w @ shrunk @ w)
+        if port_var <= 1e-16:
+            break
+        mrc = shrunk @ w
+        rc = w * mrc
+        target_rc = port_var / n
+        if np.max(np.abs(rc - target_rc)) <= tol * port_var:
+            break
+        # Multiplicative Spinu-style update
+        safe_mrc = np.maximum(mrc, 1e-12)
+        w_new = w * (target_rc / np.maximum(rc, 1e-16)) ** 0.5
+        w_new = np.clip(w_new, 1e-6, max_weight)
+        w_sum = float(np.sum(w_new))
+        if w_sum <= 0.0:
+            break
+        w = w_new / w_sum
+
+    # Final iterative cap enforcement
+    cap = max(1.0 / n, min(1.0, float(max_weight)))
+    for _ in range(10):
+        over = w > cap + 1e-12
+        if not np.any(over):
+            break
+        excess = float(np.sum(w[over] - cap))
+        w[over] = cap
+        under = ~over
+        under_sum = float(np.sum(w[under]))
+        if under_sum <= 1e-12:
+            break
+        w[under] += excess * (w[under] / under_sum)
+    total = float(np.sum(w))
+    return (w / total) if total > 0.0 else np.full(n, 1.0 / n, dtype=np.float64)
+
+
+@register_etf_engine("v1.7-rp")
+class RiskParityDualEngineCombiner(DualEngineCombiner):
+    """Experimental candidate engine using shrunk-covariance Risk Parity for Core allocation.
+
+    Strictly isolated from frozen `v1.6` (`DualEngineCombiner`) via `ETF_ENGINE_REGISTRY`.
+    """
+
+    def compute_core_risk_parity_weights(
+        self,
+        bundle: MarketDataBundle,
+        date_idx: int,
+        eligible_codes: list[str],
+        *,
+        lookback: int = 60,
+        shrinkage: float = 0.25,
+    ) -> dict[str, float]:
+        if not eligible_codes:
+            return {}
+        if len(eligible_codes) == 1:
+            return {eligible_codes[0]: 1.0}
+        start_i = max(0, date_idx - lookback)
+        cols: list[np.ndarray] = []
+        valid_codes: list[str] = []
+        for c in eligible_codes:
+            col_i = bundle._code_to_idx.get(c)
+            if col_i is None:
+                continue
+            px = bundle._adj_close_np[start_i : date_idx + 1, col_i]
+            if len(px) < 6 or np.any(~np.isfinite(px)) or np.any(px <= 0.0):
+                continue
+            rets = np.diff(px) / px[:-1]
+            cols.append(rets)
+            valid_codes.append(c)
+        if not valid_codes:
+            return {c: 1.0 / len(eligible_codes) for c in eligible_codes}
+        mat = np.column_stack(cols)
+        cap = float(getattr(self.cfg.core, "max_single_weight", 0.50))
+        weights = compute_shrunk_risk_parity_weights(mat, shrinkage=shrinkage, max_weight=cap)
+        return {c: float(w) for c, w in zip(valid_codes, weights)}

@@ -514,7 +514,7 @@ def test_r2_4_readme_synced_and_no_dead_doc_links() -> None:
     assert "QUANT_REVIEW.md" not in readme
     assert "ROADMAP.md" not in readme
     for expected_token in (
-        "docs/todo.md",
+        "docs/v1.6.0-aggressive策略说明.md",
         "alpha_static",
         "data restore",
         "data health",

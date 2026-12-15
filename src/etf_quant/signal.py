@@ -8,7 +8,7 @@ import math
 from etf_quant.backtest import compute_etf_commission
 from etf_quant.config import EtfStrategyConfig
 from etf_quant.data import MarketDataBundle
-from etf_quant.engines import CombinedDecision, DualEngineCombiner
+from etf_quant.engines import CombinedDecision, create_etf_combiner
 
 
 @dataclass(frozen=True)
@@ -85,7 +85,7 @@ def generate_rebalance_plan(
     else:
         cur_weights = {}
 
-    combiner = DualEngineCombiner(cfg)
+    combiner = create_etf_combiner(cfg)
     combiner.reset()
     # Warm up shadow engine returns & state so inv_vol allocation matches backtest exactly
     warmup_bars = max(cfg.portfolio.dynamic_vol_window + 10, 65)

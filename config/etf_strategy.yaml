@@ -5,6 +5,7 @@
 meta:
   name: "etf_aggressive"
   version: "1.6.0-aggressive"
+  engine_version: "v1.6"
   db_path: "data/quant.db"
   start_date: "2016-01-01"
   end_date: null

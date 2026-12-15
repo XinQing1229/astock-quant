@@ -211,6 +211,8 @@ class StrategyConfig(BaseModel):
     limit_price_ticks: int = Field(default=1, ge=0)
     max_spread_bps: float = Field(default=30.0, ge=0.0)
     # --- ETF Dual-Engine Rotation (etf_rotation / v1.6.0-aggressive) ---
+    etf_engine_version: str = "v1.6"
+    etf_config_snapshot: dict[str, Any] | None = None
     etf_allocation_mode: Literal["static", "inv_vol"] = "static"
     etf_core_weight: float = Field(default=0.75, ge=0.0, le=1.0)
     etf_satellite_weight: float = Field(default=0.25, ge=0.0, le=1.0)
@@ -220,9 +222,7 @@ class StrategyConfig(BaseModel):
     etf_core_max_asset_weight: float = Field(default=0.50, gt=0.0, le=1.0)
     etf_core_rebalance_freq: Literal["monthly", "quarterly"] = "monthly"
     etf_core_drift_deadband: float = Field(default=0.03, ge=0.0, le=0.50)
-    etf_satellite_pool_name: Literal[
-        "P3_cross_equity", "P1_broad", "P2_sector", "P3_cross_asset", "P4_hybrid"
-    ] = "P3_cross_equity"
+    etf_satellite_pool_name: str = "P3_cross_equity"
     etf_satellite_score_method: Literal[
         "slope_r2", "sharpe", "sortino", "composite_20_60", "raw_momentum"
     ] = "slope_r2"
@@ -499,12 +499,38 @@ def load_infra_config(
 
 def export_config_json_schema() -> dict[str, Any]:
     """Export Pydantic JSON Schema + Chinese UI grouping metadata for Admin SchemaForm."""
+    strategy_schema = StrategyConfig.model_json_schema()
+    props = strategy_schema.get("properties")
+    if isinstance(props, dict):
+        try:
+            from etf_quant.engines import list_etf_engine_versions
+
+            if "etf_engine_version" in props:
+                props["etf_engine_version"]["enum"] = list_etf_engine_versions()
+        except Exception:
+            pass
+        try:
+            from etf_quant.config import load_etf_config
+
+            if "etf_satellite_pool_name" in props:
+                pool_names = list(load_etf_config().pools.keys())
+                if pool_names:
+                    props["etf_satellite_pool_name"]["enum"] = pool_names
+        except Exception:
+            if "etf_satellite_pool_name" in props:
+                props["etf_satellite_pool_name"]["enum"] = [
+                    "P3_cross_equity",
+                    "P1_broad",
+                    "P2_sector",
+                    "P3_cross_asset",
+                    "P4_hybrid",
+                ]
     return {
-        "schema_version": "v8",
+        "schema_version": "v9",
         "sections": {
             "strategy": {
                 "title": "策略与因子配置",
-                "json_schema": StrategyConfig.model_json_schema(),
+                "json_schema": strategy_schema,
             },
             "risk_profile": {
                 "title": "风控档位配置",
@@ -522,6 +548,7 @@ def export_config_json_schema() -> dict[str, Any]:
                         "id": "etf_allocation",
                         "title": "双引擎顶层配比 (Core / Satellite)",
                         "fields": [
+                            "etf_engine_version",
                             "etf_allocation_mode",
                             "etf_core_weight",
                             "etf_satellite_weight",
