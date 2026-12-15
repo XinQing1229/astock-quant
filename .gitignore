@@ -34,6 +34,7 @@ data/exports/
 data/snapshots/
 data/.daily_runner.lock
 data/*.lock
+data/etf_paper_ledger.json
 
 # Local configuration and secrets
 config/user.yaml
