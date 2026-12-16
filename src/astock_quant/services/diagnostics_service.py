@@ -346,9 +346,71 @@ class DiagnosticsAndDtoServiceMixin:
                 logger.warning("Failed to compute hard stops for live positions: %s", exc)
 
         total_eq = float(live_summary.total_equity or 0.0)
+
+        # Compute live daily PnL breakdown (account + per-holding) for front-desk display
+        all_pnl_codes = sorted(pos_codes | {tr.code for tr in trades_today})
+        prev_prices: dict[str, float] = {}
+        missing_prev_codes: list[str] = []
+        for code in all_pnl_codes:
+            sig = sig_map.get(code)
+            if sig is not None and float(sig.prev_close or 0.0) > 0.0:
+                prev_prices[code] = float(sig.prev_close)
+            else:
+                missing_prev_codes.append(code)
+        if missing_prev_codes:
+            try:
+                tail_map = self.db.get_tail_bars_batch_df(missing_prev_codes, limit=5)
+                for code, df_bars in tail_map.items():
+                    if df_bars is None or df_bars.empty:
+                        continue
+                    prev_rows = df_bars[df_bars["trade_date"].astype(str) < str(report.as_of_date)]
+                    if not prev_rows.empty:
+                        val = float(prev_rows.iloc[-1]["raw_close"])
+                        if val > 0.0:
+                            prev_prices[code] = val
+            except Exception as exc:
+                logger.warning("Failed to load prev_close bars for daily PnL: %s", exc)
+
+        live_daily_pnl = report.daily_pnl
+        try:
+            live_daily_pnl = self.ledger.compute_daily_pnl_breakdown(
+                account=report.account,
+                trade_date=report.as_of_date,
+                latest_prices=live_prices,
+                prev_prices=prev_prices,
+            )
+        except Exception as exc:
+            logger.warning("Failed to compute live daily PnL breakdown for FrontDecisionDTO: %s", exc)
+
+        pos_pnl_map = (
+            {pp.code: pp for pp in live_daily_pnl.positions}
+            if live_daily_pnl is not None
+            else {}
+        )
+        bought_gross_by_code: dict[str, float] = {}
+        for tr in trades_today:
+            if tr.side == OrderSide.BUY:
+                bought_gross_by_code[tr.code] = bought_gross_by_code.get(tr.code, 0.0) + float(tr.gross_amount)
+
+        def _holding_daily_pnl_fields(code: str) -> dict[str, float | None]:
+            pp = pos_pnl_map.get(code)
+            if pp is None:
+                return {"daily_pnl": None, "daily_pnl_pct": None, "prev_close": prev_prices.get(code)}
+            base_mv = float(pp.prev_shares) * float(pp.prev_close) + bought_gross_by_code.get(code, 0.0)
+            if base_mv > 0.0:
+                pct = round(float(pp.net_pnl) / base_mv, 6)
+            else:
+                pct = round(float(pp.daily_return), 6)
+            return {
+                "daily_pnl": round(float(pp.net_pnl), 2),
+                "daily_pnl_pct": pct,
+                "prev_close": round(float(pp.prev_close), 4) if pp.prev_close > 0 else None,
+            }
+
         holdings = [
             {
                 **p.model_dump(),
+                **_holding_daily_pnl_fields(p.code),
                 "protected_holding": p.code in protected_codes,
                 "signal_action": sig_map[p.code].action.value if p.code in sig_map else "",
                 "signal_score": sig_map[p.code].score if p.code in sig_map else 0.0,
@@ -406,6 +468,11 @@ class DiagnosticsAndDtoServiceMixin:
             except Exception as exc:
                 logger.debug("Failed to load ETF catch-up summary: %s", exc)
 
+        account_summary_dict = live_summary.model_dump(exclude={"positions"})
+        if live_daily_pnl is not None:
+            account_summary_dict["daily_pnl"] = round(float(live_daily_pnl.total_daily_pnl), 2)
+            account_summary_dict["daily_pnl_pct"] = round(float(live_daily_pnl.total_daily_return), 6)
+
         return FrontDecisionDTO(
             account=report.account,
             account_type=live_summary.account_type,
@@ -422,7 +489,7 @@ class DiagnosticsAndDtoServiceMixin:
             generated_at=report.generated_at,
             age_seconds=age_sec,
             is_intraday_preview=report.is_intraday_preview,
-            account_summary=live_summary.model_dump(exclude={"positions"}),
+            account_summary=account_summary_dict,
             market_regime=report.regime.model_dump(),
             dd_guard=report.drawdown_guard.model_dump() if report.drawdown_guard else None,
             pending_corporate_actions=list(report.pending_corporate_actions),
@@ -430,7 +497,7 @@ class DiagnosticsAndDtoServiceMixin:
             holdings=holdings,
             top_candidates=top_candidates,
             review_delta=report.review_delta.model_dump() if report.review_delta else None,
-            daily_pnl_breakdown=report.daily_pnl.model_dump() if report.daily_pnl else None,
+            daily_pnl_breakdown=live_daily_pnl.model_dump() if live_daily_pnl else None,
             conditional_orders=list(report.conditional_orders),
             catchup_summary=catchup_summary,
         )

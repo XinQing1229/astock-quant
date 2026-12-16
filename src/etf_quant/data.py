@@ -52,6 +52,9 @@ class MarketDataBundle:
     premium_rates: pd.DataFrame = field(default_factory=pd.DataFrame)
     raw_high: pd.DataFrame | None = None
     raw_low: pd.DataFrame | None = None
+    adj_open: pd.DataFrame | None = None
+    etf_share_change_pct: pd.DataFrame = field(default_factory=pd.DataFrame)
+    etf_iv_close: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     def __post_init__(self) -> None:
         self.dates: list[str] = [str(d) for d in self.adj_close.index.tolist()]
@@ -63,6 +66,14 @@ class MarketDataBundle:
         self._adj_close_np: np.ndarray = self.adj_close.to_numpy(dtype=np.float64, copy=False)
         self._adj_high_np: np.ndarray = self.adj_high.to_numpy(dtype=np.float64, copy=False)
         self._adj_low_np: np.ndarray = self.adj_low.to_numpy(dtype=np.float64, copy=False)
+        if self.adj_open is not None and not self.adj_open.empty:
+            adj_open_aligned = (
+                self.adj_open.reindex(index=self.adj_close.index, columns=self.codes)
+                .combine_first(self.adj_close)
+            )
+            self._adj_open_np: np.ndarray = adj_open_aligned.to_numpy(dtype=np.float64, copy=False)
+        else:
+            self._adj_open_np = self._adj_close_np
         self._raw_open_np: np.ndarray = self.raw_open.to_numpy(dtype=np.float64, copy=False)
         self._raw_close_np: np.ndarray = self.raw_close.to_numpy(dtype=np.float64, copy=False)
         self._raw_high_np: np.ndarray | None = (
@@ -104,6 +115,27 @@ class MarketDataBundle:
         ]
         self._clean_ca_amt_by_col: list[np.ndarray] = [
             np.ascontiguousarray(self._amount_np[notna_ca[:, j], j], dtype=np.float64)
+            for j in range(n_cols)
+        ]
+
+        notna_ohlc = (
+            notna_c
+            & np.isfinite(self._adj_open_np)
+            & np.isfinite(self._adj_high_np)
+            & np.isfinite(self._adj_low_np)
+            & (self._adj_close_np > 0.0)
+            & (self._adj_open_np > 0.0)
+            & (self._adj_high_np > 0.0)
+            & (self._adj_low_np > 0.0)
+        )
+        self._cum_notna_ohlc: np.ndarray = np.cumsum(notna_ohlc, axis=0, dtype=np.int32)
+        self._clean_ohlc_by_col: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = [
+            (
+                np.ascontiguousarray(self._adj_open_np[notna_ohlc[:, j], j], dtype=np.float64),
+                np.ascontiguousarray(self._adj_high_np[notna_ohlc[:, j], j], dtype=np.float64),
+                np.ascontiguousarray(self._adj_low_np[notna_ohlc[:, j], j], dtype=np.float64),
+                np.ascontiguousarray(self._adj_close_np[notna_ohlc[:, j], j], dtype=np.float64),
+            )
             for j in range(n_cols)
         ]
 
@@ -184,6 +216,17 @@ class MarketDataBundle:
             return None
         k = int(self._cum_notna_ca[date_idx, col_i])
         return self._clean_ca_close_by_col[col_i][:k], self._clean_ca_amt_by_col[col_i][:k]
+
+    def get_clean_ohlc_prefix(
+        self, date_idx: int, code: str
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+        """O(1) strictly causal prefix of positive finite adjusted (open, high, low, close)."""
+        col_i = self._code_to_idx.get(code)
+        if col_i is None or date_idx < 0 or date_idx >= len(self.dates):
+            return None
+        k = int(self._cum_notna_ohlc[date_idx, col_i])
+        o_arr, h_arr, l_arr, c_arr = self._clean_ohlc_by_col[col_i]
+        return o_arr[:k], h_arr[:k], l_arr[:k], c_arr[:k]
 
     def get_clean_rolling_vol_prefix(self, date_idx: int, code: str, vol_window: int) -> np.ndarray | None:
         """Return precomputed rolling std(ddof=1) of clean returns up to date_idx (exact pandas match)."""
@@ -281,6 +324,72 @@ class MarketDataBundle:
             return None
         return float(val)
 
+    def latest_share_change_pct(
+        self, date_idx: int, code: str, *, lag_days: int = 1
+    ) -> float | None:
+        """PIT-safe daily ETF share change rate (default lag_days=1 since exchange publishes T shares on T+1)."""
+        df = self.etf_share_change_pct
+        eff_idx = date_idx - max(0, int(lag_days))
+        if df.empty or eff_idx < 0 or eff_idx >= len(self.dates) or code not in df.columns:
+            return None
+        td = self.dates[eff_idx]
+        if td not in df.index:
+            return None
+        val = df.at[td, code]
+        return None if pd.isna(val) else float(val)
+
+    def latest_iv_close(self, date_idx: int, code: str) -> float | None:
+        """Strictly causal option implied volatility (QVIX) close available at `date_idx`."""
+        df = self.etf_iv_close
+        if df.empty or date_idx < 0 or date_idx >= len(self.dates) or code not in df.columns:
+            return None
+        td = self.dates[date_idx]
+        if td not in df.index:
+            return None
+        val = df.at[td, code]
+        return None if pd.isna(val) else float(val)
+
+    def latest_pit_premium_rate(
+        self,
+        date_idx: int,
+        code: str,
+        *,
+        qdii_codes: frozenset[str] = frozenset(
+            {"SH513100", "SZ159941", "SH513500", "SZ159655", "SH513180", "SH513010"}
+        ),
+        qdii_lag_days: int = 2,
+    ) -> float | None:
+        """PIT-safe historical NAV premium lookup (lags QDII NAV by `qdii_lag_days` to avoid timezone leakage)."""
+        lag = max(0, int(qdii_lag_days)) if code in qdii_codes else 0
+        eff_idx = date_idx - lag
+        if eff_idx < 0 or eff_idx >= len(self.dates):
+            return None
+        return self.latest_premium_rate(self.dates[eff_idx], code)
+
+
+DEFAULT_QDII_PREMIUM_CODES: frozenset[str] = frozenset(
+    {"SH513100", "SZ159941", "SH513500", "SZ159655", "SH513180", "SH513010"}
+)
+DEFAULT_US_TIMEZONE_IV_CODES: frozenset[str] = frozenset({"SH513500", "SH518880"})
+
+
+def _align_iv_series_causal(
+    obs_dates: np.ndarray,
+    obs_vals: np.ndarray,
+    target_dates: np.ndarray,
+    *,
+    strict_lt: bool,
+) -> np.ndarray:
+    """Strictly causal as-of alignment for daily IV series (`strict_lt=True` for US-close CBOE IV)."""
+    if len(obs_dates) == 0:
+        return np.full(len(target_dates), np.nan, dtype=np.float64)
+    side = "left" if strict_lt else "right"
+    pos = np.searchsorted(obs_dates, target_dates, side=side) - 1
+    out = np.full(len(target_dates), np.nan, dtype=np.float64)
+    valid = pos >= 0
+    out[valid] = obs_vals[pos[valid]]
+    return out
+
 
 def load_etf_data_from_sqlite(
     db_path: str | Path,
@@ -290,6 +399,9 @@ def load_etf_data_from_sqlite(
     warmup_calendar_days: int = 420,
     *,
     as_of_date: str | None = None,
+    pit_lag_nav_backfill: bool = True,
+    qdii_nav_lag_days: int = 2,
+    domestic_nav_lag_days: int = 1,
 ) -> MarketDataBundle:
     """只读加载指定 ETF 池的复权/未复权日线、除权除息与盘中 IOPV 溢价率。"""
     from astock_quant.core.query_semantics import validate_window_args
@@ -329,10 +441,12 @@ def load_etf_data_from_sqlite(
 
         bar_cols_info = {str(r[1]) for r in conn.execute("PRAGMA table_info(daily_bars)").fetchall()}
         has_raw_hl = "raw_high" in bar_cols_info and "raw_low" in bar_cols_info
+        has_adj_open = "adj_open" in bar_cols_info
         raw_hl_sql = ", raw_high, raw_low" if has_raw_hl else ""
+        adj_open_sql = ", adj_open" if has_adj_open else ""
         bars_df = pd.read_sql_query(
             f"""
-            SELECT code, trade_date, raw_open, raw_close{raw_hl_sql}, adj_high, adj_low, adj_close,
+            SELECT code, trade_date, raw_open, raw_close{raw_hl_sql}{adj_open_sql}, adj_high, adj_low, adj_close,
                    amount, COALESCE(is_suspended, 0) AS is_suspended
             FROM daily_bars
             WHERE {where_sql}
@@ -366,18 +480,24 @@ def load_etf_data_from_sqlite(
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         if "daily_etf_premium" in existing_tables and "intraday_snapshots" in existing_tables:
+            prem_cols_info = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(daily_etf_premium)").fetchall()
+            }
+            prem_src_sql = "COALESCE(source, 'intraday_rollup')" if "source" in prem_cols_info else "'intraday_rollup'"
             prem_df = pd.read_sql_query(
                 f"""
-                SELECT code, trade_date, premium_rate
+                SELECT code, trade_date, premium_rate, source, quote_time
                 FROM (
-                    SELECT code, trade_date, premium_rate,
+                    SELECT code, trade_date, premium_rate, source, quote_time,
                            ROW_NUMBER() OVER (PARTITION BY code, trade_date ORDER BY quote_time DESC, priority DESC) AS rn
                     FROM (
-                        SELECT code, trade_date, premium_rate, COALESCE(quote_time, '') AS quote_time, 2 AS priority
+                        SELECT code, trade_date, premium_rate, {prem_src_sql} AS source,
+                               COALESCE(quote_time, '') AS quote_time, 2 AS priority
                         FROM daily_etf_premium
                         WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
                         UNION ALL
-                        SELECT code, trade_date, premium_rate, COALESCE(quote_time, '') AS quote_time, 1 AS priority
+                        SELECT code, trade_date, premium_rate, 'intraday_snapshot' AS source,
+                               COALESCE(quote_time, '') AS quote_time, 1 AS priority
                         FROM intraday_snapshots
                         WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
                     )
@@ -388,9 +508,14 @@ def load_etf_data_from_sqlite(
                 params=[*unique_codes, *unique_codes],
             )
         elif "daily_etf_premium" in existing_tables:
+            prem_cols_info = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(daily_etf_premium)").fetchall()
+            }
+            prem_src_sql = "COALESCE(source, 'intraday_rollup')" if "source" in prem_cols_info else "'intraday_rollup'"
+            prem_qt_sql = "COALESCE(quote_time, '')" if "quote_time" in prem_cols_info else "''"
             prem_df = pd.read_sql_query(
                 f"""
-                SELECT code, trade_date, premium_rate
+                SELECT code, trade_date, premium_rate, {prem_src_sql} AS source, {prem_qt_sql} AS quote_time
                 FROM daily_etf_premium
                 WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
                 """,
@@ -400,9 +525,9 @@ def load_etf_data_from_sqlite(
         else:
             prem_df = pd.read_sql_query(
                 f"""
-                SELECT code, trade_date, premium_rate
+                SELECT code, trade_date, premium_rate, 'intraday_snapshot' AS source, quote_time
                 FROM (
-                    SELECT code, trade_date, premium_rate,
+                    SELECT code, trade_date, premium_rate, COALESCE(quote_time, '') AS quote_time,
                            ROW_NUMBER() OVER (PARTITION BY code, trade_date ORDER BY quote_time DESC, created_at DESC) AS rn
                     FROM intraday_snapshots
                     WHERE code IN ({placeholders}) AND premium_rate IS NOT NULL
@@ -412,6 +537,40 @@ def load_etf_data_from_sqlite(
                 conn,
                 params=list(unique_codes),
             )
+
+        if "daily_etf_shares" in existing_tables:
+            shares_df = pd.read_sql_query(
+                f"""
+                SELECT code, trade_date, share_change_pct
+                FROM daily_etf_shares
+                WHERE code IN ({placeholders}) AND share_change_pct IS NOT NULL
+                ORDER BY trade_date ASC, code ASC
+                """,
+                conn,
+                params=list(unique_codes),
+            )
+        else:
+            shares_df = pd.DataFrame()
+
+        if "daily_etf_iv" in existing_tables:
+            iv_cols_info = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(daily_etf_iv)").fetchall()
+            }
+            iv_src_sql = "COALESCE(source, 'akshare_qvix')" if "source" in iv_cols_info else "'akshare_qvix'"
+            iv_query_codes = list(dict.fromkeys([*unique_codes, "SH510300", "SH510050"]))
+            iv_ph = ",".join("?" for _ in iv_query_codes)
+            iv_df = pd.read_sql_query(
+                f"""
+                SELECT code, trade_date, iv_close, {iv_src_sql} AS source
+                FROM daily_etf_iv
+                WHERE code IN ({iv_ph}) AND iv_close IS NOT NULL
+                ORDER BY trade_date ASC, code ASC
+                """,
+                conn,
+                params=iv_query_codes,
+            )
+        else:
+            iv_df = pd.DataFrame()
     finally:
         conn.close()
 
@@ -425,6 +584,7 @@ def load_etf_data_from_sqlite(
     adj_close = _pivot("adj_close")
     adj_high = _pivot("adj_high")
     adj_low = _pivot("adj_low")
+    adj_open = _pivot("adj_open") if has_adj_open and "adj_open" in bars_df.columns else None
     raw_open = _pivot("raw_open")
     raw_close = _pivot("raw_close")
     raw_high = _pivot("raw_high") if has_raw_hl and "raw_high" in bars_df.columns else None
@@ -432,9 +592,11 @@ def load_etf_data_from_sqlite(
     amount = _pivot("amount", fill_value=0.0)
     is_suspended = _pivot("is_suspended", fill_value=0.0).astype(int)
 
-    # Fallback: if adj_high/adj_low are missing on some rows, approximate safely with adj_close
+    # Fallback: if adj_high/adj_low/adj_open are missing on some rows, approximate safely with adj_close
     adj_high = adj_high.combine_first(adj_close)
     adj_low = adj_low.combine_first(adj_close)
+    if adj_open is not None:
+        adj_open = adj_open.combine_first(adj_close)
 
     corporate_actions: dict[str, dict[str, CorporateActionEvent]] = {}
     for row in ca_df.itertuples(index=False):
@@ -447,13 +609,104 @@ def load_etf_data_from_sqlite(
         corporate_actions.setdefault(ev.code, {})[ev.ex_date] = ev
 
     if not prem_df.empty:
-        premium_rates = (
-            prem_df.pivot(index="trade_date", columns="code", values="premium_rate")
+        if pit_lag_nav_backfill and "source" in prem_df.columns:
+            # Post-close official NAV backfill rows carry source='nav_backfill' and quote_time <= '00:00:00'
+            # (live intraday / 15:00 IOPV captures remain 0-lag and take precedence over shifted backfill)
+            qt_ser = (
+                prem_df["quote_time"].fillna("").astype(str)
+                if "quote_time" in prem_df.columns
+                else pd.Series("", index=prem_df.index)
+            )
+            backfill_mask = (prem_df["source"].astype(str) == "nav_backfill") & (qt_ser <= "00:00:00")
+            live_df = prem_df[~backfill_mask]
+            backfill_df = prem_df[backfill_mask]
+
+            if not live_df.empty:
+                live_piv = (
+                    live_df.pivot(index="trade_date", columns="code", values="premium_rate")
+                    .reindex(index=adj_close.index, columns=unique_codes)
+                    .astype(float)
+                )
+            else:
+                live_piv = pd.DataFrame(
+                    np.nan, index=adj_close.index, columns=unique_codes, dtype=float
+                )
+
+            if not backfill_df.empty:
+                bf_piv = (
+                    backfill_df.pivot(index="trade_date", columns="code", values="premium_rate")
+                    .reindex(index=adj_close.index, columns=unique_codes)
+                    .astype(float)
+                )
+                for col in bf_piv.columns:
+                    lag_n = (
+                        max(0, int(qdii_nav_lag_days))
+                        if col in DEFAULT_QDII_PREMIUM_CODES
+                        else max(0, int(domestic_nav_lag_days))
+                    )
+                    if lag_n > 0:
+                        bf_piv[col] = bf_piv[col].shift(lag_n)
+                premium_rates = live_piv.combine_first(bf_piv)
+            else:
+                premium_rates = live_piv
+        else:
+            premium_rates = (
+                prem_df.pivot(index="trade_date", columns="code", values="premium_rate")
+                .reindex(index=adj_close.index, columns=unique_codes)
+                .astype(float)
+            )
+    else:
+        premium_rates = pd.DataFrame(
+            np.nan, index=adj_close.index, columns=unique_codes, dtype=float
+        )
+
+    if not shares_df.empty:
+        etf_share_change_pct = (
+            shares_df.pivot(index="trade_date", columns="code", values="share_change_pct")
             .reindex(index=adj_close.index, columns=unique_codes)
             .astype(float)
         )
     else:
-        premium_rates = pd.DataFrame(
+        etf_share_change_pct = pd.DataFrame(
+            np.nan, index=adj_close.index, columns=unique_codes, dtype=float
+        )
+
+    if not iv_df.empty:
+        target_dates_np = adj_close.index.astype(str).to_numpy(dtype=str)
+        aligned_iv: dict[str, np.ndarray] = {}
+        for code_key, grp in iv_df.groupby("code", sort=False):
+            c_str = str(code_key)
+            g = grp.sort_values("trade_date")
+            src_set = set(g["source"].astype(str).tolist()) if "source" in g.columns else set()
+            is_us_tz = (c_str in DEFAULT_US_TIMEZONE_IV_CODES) or ("cboe_iv_csv" in src_set)
+            aligned_iv[c_str] = _align_iv_series_causal(
+                g["trade_date"].astype(str).to_numpy(dtype=str),
+                g["iv_close"].to_numpy(dtype=np.float64),
+                target_dates_np,
+                strict_lt=is_us_tz,
+            )
+
+        # Domestic dividend ETF proxy: inherit contemporaneous A-share broad iVIX (300ETF preferred, else 50ETF)
+        if "SH510880" in unique_codes and "SH510880" not in aligned_iv:
+            iv300 = aligned_iv.get("SH510300")
+            iv50 = aligned_iv.get("SH510050")
+            if iv300 is not None and iv50 is not None:
+                aligned_iv["SH510880"] = np.where(np.isfinite(iv300), iv300, iv50)
+            elif iv300 is not None:
+                aligned_iv["SH510880"] = iv300.copy()
+            elif iv50 is not None:
+                aligned_iv["SH510880"] = iv50.copy()
+
+        etf_iv_close = pd.DataFrame(
+            {
+                c: aligned_iv.get(c, np.full(len(target_dates_np), np.nan, dtype=np.float64))
+                for c in unique_codes
+            },
+            index=adj_close.index,
+            dtype=float,
+        )
+    else:
+        etf_iv_close = pd.DataFrame(
             np.nan, index=adj_close.index, columns=unique_codes, dtype=float
         )
 
@@ -469,6 +722,9 @@ def load_etf_data_from_sqlite(
         premium_rates=premium_rates,
         raw_high=raw_high,
         raw_low=raw_low,
+        adj_open=adj_open,
+        etf_share_change_pct=etf_share_change_pct,
+        etf_iv_close=etf_iv_close,
     )
 
 
@@ -487,6 +743,7 @@ def splice_index_history(
     adj_close = bundle.adj_close.copy()
     adj_high = bundle.adj_high.copy()
     adj_low = bundle.adj_low.copy()
+    adj_open = bundle.adj_open.copy() if bundle.adj_open is not None else bundle.adj_close.copy()
     raw_open = bundle.raw_open.copy()
     raw_close = bundle.raw_close.copy()
     amount = bundle.amount.copy()
@@ -549,6 +806,7 @@ def splice_index_history(
             adj_close.iat[i, adj_close.columns.get_loc(etf_code)] = cur_ac
             adj_high.iat[i, adj_high.columns.get_loc(etf_code)] = cur_ac
             adj_low.iat[i, adj_low.columns.get_loc(etf_code)] = cur_ac
+            adj_open.iat[i, adj_open.columns.get_loc(etf_code)] = cur_ac
             raw_open.iat[i, raw_open.columns.get_loc(etf_code)] = cur_rc
             raw_close.iat[i, raw_close.columns.get_loc(etf_code)] = cur_rc
             amount.iat[i, amount.columns.get_loc(etf_code)] = 1e8
@@ -573,6 +831,7 @@ def splice_index_history(
             adj_close.iat[i, adj_close.columns.get_loc(etf_code)] = cur_ac
             adj_high.iat[i, adj_high.columns.get_loc(etf_code)] = cur_ac
             adj_low.iat[i, adj_low.columns.get_loc(etf_code)] = cur_ac
+            adj_open.iat[i, adj_open.columns.get_loc(etf_code)] = cur_ac
             raw_open.iat[i, raw_open.columns.get_loc(etf_code)] = cur_rc
             raw_close.iat[i, raw_close.columns.get_loc(etf_code)] = cur_rc
             amount.iat[i, amount.columns.get_loc(etf_code)] = 5e8
@@ -588,6 +847,11 @@ def splice_index_history(
         is_suspended=is_suspended,
         corporate_actions=bundle.corporate_actions,
         premium_rates=bundle.premium_rates,
+        raw_high=bundle.raw_high,
+        raw_low=bundle.raw_low,
+        adj_open=adj_open,
+        etf_share_change_pct=bundle.etf_share_change_pct,
+        etf_iv_close=bundle.etf_iv_close,
     )
 
 

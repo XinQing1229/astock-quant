@@ -380,6 +380,58 @@ class MarketDataServiceMixin:
                 logger.warning("Post-sync ANALYZE skipped: %s", exc)
         return counts, dict(self.market_data.last_sync_errors)
 
+    def sync_etf_orthogonal_daily(
+        self,
+        *,
+        trade_date: str | None = None,
+        codes: list[str] | None = None,
+        ak_module: Any | None = None,
+    ) -> dict[str, object]:
+        """Incremental post-close sync of daily ETF shares & option QVIX (skips offline stock-only DBs)."""
+        from astock_quant.data.etf_orthogonal import sync_etf_orthogonal_data
+        from etf_quant.config import load_etf_config
+        from etf_quant.data import collect_all_pool_codes
+
+        if codes:
+            candidate_codes = list(dict.fromkeys(codes))
+        else:
+            try:
+                candidate_codes = collect_all_pool_codes(load_etf_config())
+            except Exception as exc:
+                logger.debug("ETF orthogonal daily sync skipped (config load): %s", exc)
+                return {"skipped": True, "shares_written": 0, "iv_written": 0, "errors": []}
+
+        if not candidate_codes:
+            return {"skipped": True, "shares_written": 0, "iv_written": 0, "errors": []}
+
+        # Guard: only run when at least one configured ETF actually exists in local daily_bars
+        with self.db._read_conn() as conn:
+            ph = ",".join("?" for _ in candidate_codes)
+            present_rows = conn.execute(
+                f"SELECT DISTINCT code FROM daily_bars WHERE code IN ({ph})",
+                candidate_codes,
+            ).fetchall()
+        present_codes = [str(r["code"]) for r in present_rows]
+        if not present_codes:
+            return {"skipped": True, "shares_written": 0, "iv_written": 0, "errors": []}
+
+        summary = sync_etf_orthogonal_data(
+            self.db,
+            present_codes,
+            sync_nav_premium=False,
+            sync_shares=True,
+            sync_qvix=True,
+            latest_trade_date=trade_date,
+            ak_module=ak_module,
+        )
+        return {
+            "skipped": False,
+            "codes_count": len(present_codes),
+            "shares_written": summary.shares_written,
+            "iv_written": summary.iv_written,
+            "errors": list(summary.errors),
+        }
+
     def resolve_expected_close_date(
         self,
         reference_dt: datetime | None = None,

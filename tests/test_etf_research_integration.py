@@ -23,12 +23,14 @@ def _seed_synthetic_etf_db(db_path: Path, n_days: int = 380) -> QuantDB:
     codes_drift = {
         "SH510880": (3.0, 0.0005, 0.009),
         "SH513500": (1.8, 0.0006, 0.011),
+        "SZ159655": (1.5, 0.0006, 0.011),
         "SH518880": (4.5, 0.0004, 0.008),
         "SH510300": (4.0, 0.0002, 0.013),
         "SZ159915": (2.2, 0.0003, 0.017),
         "SH512100": (2.5, 0.0003, 0.016),
         "SH588000": (1.1, 0.0004, 0.019),
         "SH513100": (1.4, 0.0007, 0.015),
+        "SZ159941": (1.2, 0.0007, 0.015),
         "SH513180": (0.7, 0.0002, 0.020),
         "SH513010": (0.75, 0.0002, 0.019),
     }
@@ -228,6 +230,7 @@ def test_etf_release_yaml_snapshot_and_engine_version_isolation(tmp_path: Path) 
     from etf_quant.engines import (
         ETF_ENGINE_REGISTRY,
         DualEngineCombiner,
+        EwmaYzDualEngineCombiner,
         create_etf_combiner,
         register_etf_engine,
     )
@@ -244,7 +247,7 @@ def test_etf_release_yaml_snapshot_and_engine_version_isolation(tmp_path: Path) 
         repo.bootstrap_initial_release()
         rel_v16 = repo.ensure_strategy_line("etf_rotation")
         assert rel_v16 is not None
-        assert rel_v16.strategy_json["etf_engine_version"] == "v1.6"
+        assert rel_v16.strategy_json["etf_engine_version"] == "v1.7"
         assert isinstance(rel_v16.strategy_json["etf_config_snapshot"], dict)
 
         # Build a mutated v1.7 YAML with different core overseas asset, custom pool, fallback, and engine_version
@@ -292,11 +295,12 @@ def test_etf_release_yaml_snapshot_and_engine_version_isolation(tmp_path: Path) 
         cfg_v16 = build_etf_config_from_app_config(svc_v16.config, db_path=str(db.db_path))
         cfg_v17 = build_etf_config_from_app_config(svc_v17.config, db_path=str(db.db_path))
 
-        # v1.6 account stays frozen on original snapshot
+        # Base release account stays frozen on original snapshot (v1.7 production combiner)
         assert cfg_v16.core.overseas_code == "SH513500"
         assert cfg_v16.satellite.pool_name == "P3_cross_equity"
-        assert cfg_v16.fallback_code("SH513100") == "SH513500"
-        assert type(create_etf_combiner(cfg_v16)) is DualEngineCombiner
+        assert cfg_v16.fallback_code("SH513100") == "SZ159941"
+        assert cfg_v16.fallback_code("SH513500") == "SZ159655"
+        assert type(create_etf_combiner(cfg_v16)) is EwmaYzDualEngineCombiner
 
         # v1.7 account runs new YAML snapshot + v1.7-test combiner subclass
         assert cfg_v17.core.overseas_code == "SH513100"
@@ -320,3 +324,58 @@ def test_etf_release_yaml_snapshot_and_engine_version_isolation(tmp_path: Path) 
             )
     finally:
         ETF_ENGINE_REGISTRY.pop("v1.7-test", None)
+
+
+def test_strategy_labels_decoupled_and_unpinned_paper_follows_new_release(tmp_path):
+    """Strategy display names stay version-free, and unpinned paper accounts auto-follow new releases."""
+    import re
+
+    from astock_quant.config import AppConfig, FeeConfig
+    from astock_quant.service import QuantService
+    from astock_quant.storage.db import QuantDB
+    from astock_quant.storage.releases import ReleaseRepository
+    from astock_quant.strategy.models import ALPHA_MODEL_REGISTRY
+    from astock_quant.strategy.plugin import get_strategy_plugin
+
+    plugin = get_strategy_plugin("etf_rotation")
+    spec = ALPHA_MODEL_REGISTRY.get_spec("etf_rotation")
+    assert not re.search(r"v\d+\.\d+", plugin.display_name, re.IGNORECASE)
+    assert not re.search(r"v\d+\.\d+", spec.label, re.IGNORECASE)
+
+    db = QuantDB(tmp_path / "follow_latest.db")
+    app_cfg = AppConfig()
+    app_cfg.database.path = str(db.db_path)
+    repo = ReleaseRepository(db)
+    repo.bootstrap_initial_release()
+    rel_1 = repo.get_active_release(strategy_key="etf_rotation")
+
+    db.ensure_account(
+        account="paper",
+        label="ETF轮动模拟盘",
+        initial_capital=100000.0,
+        fees=FeeConfig(),
+        strategy_key="etf_rotation",
+        release_id=None,
+    )
+    svc = QuantService.for_account(db, app_cfg, account="paper")
+    meta_before = next(m for m in svc.list_account_metas() if m.account == "paper")
+    assert meta_before.label == "ETF轮动模拟盘"
+    assert meta_before.release_id is None
+    assert meta_before.resolved_release_id == rel_1.release_id
+    assert meta_before.resolved_version_tag == rel_1.version_tag
+
+    draft = repo.get_draft(strategy_key="etf_rotation")
+    rel_2 = repo.publish_draft(
+        note="test follow-latest upgrade",
+        expected_revision=draft.revision,
+        strategy_key="etf_rotation",
+    )
+    assert rel_2.release_id != rel_1.release_id
+    assert rel_2.version_tag != rel_1.version_tag
+
+    meta_after = next(m for m in svc.list_account_metas() if m.account == "paper")
+    assert meta_after.label == "ETF轮动模拟盘"
+    assert meta_after.release_id is None
+    assert meta_after.resolved_release_id == rel_2.release_id
+    assert meta_after.resolved_version_tag == rel_2.version_tag
+

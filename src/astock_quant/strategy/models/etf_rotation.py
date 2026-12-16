@@ -1,4 +1,4 @@
-"""ETF 轮动与大类资产配置策略 (v1.6.0-aggressive) 插件注册。"""
+"""ETF 轮动与大类资产配置策略插件注册。"""
 
 from __future__ import annotations
 
@@ -15,15 +15,15 @@ from astock_quant.strategy.models.base import (
     register_alpha_model,
 )
 
-ETF_ROTATION_VERSION = "v1.6.0-aggressive"
+ETF_ROTATION_VERSION = "v1.7.0-aggressive"
 
 
 @register_alpha_model(
     AlphaModelSpec(
         name="etf_rotation",
-        label=f"ETF轮动大类配置 ({ETF_ROTATION_VERSION})",
+        label="ETF轮动大类配置",
         description=(
-            "双引擎 0 重叠 ETF 独立量化策略（进取复利版）：Core 75%（红利+标普500+黄金，60日方差倒数+50%上限，月频3%死区）"
+            "双引擎 0 重叠 ETF 独立量化策略：Core 75%（红利+标普500+黄金，快慢EWMA Yang-Zhang 15/60方差倒数+50%上限，月频4%动态死区）"
             " + Satellite 25%（中美港6只高弹性纯权益，20日斜率×R²+20%量价协同，MA30趋势过滤，周频Top1进1出2，纯现金避险）"
         ),
         supports_factor_lab=False,

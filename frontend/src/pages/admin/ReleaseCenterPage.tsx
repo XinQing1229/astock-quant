@@ -328,7 +328,7 @@ export const ReleaseCenterPage: React.FC = () => {
           const allocMode = String(ws.strategyLocal.etf_allocation_mode ?? "static");
           const sumPct = Math.round((cw + sw) * 1000) / 10;
           const presets = [
-            { label: "75/25 (v1.6当前)", mode: "static", cw: 0.75, sw: 0.25 },
+            { label: "75/25 (当前默认)", mode: "static", cw: 0.75, sw: 0.25 },
             { label: "70/30 (稳健)", mode: "static", cw: 0.7, sw: 0.3 },
             { label: "80/20 (高夏普)", mode: "static", cw: 0.8, sw: 0.2 },
             { label: "60/40 (v1.5经典)", mode: "static", cw: 0.6, sw: 0.4 },

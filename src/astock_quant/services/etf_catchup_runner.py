@@ -619,6 +619,7 @@ def run_etf_catchup(
                     current_drawdown=cur_dd,
                     force=is_initial,
                     live_mode=True,
+                    current_equity=float(summary.total_equity),
                 )
                 if _has_material_rebalance_delta(etf_cfg, pos_map, dec.target_weights, float(summary.total_equity), close_prices):
                     trig = "initial_build" if is_initial else ("core_monthly" if is_core_sched else "sat_weekly")
@@ -690,6 +691,7 @@ def run_etf_catchup(
                     current_drawdown=0.0,
                     force=True,
                     live_mode=True,
+                    current_equity=float(summary.total_equity),
                 )
                 if _has_material_rebalance_delta(etf_cfg, {}, dec.target_weights, float(summary.total_equity), close_prices):
                     pending_plan = _build_pending_plan_payload(
@@ -798,6 +800,7 @@ def run_etf_catchup(
                 current_drawdown=cur_dd,
                 force=is_initial,
                 live_mode=True,
+                current_equity=equity_close,
             )
             has_prem_rotate = any(ev.startswith("premium_rotate_holding(") for ev in dec.premium_events)
 

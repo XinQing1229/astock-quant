@@ -53,7 +53,9 @@ def _make_synthetic_bundle(
         "SH510880",
         "SZ159915",
         "SH513100",
+        "SZ159941",
         "SH513500",
+        "SZ159655",
         "SH518880",
         "SH511010",
         "SH511360",
@@ -66,7 +68,9 @@ def _make_synthetic_bundle(
         "SH510880": (0.0003, 0.008, 3.0),
         "SZ159915": (0.0004, 0.016, 2.5),
         "SH513100": (0.0007, 0.012, 1.5),
+        "SZ159941": (0.0007, 0.012, 1.3),
         "SH513500": (0.0005, 0.010, 1.8),
+        "SZ159655": (0.0005, 0.010, 1.5),
         "SH518880": (0.0004, 0.007, 5.0),
         "SH511010": (0.00015, 0.002, 100.0),
         "SH511360": (0.00008, 0.0003, 100.0),
@@ -254,15 +258,15 @@ def test_premium_gate_reroutes_to_fallback() -> None:
     cfg, bundle = _make_synthetic_bundle(n_days=160, seed=5)
     idx = 130
     tdate = bundle.dates[idx]
-    # Core holds SH513500; force 6% premium while fallback SH513100 has 0.5% premium
+    # Core holds SH513500; force 6% premium while same-index fallback SZ159655 has 0.5% premium
     bundle.premium_rates.loc[tdate, "SH513500"] = 0.06
-    bundle.premium_rates.loc[tdate, "SH513100"] = 0.005
+    bundle.premium_rates.loc[tdate, "SZ159655"] = 0.005
 
     combiner = DualEngineCombiner(cfg)
     dec = combiner.step(bundle, date_idx=idx, current_weights={}, force=True)
     assert "SH513500" not in dec.target_weights
-    assert dec.target_weights.get("SH513100", 0.0) > 0.0
-    assert any("premium_reroute(SH513500" in ev for ev in dec.premium_events)
+    assert dec.target_weights.get("SZ159655", 0.0) > 0.0
+    assert any("premium_reroute(SH513500" in ev and "-> SZ159655" in ev for ev in dec.premium_events)
 
 
 def test_four_pools_and_daily_trigger_and_signal_plan() -> None:
@@ -286,11 +290,19 @@ def test_four_pools_and_daily_trigger_and_signal_plan() -> None:
     res_daily = run_backtest(c_daily, bundle)
     assert all(t.shares % 100 == 0 for t in res_daily.trades)
 
-    # Live signal plan generation produces valid 100-share orders
+    # Live signal plan generation produces valid 100-share orders and 1,000-RMB repo guidance
     plan = generate_rebalance_plan(cfg, bundle, current_positions={}, cash=100000.0)
     assert plan.total_equity == pytest.approx(100000.0)
     assert len(plan.orders) > 0
     assert all(o.delta_shares % 100 == 0 for o in plan.orders)
+    assert plan.projected_idle_cash >= 0.0
+    assert plan.repo_investable_cash >= 0.0
+    assert int(plan.repo_investable_cash) % 1000 == 0
+
+    from etf_quant.signal import compute_idle_cash_repo_amount
+
+    assert compute_idle_cash_repo_amount(23655.09, 100000.0, cash_buffer_ratio=0.005) == pytest.approx(23000.0)
+    assert compute_idle_cash_repo_amount(1200.0, 100000.0, cash_buffer_ratio=0.005) == pytest.approx(0.0)
 
 
 def test_all_ablation_ids_registered() -> None:
@@ -357,9 +369,9 @@ def test_e10_holding_high_premium_active_rotation() -> None:
     cfg, bundle = _make_synthetic_bundle(n_days=160, seed=5)
     idx = 130
     tdate = bundle.dates[idx]
-    # Existing Core holding SH513500 spikes to 9% premium (> 8% rotate threshold), fallback SH513100 is 0.5%
+    # Existing Core holding SH513500 spikes to 9% premium (> 8% rotate threshold), same-index fallback SZ159655 is 0.5%
     bundle.premium_rates.loc[tdate, "SH513500"] = 0.09
-    bundle.premium_rates.loc[tdate, "SH513100"] = 0.005
+    bundle.premium_rates.loc[tdate, "SZ159655"] = 0.005
 
     combiner = DualEngineCombiner(cfg)
     dec = combiner.step(
@@ -369,8 +381,102 @@ def test_e10_holding_high_premium_active_rotation() -> None:
         force=True,
     )
     assert "SH513500" not in dec.target_weights
-    assert dec.target_weights.get("SH513100", 0.0) > 0.0
-    assert any("premium_rotate_holding(SH513500" in ev for ev in dec.premium_events)
+    assert dec.target_weights.get("SZ159655", 0.0) > 0.0
+    assert any("premium_rotate_holding(SH513500" in ev and "-> SZ159655" in ev for ev in dec.premium_events)
+
+
+def test_core_dynamic_effective_deadband_aligns_with_min_trade_amount() -> None:
+    from etf_quant.engines import create_etf_combiner
+
+    cfg, bundle = _make_synthetic_bundle(n_days=180, seed=17)
+    cfg.meta.engine_version = "v1.7"
+    cfg.core.drift_deadband = 0.04
+    cfg.portfolio.core_weight = 0.75
+    cfg.portfolio.satellite_weight = 0.25
+    cfg.portfolio.min_trade_amount = 3000.0
+
+    # Find a month-end index >= 100
+    me_indices = [i for i in range(100, len(bundle.dates) - 1) if bundle.is_period_end(i, "monthly")]
+    assert len(me_indices) >= 2
+    idx0, idx1 = me_indices[0], me_indices[1]
+
+    comb = create_etf_combiner(cfg)
+    dec0 = comb.step(bundle, date_idx=idx0, current_weights={}, force=True, current_equity=100000.0)
+    assert dec0.core_decision.rebalanced is True
+
+    # Probe target weights at idx1 by calling forced on a clone
+    comb_probe = create_etf_combiner(cfg)
+    dec_probe = comb_probe.step(bundle, date_idx=idx1, current_weights={}, force=True, current_equity=100000.0)
+    tgt_core = dict(dec_probe.core_decision.weights)
+    assert len(tgt_core) == 3
+
+    # Construct current_weights with exact 5.0% Core-internal drift (between 4% static deadband and 6.67% dynamic floor at 60k equity)
+    codes = list(tgt_core.keys())
+    drifted_core = dict(tgt_core)
+    drifted_core[codes[0]] = max(0.0, drifted_core[codes[0]] - 0.05)
+    drifted_core[codes[1]] = drifted_core[codes[1]] + 0.05
+    cur_w_account = {c: 0.75 * w for c, w in drifted_core.items()}
+
+    # At 60k equity: core_budget = 45k -> min_trade/core_budget = 6.67% > 5.0% drift -> must skip rebalance!
+    dec_small = comb.step(bundle, date_idx=idx1, current_weights=cur_w_account, force=False, current_equity=60000.0)
+    assert dec_small.core_decision.rebalanced is False
+    assert dec_small.core_decision.reason.startswith("within_deadband(")
+    assert dec_small.core_decision.diagnostics["effective_deadband"] == pytest.approx(3000.0 / 45000.0, abs=1e-6)
+
+    # At 500k equity: core_budget = 375k -> dynamic floor = 0.8% < 4% static deadband < 5.0% drift -> must rebalance!
+    dec_large = comb.step(bundle, date_idx=idx1, current_weights=cur_w_account, force=False, current_equity=500000.0)
+    assert dec_large.core_decision.rebalanced is True
+
+
+def test_e10_same_index_fallbacks_preserve_zero_overlap_and_single_etf_cap() -> None:
+    cfg, bundle = _make_synthetic_bundle(n_days=160, seed=23)
+    assert cfg.fallback_code("SH513100") == "SZ159941"
+    assert cfg.fallback_code("SZ159941") == "SH513100"
+    assert cfg.fallback_code("SH513500") == "SZ159655"
+    assert cfg.fallback_code("SZ159655") == "SH513500"
+
+    idx = 130
+    tdate = bundle.dates[idx]
+    # Simulate BOTH Core holding SH513500 and Satellite picking SH513100 while SH513100 has 6% premium
+    bundle.premium_rates.loc[tdate, "SH513100"] = 0.06
+    bundle.premium_rates.loc[tdate, "SZ159941"] = 0.005
+    bundle.premium_rates.loc[tdate, "SH513500"] = 0.005
+
+    combiner = DualEngineCombiner(cfg)
+    merged, events = combiner._apply_premium_gate(
+        bundle,
+        date_idx=idx,
+        target_weights={"SH513500": 0.30, "SH513100": 0.25, "SH510880": 0.25, "SH518880": 0.20},
+        current_weights={"SH513500": 0.30, "SH510880": 0.25, "SH518880": 0.20},
+    )
+    # SH513100 reroutes to same-index SZ159941 and NEVER stacks onto Core's SH513500
+    assert merged.get("SH513500", 0.0) == pytest.approx(0.30)
+    assert merged.get("SZ159941", 0.0) == pytest.approx(0.25)
+    assert "SH513100" not in merged
+    # Next day, if SZ159941 is already held and SH513100 premium dips to 2.5%, stay consolidated in SZ159941 (no ping-pong)
+    bundle.premium_rates.loc[tdate, "SH513100"] = 0.025
+    bundle.premium_rates.loc[tdate, "SZ159941"] = 0.015
+    merged2, events2 = combiner._apply_premium_gate(
+        bundle,
+        date_idx=idx,
+        target_weights={"SH513500": 0.30, "SH513100": 0.25, "SH510880": 0.25, "SH518880": 0.20},
+        current_weights={"SH513500": 0.30, "SZ159941": 0.25, "SH510880": 0.25, "SH518880": 0.20},
+    )
+    assert merged2.get("SZ159941", 0.0) == pytest.approx(0.25)
+    assert "SH513100" not in merged2
+    assert events2 == []
+
+    # Only if held fallback SZ159941 itself spikes > 8% while SH513100 is <= 3%, rotate back to SH513100
+    bundle.premium_rates.loc[tdate, "SZ159941"] = 0.095
+    merged3, events3 = combiner._apply_premium_gate(
+        bundle,
+        date_idx=idx,
+        target_weights={"SH513500": 0.30, "SH513100": 0.25, "SH510880": 0.25, "SH518880": 0.20},
+        current_weights={"SH513500": 0.30, "SZ159941": 0.25, "SH510880": 0.25, "SH518880": 0.20},
+    )
+    assert merged3.get("SH513100", 0.0) == pytest.approx(0.25)
+    assert "SZ159941" not in merged3
+    assert any("premium_rotate_holding(SZ159941" in ev and "-> SH513100" in ev for ev in events3)
 
 
 def test_e12_same_close_and_idle_cash_yield_and_cash_defensive() -> None:
@@ -454,3 +560,90 @@ def test_caliber_b_index_splicing_preserves_post_listing_prices() -> None:
     post_orig = data.adj_close.loc[first_valid_1000:, "SH512100"]
     post_spliced = spliced.adj_close.loc[first_valid_1000:, "SH512100"]
     pd.testing.assert_series_equal(post_orig, post_spliced)
+
+
+def test_ewma_yz_indicators_and_v17_no_lookahead() -> None:
+    from etf_quant.engines import create_etf_combiner, list_etf_engine_versions
+    from etf_quant.indicators import ewma_volatility_arr, ewma_yang_zhang_volatility_arr
+
+    versions = list_etf_engine_versions()
+    assert "v1.6" in versions and "v1.7" in versions
+
+    # Verify EWMA Yang-Zhang strictly increases when overnight gaps widen
+    n = 120
+    rng = np.random.default_rng(42)
+    base_rets = rng.normal(0.0003, 0.008, size=n)
+    c = 100.0 * np.cumprod(1.0 + base_rets)
+    o_calm = np.r_[c[0], c[:-1] * (1.0 + rng.normal(0.0, 0.001, size=n - 1))]
+    o_gappy = np.r_[c[0], c[:-1] * (1.0 + rng.normal(0.0, 0.015, size=n - 1))]
+    h_calm = np.maximum(o_calm, c) * 1.004
+    l_calm = np.minimum(o_calm, c) * 0.996
+    h_gappy = np.maximum(o_gappy, c) * 1.004
+    l_gappy = np.minimum(o_gappy, c) * 0.996
+
+    v_ewma = ewma_volatility_arr(c, halflife=15.0, min_window=60)
+    v_calm = ewma_yang_zhang_volatility_arr(o_calm, h_calm, l_calm, c, halflife=15.0, min_window=60)
+    v_gappy = ewma_yang_zhang_volatility_arr(o_gappy, h_gappy, l_gappy, c, halflife=15.0, min_window=60)
+    assert v_ewma is not None and v_ewma > 0.0
+    assert v_calm is not None and v_gappy is not None
+    assert v_gappy > v_calm * 1.4
+
+    # Strict no-lookahead test for v1.7 engine
+    cfg, bundle = _make_synthetic_bundle(n_days=220, seed=19)
+    cfg.meta.engine_version = "v1.7"
+    comb = create_etf_combiner(cfg)
+    assert comb.__class__.__name__ == "EwmaYzDualEngineCombiner"
+
+    check_idx = 160
+    dec_orig = comb.step(bundle, check_idx, force=True)
+
+    # Perturb future bars strictly after check_idx (keep adj_open identical on <= check_idx)
+    mod_close = bundle.adj_close.copy()
+    mod_high = bundle.adj_high.copy()
+    mod_low = bundle.adj_low.copy()
+    mod_open = bundle.adj_close.copy()
+    mod_close.iloc[check_idx + 1 :] *= 2.5
+    mod_high.iloc[check_idx + 1 :] *= 2.8
+    mod_low.iloc[check_idx + 1 :] *= 0.4
+    mod_open.iloc[check_idx + 1 :] *= 1.9
+    mod_bundle = MarketDataBundle(
+        adj_close=mod_close,
+        adj_high=mod_high,
+        adj_low=mod_low,
+        raw_open=bundle.raw_open,
+        raw_close=bundle.raw_close,
+        amount=bundle.amount,
+        is_suspended=bundle.is_suspended,
+        adj_open=mod_open,
+    )
+    comb.reset()
+    dec_mod = comb.step(mod_bundle, check_idx, force=True)
+    assert dec_orig.target_weights == pytest.approx(dec_mod.target_weights, abs=1e-12)
+
+
+@pytest.mark.skipif(not Path("data/quant.db").exists(), reason="Local quant.db not present")
+def test_real_db_v17_passes_all_gates_and_beats_v16() -> None:
+    from copy import deepcopy
+
+    cfg_v17 = load_etf_config()
+    assert cfg_v17.meta.engine_version == "v1.7"
+    data = load_etf_data_from_sqlite(
+        cfg_v17.meta.db_path,
+        codes=cfg_v17.all_required_codes(),
+        start_date=cfg_v17.meta.start_date,
+    )
+    assert data.adj_open is not None and not data.adj_open.empty
+
+    cfg_v16 = deepcopy(cfg_v17)
+    cfg_v16.meta.engine_version = "v1.6"
+
+    res16 = run_backtest(cfg_v16, data)
+    res17 = run_backtest(cfg_v17, data)
+    cfg_v17_stress = deepcopy(cfg_v17)
+    cfg_v17_stress.execution.slippage_rate = 0.0010
+    res17_stress = run_backtest(cfg_v17_stress, data)
+
+    gate17 = evaluate_gates(res17, stress_result=res17_stress)
+    assert gate17.passed, f"v1.7 failed gates: {gate17.checks}"
+    assert res17.full_metrics.sharpe > res16.full_metrics.sharpe
+    assert res17.full_metrics.max_drawdown < res16.full_metrics.max_drawdown

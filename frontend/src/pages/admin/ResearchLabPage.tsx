@@ -136,7 +136,7 @@ export const ResearchLabPage: React.FC = () => {
       alphaModelsQuery.data?.models ?? [
         {
           name: "etf_rotation",
-          label: "ETF轮动大类配置 (v1.6.0-aggressive) (etf_rotation)",
+          label: "ETF轮动大类配置 (etf_rotation)",
           factor_lab_supported: false,
         },
       ],

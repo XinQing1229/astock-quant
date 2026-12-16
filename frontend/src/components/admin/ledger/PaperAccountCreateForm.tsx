@@ -100,7 +100,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
             type="text"
             value={newLabel}
             onChange={(e) => setNewLabel(e.target.value)}
-            placeholder="例如 ML 因子验证盘"
+            placeholder="例如 ETF 轮动模拟盘（版本号自动展示，无需手写）"
             data-testid="new-paper-account-label"
             className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
           />

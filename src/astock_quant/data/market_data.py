@@ -507,11 +507,11 @@ class MarketDataService:
         if mode == "off":
             return False
 
-        # on_demand: held positions (at most once per as_of_date) OR detected adj/gap anomalies
+        # on_demand: held positions or multiplicative-mode ETFs (at most once per as_of_date) OR detected adj/gap anomalies
         if has_adj_change or has_price_gap:
             return True
         held = is_held if is_held is not None else (norm_code in self.db.list_all_held_codes())
-        if held:
+        if held or (asset_type == AssetType.ETF and self._is_multiplicative_mode()):
             last_checked = self.db.get_ca_checked_date(norm_code) or ""
             if last_checked < as_of_date:
                 return True
@@ -528,6 +528,7 @@ class MarketDataService:
         is_held: bool | None = None,
         has_adj_change: bool = False,
         has_price_gap: bool = False,
+        rebuild_if_retroactive: bool = False,
     ) -> bool:
         if not self._should_sync_provider_ca(
             norm_code=norm_code,
@@ -543,6 +544,18 @@ class MarketDataService:
         if fn is None:
             return False
         try:
+            before_official = (
+                {
+                    (
+                        a.ex_date,
+                        round(float(a.cash_dividend_per_share), 6),
+                        round(float(a.bonus_shares_ratio), 6),
+                    )
+                    for a in self._official_corporate_actions(norm_code)
+                }
+                if rebuild_if_retroactive
+                else set()
+            )
             provider_ca = fn(
                 code=norm_code,
                 asset_type=asset_type,
@@ -550,7 +563,47 @@ class MarketDataService:
                 end_date=end_date,
             )
             if provider_ca:
+                if asset_type == AssetType.ETF:
+                    aligned_ca = []
+                    for act in provider_ca:
+                        # Eastmoney F10 / fund_cf_em report ETF split conversion base date T;
+                        # secondary-market ex-rights trading starts on the next trading day T+1.
+                        if (
+                            abs(float(act.bonus_shares_ratio)) > 1e-6
+                            and float(act.cash_dividend_per_share) <= 0.0
+                            and "ETF官方拆分/折算" in str(act.note or "")
+                        ):
+                            next_td = self.calendar.get_next_trade_date(act.ex_date, inclusive=False)
+                            if next_td:
+                                act = act.model_copy(
+                                    update={
+                                        "ex_date": next_td,
+                                        "note": f"{act.note} [折算基准日={act.ex_date}]",
+                                    }
+                                )
+                        aligned_ca.append(act)
+                    provider_ca = aligned_ca
                 self.db.upsert_corporate_actions(provider_ca, overwrite_manual=False)
+                if rebuild_if_retroactive and asset_type in (AssetType.STOCK, AssetType.ETF) and self._is_multiplicative_mode():
+                    after_official = {
+                        (
+                            a.ex_date,
+                            round(float(a.cash_dividend_per_share), 6),
+                            round(float(a.bonus_shares_ratio), 6),
+                        )
+                        for a in self._official_corporate_actions(norm_code)
+                    }
+                    changed_dates = {item[0] for item in (after_official - before_official)}
+                    if changed_dates:
+                        _, max_bar_dt, bar_cnt = self.db.get_bar_date_bounds(norm_code)
+                        if bar_cnt > 0 and max_bar_dt and any(d <= max_bar_dt for d in changed_dates):
+                            logger.info(
+                                "Retroactive official CA detected for %s (%s <= %s); rebuilding multiplicative bars.",
+                                norm_code,
+                                sorted(d for d in changed_dates if d <= max_bar_dt),
+                                max_bar_dt,
+                            )
+                            self.rebuild_multiplicative_bars([norm_code], include_inferred_ca=False)
             self.db.set_ca_checked_date(norm_code, end_date)
             with self._ca_lock:
                 if norm_code not in self.last_provider_ca_synced:
@@ -580,7 +633,7 @@ class MarketDataService:
         resolved_type = asset_type or detect_asset_type(norm_code)
         full_start = start_date or self.config.market.history_start_date
         eff_end = end_date or date.today().strftime("%Y-%m-%d")
-        eff_mult = (resolved_type == AssetType.STOCK) and (
+        eff_mult = (resolved_type in (AssetType.STOCK, AssetType.ETF)) and (
             self._is_multiplicative_mode()
             if use_multiplicative is None
             else bool(use_multiplicative)
@@ -716,6 +769,7 @@ class MarketDataService:
                     eff_end,
                     fetch_provider_ca,
                     is_held=is_held,
+                    rebuild_if_retroactive=eff_mult,
                 )
                 return 0
 
@@ -781,7 +835,7 @@ class MarketDataService:
                 _, has_px_gap = self._detect_adj_or_gap(
                     norm_code, resolved_type, cached_tail, new_bars, drift_detected=False
                 )
-                self._maybe_sync_provider_ca(
+                ca_synced = self._maybe_sync_provider_ca(
                     norm_code,
                     resolved_type,
                     latest_date,
@@ -790,7 +844,12 @@ class MarketDataService:
                     is_held=is_held,
                     has_adj_change=False,
                     has_price_gap=has_px_gap,
+                    rebuild_if_retroactive=True,
                 )
+                if ca_synced:
+                    refreshed_tail = self.db.get_tail_bars_df(norm_code, limit=1)
+                    if not refreshed_tail.empty:
+                        cached_tail = refreshed_tail
                 last_row = cached_tail.iloc[-1]
                 last_af = float(last_row["adj_factor"])
                 if not (math.isfinite(last_af) and last_af > 0.0):
@@ -1310,7 +1369,7 @@ class MarketDataService:
         *,
         include_inferred_ca: bool = False,
     ) -> dict[str, int]:
-        """Rebuild stock daily_bars using standard multiplicative adjustment from raw OHLC + CA (D0-2)."""
+        """Rebuild stock & ETF daily_bars using standard multiplicative adjustment from raw OHLC + CA (D0-2)."""
         target_codes = list(dict.fromkeys(c for c in (codes or self.db.list_bar_codes()) if c))
         wl_map = {item.code: item for item in self.db.list_watchlist(enabled_only=False)}
         ca_batch = self.db.list_corporate_actions_batch(target_codes)
@@ -1322,7 +1381,7 @@ class MarketDataService:
         for code in target_codes:
             wl = wl_map.get(code)
             atype = wl.asset_type if wl else detect_asset_type(code)
-            if atype != AssetType.STOCK:
+            if atype == AssetType.INDEX:
                 skipped_non_stock += 1
                 continue
             df = self.db.get_bars_df(code)

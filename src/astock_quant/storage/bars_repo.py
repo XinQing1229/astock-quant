@@ -1173,3 +1173,133 @@ class MarketBarsRepoMixin:
                 (account, max(1, int(limit))),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def upsert_daily_etf_shares(
+        self,
+        rows: list[dict[str, object]],
+    ) -> int:
+        """Upsert primary-market daily ETF share count and net creation/redemption metrics."""
+        if not rows:
+            return 0
+        now = _now_iso()
+        payload = [
+            (
+                str(r["code"]),
+                str(r["trade_date"]),
+                float(r["shares"]),
+                float(r["share_change"]) if r.get("share_change") is not None else None,
+                float(r["share_change_pct"]) if r.get("share_change_pct") is not None else None,
+                float(r["net_inflow_est"]) if r.get("net_inflow_est") is not None else None,
+                str(r.get("source") or "akshare_exchange_scale"),
+                str(r.get("updated_at") or now),
+            )
+            for r in rows
+            if r.get("shares") is not None
+        ]
+        if not payload:
+            return 0
+        with self.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT INTO daily_etf_shares
+                    (code, trade_date, shares, share_change, share_change_pct, net_inflow_est, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, trade_date) DO UPDATE SET
+                    shares = excluded.shares,
+                    share_change = COALESCE(excluded.share_change, daily_etf_shares.share_change),
+                    share_change_pct = COALESCE(excluded.share_change_pct, daily_etf_shares.share_change_pct),
+                    net_inflow_est = COALESCE(excluded.net_inflow_est, daily_etf_shares.net_inflow_est),
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                payload,
+            )
+        return len(payload)
+
+    def list_daily_etf_shares(
+        self,
+        codes: list[str] | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[dict[str, object]]:
+        sql = "SELECT * FROM daily_etf_shares WHERE 1=1"
+        params: list[object] = []
+        if codes:
+            placeholders = ",".join("?" for _ in codes)
+            sql += f" AND code IN ({placeholders})"
+            params.extend(codes)
+        if start_date:
+            sql += " AND trade_date >= ?"
+            params.append(start_date)
+        if end_date:
+            sql += " AND trade_date <= ?"
+            params.append(end_date)
+        sql += " ORDER BY trade_date ASC, code ASC"
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_daily_etf_iv(
+        self,
+        rows: list[dict[str, object]],
+    ) -> int:
+        """Upsert daily ETF/index option implied volatility (QVIX) bars."""
+        if not rows:
+            return 0
+        now = _now_iso()
+        payload = [
+            (
+                str(r["code"]),
+                str(r["trade_date"]),
+                float(r["iv_open"]) if r.get("iv_open") is not None else None,
+                float(r["iv_high"]) if r.get("iv_high") is not None else None,
+                float(r["iv_low"]) if r.get("iv_low") is not None else None,
+                float(r["iv_close"]),
+                str(r.get("source") or "akshare_qvix"),
+                str(r.get("updated_at") or now),
+            )
+            for r in rows
+            if r.get("iv_close") is not None
+        ]
+        if not payload:
+            return 0
+        with self.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT INTO daily_etf_iv
+                    (code, trade_date, iv_open, iv_high, iv_low, iv_close, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, trade_date) DO UPDATE SET
+                    iv_open = COALESCE(excluded.iv_open, daily_etf_iv.iv_open),
+                    iv_high = COALESCE(excluded.iv_high, daily_etf_iv.iv_high),
+                    iv_low = COALESCE(excluded.iv_low, daily_etf_iv.iv_low),
+                    iv_close = excluded.iv_close,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                payload,
+            )
+        return len(payload)
+
+    def list_daily_etf_iv(
+        self,
+        codes: list[str] | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[dict[str, object]]:
+        sql = "SELECT * FROM daily_etf_iv WHERE 1=1"
+        params: list[object] = []
+        if codes:
+            placeholders = ",".join("?" for _ in codes)
+            sql += f" AND code IN ({placeholders})"
+            params.extend(codes)
+        if start_date:
+            sql += " AND trade_date >= ?"
+            params.append(start_date)
+        if end_date:
+            sql += " AND trade_date <= ?"
+            params.append(end_date)
+        sql += " ORDER BY trade_date ASC, code ASC"
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]

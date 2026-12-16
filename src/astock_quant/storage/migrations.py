@@ -8,7 +8,7 @@ from pathlib import Path
 
 from astock_quant.core.time_utils import now_cn, now_cn_iso
 
-LATEST_SCHEMA_VERSION = 14
+LATEST_SCHEMA_VERSION = 15
 
 logger = logging.getLogger(__name__)
 
@@ -1401,6 +1401,49 @@ def _migrate_to_v14(conn: sqlite3.Connection) -> None:
         archive_intraday_premium_to_daily(conn, source="intraday_rollup")
 
 
+def _migrate_to_v15(conn: sqlite3.Connection) -> None:
+    """Schema v15: Orthogonal ETF datasets — daily_etf_shares (primary flows) & daily_etf_iv (QVIX)."""
+    _exec_statements(
+        conn,
+        [
+            """
+            CREATE TABLE IF NOT EXISTS daily_etf_shares (
+                code TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                shares REAL NOT NULL,
+                share_change REAL,
+                share_change_pct REAL,
+                net_inflow_est REAL,
+                source TEXT NOT NULL DEFAULT 'akshare_exchange_scale',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (code, trade_date)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_daily_etf_shares_date
+            ON daily_etf_shares (trade_date DESC, code)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS daily_etf_iv (
+                code TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                iv_open REAL,
+                iv_high REAL,
+                iv_low REAL,
+                iv_close REAL NOT NULL,
+                source TEXT NOT NULL DEFAULT 'akshare_qvix',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (code, trade_date)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_daily_etf_iv_date
+            ON daily_etf_iv (trade_date DESC, code)
+            """,
+        ],
+    )
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     db_path: Path | str | None = None,
@@ -1428,6 +1471,7 @@ def apply_migrations(
         (12, _migrate_to_v12),
         (13, _migrate_to_v13),
         (14, _migrate_to_v14),
+        (15, _migrate_to_v15),
     )
     migrated = False
     for target_ver, fn in steps:

@@ -405,3 +405,61 @@ def ops_import_etf_premium(
             )
     written = service.db.upsert_daily_etf_premium(rows)
     console.print(f"历史 ETF 溢价导入完成：共写入 {written} 条至 daily_etf_premium。")
+
+
+@ops_app.command("sync-etf-orthogonal")
+def ops_sync_etf_orthogonal(
+    codes: str = typer.Option(
+        "",
+        "--codes",
+        help="逗号分隔 ETF 代码（留空自动读取 config/etf_strategy.yaml 全部池内标的）",
+    ),
+    nav_premium: bool = typer.Option(True, "--nav-premium/--no-nav-premium", help="同步历史官方 NAV 反推折溢价率至 daily_etf_premium"),
+    shares: bool = typer.Option(True, "--shares/--no-shares", help="同步交易所 ETF 每日份额与净申赎流至 daily_etf_shares"),
+    qvix: bool = typer.Option(True, "--qvix/--no-qvix", help="同步 ETF/指数期权隐含波动率 QVIX 至 daily_etf_iv"),
+    share_days: int = typer.Option(1, "--share-days", min=1, max=30, help="上交所份额向前拉取最近 N 个交易日（深交所接口仅返回最新快照）"),
+) -> None:
+    """一键同步 ETF 非 OHLCV 正交研究数据（历史 NAV 折溢价 / 每日份额净申赎 / 期权 QVIX）。"""
+    from astock_quant.data.etf_orthogonal import sync_etf_orthogonal_data
+    from astock_quant.data.symbol import normalize_code
+    from etf_quant.config import load_etf_config
+    from etf_quant.data import collect_all_pool_codes
+
+    service = _get_service()
+    if codes.strip():
+        target_codes = [normalize_code(c.strip()) for c in codes.split(",") if c.strip()]
+    else:
+        etf_cfg = load_etf_config()
+        target_codes = collect_all_pool_codes(etf_cfg)
+
+    latest_td: str | None = None
+    share_date_list: list[str] | None = None
+    with service.db._read_conn() as conn:
+        td_rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM daily_bars ORDER BY trade_date DESC LIMIT ?",
+            (int(share_days),),
+        ).fetchall()
+    if td_rows:
+        latest_td = str(td_rows[0]["trade_date"])
+        if share_days > 1:
+            share_date_list = [str(r["trade_date"]) for r in reversed(td_rows)]
+
+    summary = sync_etf_orthogonal_data(
+        service.db,
+        target_codes,
+        sync_nav_premium=nav_premium,
+        sync_shares=shares,
+        sync_qvix=qvix,
+        share_dates=share_date_list,
+        latest_trade_date=latest_td,
+    )
+    console.print(
+        f"ETF 正交数据同步完成（标的 {len(target_codes)} 只）："
+        f"NAV折溢价={summary.nav_premium_written} 条，"
+        f"每日份额={summary.shares_written} 条，"
+        f"期权QVIX={summary.iv_written} 条。"
+    )
+    if summary.errors:
+        console.print(f"[yellow]部分采集告警（{len(summary.errors)} 条）：[/yellow]")
+        for err in summary.errors[:10]:
+            console.print(f"  - {err}")

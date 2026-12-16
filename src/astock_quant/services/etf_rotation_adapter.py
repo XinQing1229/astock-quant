@@ -38,6 +38,7 @@ from astock_quant.services.etf_research_adapter import build_etf_config_from_app
 from etf_quant.config import EtfStrategyConfig
 from etf_quant.data import MarketDataBundle, load_etf_data_from_sqlite
 from etf_quant.engines import _is_period_end, _is_week_rebalance_day
+from etf_quant.signal import compute_idle_cash_repo_amount
 from etf_quant.indicators import (
     annualized_volatility,
     atr_pct,
@@ -664,6 +665,9 @@ def _build_etf_regime_and_notes(
     has_premium_rotate: bool,
     catchup_res: Any,
     incomplete_latest_codes: list[str],
+    available_cash: float = 0.0,
+    total_equity: float = 0.0,
+    orders: list[OrderPlan] | None = None,
 ) -> tuple[RegimeStatus, list[str]]:
     """Build RegimeStatus summary and human-readable operator notes."""
     total_target_exp = round(sum(decision.target_weights.values()), 4)
@@ -697,9 +701,29 @@ def _build_etf_regime_and_notes(
         is_rebalance_day=is_rebal_day,
     )
 
+    projected_cash = float(available_cash)
+    for o in orders or []:
+        if not o.executable or o.delta_shares == 0:
+            continue
+        if o.side == OrderSide.SELL:
+            projected_cash += max(0.0, float(o.est_gross_amount) - float(o.est_fee))
+        elif o.side == OrderSide.BUY:
+            projected_cash -= float(o.est_gross_amount) + float(o.est_fee)
+    projected_cash = max(0.0, round(projected_cash, 2))
+    repo_cash = compute_idle_cash_repo_amount(
+        projected_cash=projected_cash,
+        total_equity=total_equity,
+        cash_buffer_ratio=etf_cfg.portfolio.cash_buffer_ratio,
+    )
+    repo_clause = (
+        f"，预计闲置现金 {projected_cash:,.2f} 元，可做 1 天期国债逆回购（GC001/R-001）{repo_cash:,.0f} 元。"
+        if repo_cash >= 1000.0
+        else "。"
+    )
+
     notes: list[str] = [
         f"ETF 轮动独立引擎 {etf_cfg.meta.engine_version} (v{etf_cfg.meta.version}，next_open 口径)：信号基准日 {signal_date}，执行/估值日 {as_of_date}（本次同步 {synced_bars_count} 条日线）。",
-        f"当前目标总仓位 {total_target_exp:.1%}（Core {sum(decision.core_decision.weights.values()) * decision.core_alloc:.1%} + Satellite {sat_invested * decision.satellite_alloc:.1%}），闲置现金可做 1 天期国债逆回购。",
+        f"当前目标总仓位 {total_target_exp:.1%}（Core {sum(decision.core_decision.weights.values()) * decision.core_alloc:.1%} + Satellite {sat_invested * decision.satellite_alloc:.1%}）{repo_clause}",
     ]
     if catchup_res is not None and catchup_res.days_replayed > 0:
         notes.append(
@@ -944,6 +968,7 @@ def generate_etf_rotation_decision(
         current_drawdown=cur_dd,
         force=bool(force_rebalance or is_initial_build),
         live_mode=True,
+        current_equity=float(summary.total_equity),
     )
     has_premium_rotate = any(ev.startswith("premium_rotate_holding(") for ev in decision.premium_events)
     if is_catchup_mode and not force_rebalance:
@@ -1034,6 +1059,9 @@ def generate_etf_rotation_decision(
         has_premium_rotate=has_premium_rotate,
         catchup_res=catchup_res,
         incomplete_latest_codes=incomplete_latest_codes,
+        available_cash=float(summary.cash),
+        total_equity=equity,
+        orders=orders,
     )
 
     dd_guard = DrawdownGuardState(

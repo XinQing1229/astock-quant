@@ -72,7 +72,7 @@ class EtfRotationPlatformPlugin(_BaseBuiltinPlugin):
     def __init__(self) -> None:
         super().__init__(
             strategy_key="etf_rotation",
-            display_name="ETF 轮动与大类资产配置 (v1.6.0-aggressive)",
+            display_name="ETF 轮动与大类资产配置",
             supported_asset_types=("ETF",),
             supports_catchup=True,
         )

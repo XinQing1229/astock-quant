@@ -272,12 +272,21 @@ def validate_corporate_actions_contract(
         if (not math.isfinite(cash_div)) or (not math.isfinite(bonus)):
             invalid_count += 1
             continue
-        if cash_div < 0.0 or bonus < 0.0:
-            negative_count += 1
-            continue
         src = str(act.source or "inferred").strip().lower()
         if src not in _VALID_CA_SOURCES:
             src = "inferred"
+        if cash_div < 0.0:
+            negative_count += 1
+            continue
+        if src == "inferred":
+            if bonus < 0.0:
+                negative_count += 1
+                continue
+        else:
+            # Official provider/manual ETF share consolidations (reverse splits) carry bonus in [-0.9, 0)
+            if bonus < -0.9:
+                negative_count += 1
+                continue
         cleaned = act.model_copy(
             update={
                 "code": code,
@@ -581,7 +590,9 @@ def audit_database_quality(
 
         ca_count = int(conn.execute("SELECT COUNT(*) FROM corporate_actions").fetchone()[0])
         neg_ca_count = int(
-            conn.execute("SELECT COUNT(*) FROM corporate_actions WHERE bonus_shares_ratio < 0").fetchone()[0]
+            conn.execute(
+                "SELECT COUNT(*) FROM corporate_actions WHERE (source = 'inferred' AND bonus_shares_ratio < 0) OR bonus_shares_ratio < -0.9"
+            ).fetchone()[0]
         )
         cal_table_max = conn.execute(
             "SELECT MAX(trade_date) FROM trading_calendar WHERE is_open = 1"

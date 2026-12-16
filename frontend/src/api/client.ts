@@ -217,6 +217,9 @@ export interface HoldingView {
   market_value: number;
   unrealized_pnl: number;
   unrealized_pnl_pct: number;
+  daily_pnl?: number | null;
+  daily_pnl_pct?: number | null;
+  prev_close?: number | null;
   entry_date: string;
   protected_holding?: boolean;
   signal_action?: string;

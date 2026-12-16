@@ -74,6 +74,7 @@ class MarketConfig(BaseModel):
     provider_corporate_actions_mode: Literal["off", "on_demand", "always"] = "on_demand"
     record_intraday_snapshots: bool = True
     reconcile_max_pool_symbols: int | None = Field(default=None, ge=0)
+    enable_daily_etf_orthogonal_sync: bool = True
 
 
 class StrategyWeights(BaseModel):
@@ -210,8 +211,8 @@ class StrategyConfig(BaseModel):
     vol_lookback_days: int = Field(default=60, ge=5)
     limit_price_ticks: int = Field(default=1, ge=0)
     max_spread_bps: float = Field(default=30.0, ge=0.0)
-    # --- ETF Dual-Engine Rotation (etf_rotation / v1.6.0-aggressive) ---
-    etf_engine_version: str = "v1.6"
+    # --- ETF Dual-Engine Rotation (etf_rotation / v1.7.0-aggressive) ---
+    etf_engine_version: str = "v1.7"
     etf_config_snapshot: dict[str, Any] | None = None
     etf_allocation_mode: Literal["static", "inv_vol"] = "static"
     etf_core_weight: float = Field(default=0.75, ge=0.0, le=1.0)
@@ -221,7 +222,7 @@ class StrategyConfig(BaseModel):
     etf_core_vol_window: int = Field(default=60, ge=10, le=250)
     etf_core_max_asset_weight: float = Field(default=0.50, gt=0.0, le=1.0)
     etf_core_rebalance_freq: Literal["monthly", "quarterly"] = "monthly"
-    etf_core_drift_deadband: float = Field(default=0.03, ge=0.0, le=0.50)
+    etf_core_drift_deadband: float = Field(default=0.04, ge=0.0, le=0.50)
     etf_satellite_pool_name: str = "P3_cross_equity"
     etf_satellite_score_method: Literal[
         "slope_r2", "sharpe", "sortino", "composite_20_60", "raw_momentum"

@@ -214,9 +214,13 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
                     {paperAccounts.map((pa) => (
                       <SelectItem key={pa.account} value={pa.account}>
                         <span className="truncate">{pa.label}</span>
-                        {pa.resolved_strategy_key && (
+                        {(pa.resolved_strategy_key || pa.resolved_version_tag) && (
                           <span className="font-mono text-[10px] text-slate-400">
-                            ({pa.resolved_strategy_key})
+                            (
+                            {[pa.resolved_strategy_key, pa.resolved_version_tag]
+                              .filter(Boolean)
+                              .join(" · ")}
+                            )
                           </span>
                         )}
                       </SelectItem>

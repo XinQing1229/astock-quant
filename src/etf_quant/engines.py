@@ -15,6 +15,8 @@ from etf_quant.indicators import (
     annualized_volatility,
     annualized_volatility_arr,
     atr_pct,
+    ewma_volatility_arr,
+    ewma_yang_zhang_volatility_arr,
     momentum_score,
     momentum_score_arr,
     solve_erc_weights,
@@ -98,6 +100,7 @@ class CoreRiskParityEngine:
         date_idx: int,
         current_core_weights: dict[str, float] | None = None,
         force: bool = False,
+        min_effective_deadband: float | None = None,
     ) -> EngineDecision:
         if not self.core_cfg.enabled:
             return EngineDecision(weights={}, rebalanced=False, reason="core_disabled")
@@ -171,17 +174,25 @@ class CoreRiskParityEngine:
             target = solve_ivw_weights(vols, caps=caps, risk_budgets=budgets)
 
         # Drift deadband check (only when already holding and not forced)
+        eff_deadband = max(
+            float(self.core_cfg.drift_deadband),
+            float(min_effective_deadband or 0.0),
+        )
         if not force and not is_first and current_core_weights:
             all_keys = set(target.keys()) | set(current_core_weights.keys())
             max_drift = max(
                 abs(target.get(k, 0.0) - current_core_weights.get(k, 0.0)) for k in all_keys
             )
-            if max_drift < self.core_cfg.drift_deadband:
+            if max_drift < eff_deadband:
                 return EngineDecision(
                     weights=dict(self._last_weights),
                     rebalanced=False,
-                    reason=f"within_deadband(max_drift={max_drift:.4f})",
-                    diagnostics={"vols": vols, "candidate_target": target},
+                    reason=f"within_deadband(max_drift={max_drift:.4f}<{eff_deadband:.4f})",
+                    diagnostics={
+                        "vols": vols,
+                        "candidate_target": target,
+                        "effective_deadband": eff_deadband,
+                    },
                 )
 
         self._last_weights = dict(target)
@@ -778,8 +789,6 @@ class DualEngineCombiner:
             t_w = adjusted.get(code, 0.0)
             c_w = current_weights.get(code, 0.0)
             prem = data.latest_premium_rate(trade_date, code)
-            if prem is None:
-                continue
 
             fb = self.cfg.fallback_code(code)
             fb_prem = data.latest_premium_rate(trade_date, fb) if fb else None
@@ -790,6 +799,41 @@ class DualEngineCombiner:
                 )
                 and (fb_prem is None or fb_prem <= max_prem)
             )
+
+            # Case 0: Same-index fallback stickiness — if we already hold a dedicated fallback ETF
+            # (not independently targeted by target_weights), stay consolidated in `fb` instead of
+            # ping-ponging back to `code` on the next day unless `fb` itself breaches `rotate_prem`.
+            if (
+                fb is not None
+                and fb != code
+                and t_w > 1e-6
+                and target_weights.get(fb, 0.0) <= 1e-8
+                and current_weights.get(fb, 0.0) > 1e-6
+            ):
+                cur_fb_w = current_weights.get(fb, 0.0)
+                code_low_prem = prem is None or prem <= max_prem
+                fb_over_rotate = (
+                    rotate_prem is not None and fb_prem is not None and fb_prem > rotate_prem
+                )
+                if fb_over_rotate and code_low_prem:
+                    events.append(
+                        f"premium_rotate_holding({fb} prem={fb_prem:.2%} > {rotate_prem:.2%} -> {code}, w={t_w:.2%})"
+                    )
+                    continue
+                keep_w = min(t_w, cur_fb_w)
+                add_w = max(0.0, t_w - keep_w)
+                if add_w <= 1e-6 or fb_ready:
+                    # Stay fully consolidated in held fallback `fb` (hold / trim / low-premium add)
+                    adjusted.pop(code, None)
+                    adjusted[fb] = adjusted.get(fb, 0.0) + t_w
+                    continue
+                # Keep held slice in `fb`; evaluate only the incremental `add_w` on `code`
+                adjusted[fb] = adjusted.get(fb, 0.0) + keep_w
+                adjusted[code] = add_w
+                t_w = add_w
+
+            if prem is None:
+                continue
 
             # Case 1: Active high-premium take-profit rotation for existing holdings
             if rotate_prem is not None and c_w > 1e-6 and t_w > 1e-6 and prem > rotate_prem:
@@ -831,6 +875,7 @@ class DualEngineCombiner:
         current_drawdown: float = 0.0,
         force: bool = False,
         live_mode: bool = False,
+        current_equity: float | None = None,
     ) -> CombinedDecision:
         cur_w = current_weights or {}
         self._update_shadow_returns(data, date_idx)
@@ -846,19 +891,31 @@ class DualEngineCombiner:
         core_alloc, sat_alloc = self._engine_allocations()
 
         # Estimate current core-slice weights for Core drift deadband check
-        # (subtract prior satellite target allocation if any symbol overlaps)
+        # (subtract prior satellite target allocation if any symbol overlaps, and map dedicated Core
+        # same-index fallback holdings back to their primary Core asset so deadband sees real exposure)
         core_codes = set(self.cfg.core.active_codes())
+        sat_pool_codes = set(self.cfg.satellite_pool_codes())
+        core_fb_to_primary = {
+            fb: c
+            for c in core_codes
+            for fb in (self.cfg.fallback_code(c),)
+            if fb and fb not in core_codes and fb not in sat_pool_codes
+        }
         prev_sat_w = self.sat_engine.state.last_weights
         prev_eff_sat_alloc = (
             sat_alloc * self.cfg.portfolio.drawdown_satellite_scale
             if self._drawdown_halted
             else sat_alloc
         )
-        core_cur_raw = {
-            k: max(0.0, v - prev_eff_sat_alloc * prev_sat_w.get(k, 0.0))
-            for k, v in cur_w.items()
-            if k in core_codes
-        }
+        core_cur_raw: dict[str, float] = {}
+        for k, v in cur_w.items():
+            if k in core_codes:
+                core_cur_raw[k] = core_cur_raw.get(k, 0.0) + max(
+                    0.0, v - prev_eff_sat_alloc * prev_sat_w.get(k, 0.0)
+                )
+            elif k in core_fb_to_primary:
+                primary = core_fb_to_primary[k]
+                core_cur_raw[primary] = core_cur_raw.get(primary, 0.0) + max(0.0, v)
         core_cur_sum = sum(core_cur_raw.values())
         core_cur_norm = (
             {k: v / core_cur_sum for k, v in core_cur_raw.items()}
@@ -866,8 +923,23 @@ class DualEngineCombiner:
             else None
         )
 
+        min_eff_deadband: float | None = None
+        if (
+            current_equity is not None
+            and math.isfinite(float(current_equity))
+            and float(current_equity) > 0.0
+            and core_alloc > 0.0
+            and self.cfg.portfolio.min_trade_amount > 0.0
+        ):
+            core_budget = float(current_equity) * core_alloc
+            min_eff_deadband = min(0.25, float(self.cfg.portfolio.min_trade_amount) / core_budget)
+
         core_dec = self.core_engine.compute_target_weights(
-            data, date_idx, current_core_weights=core_cur_norm, force=force
+            data,
+            date_idx,
+            current_core_weights=core_cur_norm,
+            force=force,
+            min_effective_deadband=min_eff_deadband,
         )
         adv_floor = self.cfg.satellite.min_adv20_live if live_mode else self.cfg.satellite.min_adv20_backtest
         sat_dec = self.sat_engine.compute_target_weights(
@@ -911,11 +983,11 @@ class DualEngineCombiner:
         )
 
 
-DEFAULT_ETF_ENGINE_VERSION = "v1.6"
+DEFAULT_ETF_ENGINE_VERSION = "v1.7"
 _ENGINE_MAJOR_MINOR_RE = __import__("re").compile(r"^v?(\d+\.\d+)")
 
 ETF_ENGINE_REGISTRY: dict[str, type[DualEngineCombiner]] = {
-    DEFAULT_ETF_ENGINE_VERSION: DualEngineCombiner,
+    "v1.6": DualEngineCombiner,
 }
 
 
@@ -1067,3 +1139,198 @@ class RiskParityDualEngineCombiner(DualEngineCombiner):
         cap = float(getattr(self.cfg.core, "max_single_weight", 0.50))
         weights = compute_shrunk_risk_parity_weights(mat, shrinkage=shrinkage, max_weight=cap)
         return {c: float(w) for c, w in zip(valid_codes, weights)}
+
+
+class EwmaYzCoreRiskParityEngine(CoreRiskParityEngine):
+    """Core engine upgrade using asymmetric fast/slow EWMA Yang-Zhang volatility term structure.
+
+    For each Core asset, computes effective volatility as max(EWMA_YZ(HL_fast), EWMA_YZ(HL_slow))
+    to eliminate rolling-window echo jumps while capturing overnight QDII gaps & intraday range.
+    """
+
+    def __init__(
+        self,
+        cfg: EtfStrategyConfig,
+        *,
+        fast_halflife: float = 15.0,
+        slow_halflife: float = 60.0,
+    ) -> None:
+        super().__init__(cfg)
+        self.fast_halflife = float(fast_halflife)
+        self.slow_halflife = float(slow_halflife)
+
+    def _estimate_core_vol(self, data: MarketDataBundle, date_idx: int, code: str) -> float | None:
+        win = self.core_cfg.vol_window
+        ohlc = data.get_clean_ohlc_prefix(date_idx, code)
+        if ohlc is not None:
+            o_arr, h_arr, l_arr, c_arr = ohlc
+            v_fast = ewma_yang_zhang_volatility_arr(
+                o_arr, h_arr, l_arr, c_arr, halflife=self.fast_halflife, min_window=win
+            )
+            v_slow = ewma_yang_zhang_volatility_arr(
+                o_arr, h_arr, l_arr, c_arr, halflife=self.slow_halflife, min_window=win
+            )
+            if v_fast is not None and v_slow is not None:
+                return max(v_fast, v_slow)
+            if v_slow is not None:
+                return v_slow
+
+        clean_c = data.get_clean_close_prefix(date_idx, code)
+        if clean_c is None:
+            return None
+        vf_c = ewma_volatility_arr(clean_c, halflife=self.fast_halflife, min_window=win)
+        vs_c = ewma_volatility_arr(clean_c, halflife=self.slow_halflife, min_window=win)
+        if vf_c is not None and vs_c is not None:
+            return max(vf_c, vs_c)
+        return annualized_volatility_arr(clean_c, win)
+
+    def compute_target_weights(
+        self,
+        data: MarketDataBundle,
+        date_idx: int,
+        current_core_weights: dict[str, float] | None = None,
+        force: bool = False,
+        min_effective_deadband: float | None = None,
+    ) -> EngineDecision:
+        if not self.core_cfg.enabled:
+            return EngineDecision(weights={}, rebalanced=False, reason="core_disabled")
+
+        is_first = not self._last_weights
+        is_sched = data.is_period_end(date_idx, self.core_cfg.rebalance_freq)
+        if not (force or is_first or is_sched):
+            return EngineDecision(
+                weights=dict(self._last_weights),
+                rebalanced=False,
+                reason="hold_between_periods",
+            )
+
+        min_days = max(self.cfg.portfolio.min_listing_days, self.core_cfg.vol_window + 1)
+        candidates = [
+            c
+            for c in self.core_cfg.active_codes()
+            if data.is_eligible_pit(date_idx, c, min_listing_days=min_days)
+        ]
+        if not candidates:
+            return EngineDecision(
+                weights=dict(self._last_weights),
+                rebalanced=False,
+                reason="no_eligible_core_assets",
+            )
+
+        budgets = self._risk_budgets(candidates)
+        caps: dict[str, float] = {}
+        if self.core_cfg.max_asset_weight is not None:
+            for c in candidates:
+                caps[c] = float(self.core_cfg.max_asset_weight)
+        if self.core_cfg.bond_weight_cap is not None and self.core_cfg.bond_code in candidates:
+            b_cap = float(self.core_cfg.bond_weight_cap)
+            caps[self.core_cfg.bond_code] = (
+                min(caps[self.core_cfg.bond_code], b_cap)
+                if self.core_cfg.bond_code in caps
+                else b_cap
+            )
+
+        vols: dict[str, float] = {}
+        for code in candidates:
+            vol = self._estimate_core_vol(data, date_idx, code)
+            if vol is not None and math.isfinite(vol) and vol > 0.0:
+                vols[code] = vol
+
+        valid_codes = [c for c in candidates if c in vols]
+        if not valid_codes:
+            return EngineDecision(
+                weights=dict(self._last_weights),
+                rebalanced=False,
+                reason="insufficient_vol_history",
+            )
+
+        if self.core_cfg.weighting_method == "ivw":
+            target = solve_ivw_weights(vols, caps=caps, risk_budgets=budgets)
+        else:
+            target = solve_inv_var_weights(vols, caps=caps, risk_budgets=budgets)
+
+        eff_deadband = max(
+            float(self.core_cfg.drift_deadband),
+            float(min_effective_deadband or 0.0),
+        )
+        if not force and not is_first and current_core_weights:
+            all_keys = set(target.keys()) | set(current_core_weights.keys())
+            max_drift = max(
+                abs(target.get(k, 0.0) - current_core_weights.get(k, 0.0)) for k in all_keys
+            )
+            if max_drift < eff_deadband:
+                return EngineDecision(
+                    weights=dict(self._last_weights),
+                    rebalanced=False,
+                    reason=f"within_deadband(max_drift={max_drift:.4f}<{eff_deadband:.4f})",
+                    diagnostics={
+                        "vols": vols,
+                        "candidate_target": target,
+                        "effective_deadband": eff_deadband,
+                    },
+                )
+
+        self._last_weights = dict(target)
+        return EngineDecision(
+            weights=dict(target),
+            rebalanced=True,
+            reason="initial_build" if is_first else "scheduled_rebalance",
+            diagnostics={"vols": vols, "estimator": "ewma_yz_max_15_60"},
+        )
+
+
+@register_etf_engine("v1.7")
+class EwmaYzDualEngineCombiner(DualEngineCombiner):
+    """Production engine `v1.7`: EWMA Yang-Zhang term-structure Core + frozen Satellite.
+
+    Strictly isolated from frozen `v1.6` (`DualEngineCombiner`) via `ETF_ENGINE_REGISTRY`.
+    """
+
+    def __init__(self, cfg: EtfStrategyConfig) -> None:
+        super().__init__(cfg)
+        self.core_engine = EwmaYzCoreRiskParityEngine(cfg, fast_halflife=15.0, slow_halflife=60.0)
+
+
+class EwmaYzIvCoreRiskParityEngine(EwmaYzCoreRiskParityEngine):
+    """Core engine blending realized EWMA Yang-Zhang vol with forward option IV (iVIX/VIX/GVZ).
+
+    Uses 50% realized EWMA_YZ_max(15, 60) + 50% strictly PIT-aligned implied volatility;
+    falls back seamlessly to pure EWMA_YZ_max whenever IV is unavailable for a symbol/date.
+    """
+
+    def __init__(
+        self,
+        cfg: EtfStrategyConfig,
+        *,
+        fast_halflife: float = 15.0,
+        slow_halflife: float = 60.0,
+        iv_blend_weight: float = 0.50,
+    ) -> None:
+        super().__init__(cfg, fast_halflife=fast_halflife, slow_halflife=slow_halflife)
+        self.iv_blend_weight = max(0.0, min(1.0, float(iv_blend_weight)))
+
+    def _estimate_core_vol(self, data: MarketDataBundle, date_idx: int, code: str) -> float | None:
+        v_realized = super()._estimate_core_vol(data, date_idx, code)
+        if v_realized is None:
+            return None
+        if self.iv_blend_weight <= 0.0:
+            return v_realized
+        iv_pct = data.latest_iv_close(date_idx, code)
+        if iv_pct is None or not math.isfinite(iv_pct) or iv_pct <= 2.0:
+            return v_realized
+        v_iv = iv_pct / 100.0
+        return (1.0 - self.iv_blend_weight) * v_realized + self.iv_blend_weight * v_iv
+
+
+@register_etf_engine("v1.7-iv")
+class EwmaYzIvDualEngineCombiner(DualEngineCombiner):
+    """Experimental candidate engine `v1.7-iv`: 50/50 EWMA-YZ + Forward IV Core + frozen v1.6 Satellite.
+
+    Strictly isolated from frozen `v1.6` and `v1.7-yz` via `ETF_ENGINE_REGISTRY`.
+    """
+
+    def __init__(self, cfg: EtfStrategyConfig) -> None:
+        super().__init__(cfg)
+        self.core_engine = EwmaYzIvCoreRiskParityEngine(
+            cfg, fast_halflife=15.0, slow_halflife=60.0, iv_blend_weight=0.50
+        )

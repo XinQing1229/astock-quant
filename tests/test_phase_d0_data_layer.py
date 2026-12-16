@@ -712,3 +712,269 @@ def test_d0_4_cross_source_constant_adj_rescale_triggers_clean_full_refresh(tmp_
     assert st.status == "ok"
     assert st.last_source == "tencent"
     assert st.last_trade_date == "2026-12-15"
+
+
+def test_etf_multiplicative_sync_and_rebuild_with_reverse_split(tmp_path: Path) -> None:
+    """ETF in multiplicative_ca mode uses raw_only + official CA (including reverse splits) and rebuilds cleanly."""
+    from astock_quant.data.quality import validate_corporate_actions_contract
+
+    # 1) Contract allows official provider/manual ETF reverse split in [-0.9, 0), still blocks inferred < 0
+    cleaned, issues = validate_corporate_actions_contract(
+        [
+            CorporateAction(
+                code="SH512100",
+                ex_date="2022-09-05",
+                cash_dividend_per_share=0.0,
+                bonus_shares_ratio=-0.6344,
+                source="provider",
+                note="ETF官方折算",
+            ),
+            CorporateAction(
+                code="SH512100",
+                ex_date="2022-09-06",
+                cash_dividend_per_share=0.0,
+                bonus_shares_ratio=-0.5,
+                source="inferred",
+            ),
+        ]
+    )
+    assert len(cleaned) == 1
+    assert cleaned[0].ex_date == "2022-09-05"
+    assert cleaned[0].bonus_shares_ratio == pytest.approx(-0.6344)
+    assert any(i.category == "contract_negative_corporate_action" for i in issues)
+
+    # 2) Seed ETF bars polluted by additive hfq offset + official dividend & reverse-split CA
+    db = QuantDB(tmp_path / "etf_mult.db")
+    cfg = load_config()
+    db.set_meta("adj_method", "multiplicative_ca")
+    dates = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"]
+    db.upsert_trading_calendar(dates)
+
+    # Polluted bars with additive offset (+1.0) on adj_close
+    db.upsert_bars(
+        [
+            DailyBar(
+                code="SH510880",
+                trade_date="2026-12-07",
+                raw_open=3.0,
+                raw_high=3.1,
+                raw_low=2.95,
+                raw_close=3.0,
+                adj_open=4.0,
+                adj_high=4.1,
+                adj_low=3.95,
+                adj_close=4.0,
+                adj_factor=4.0 / 3.0,
+                volume=10000.0,
+                amount=3.0e6,
+                source="tencent",
+            ),
+            DailyBar(
+                code="SH510880",
+                trade_date="2026-12-08",
+                raw_open=2.88,
+                raw_high=2.92,
+                raw_low=2.85,
+                raw_close=2.88,
+                adj_open=3.88,
+                adj_high=3.92,
+                adj_low=3.85,
+                adj_close=3.88,
+                adj_factor=3.88 / 2.88,
+                volume=10000.0,
+                amount=2.88e6,
+                source="tencent",
+            ),
+            DailyBar(
+                code="SH510880",
+                trade_date="2026-12-09",
+                raw_open=2.95,
+                raw_high=3.05,
+                raw_low=2.90,
+                raw_close=3.024,
+                adj_open=3.95,
+                adj_high=4.05,
+                adj_low=3.90,
+                adj_close=4.024,
+                adj_factor=4.024 / 3.024,
+                volume=10000.0,
+                amount=3.0e6,
+                source="tencent",
+            ),
+        ],
+        source="tencent",
+    )
+    written_ca = db.upsert_corporate_actions(
+        [
+            CorporateAction(
+                code="SH510880",
+                ex_date="2026-12-08",
+                cash_dividend_per_share=0.12,
+                bonus_shares_ratio=0.0,
+                source="provider",
+            )
+        ]
+    )
+    assert written_ca == 1
+
+    # 3) rebuild_multiplicative_bars must rebuild ETF (not skip) and eliminate additive distortion
+    class _EtfRawStubProvider:
+        def __init__(self) -> None:
+            self.raw_only_flags: list[bool] = []
+
+        def fetch_history(
+            self,
+            code: str,
+            asset_type: AssetType,
+            start_date: str,
+            end_date: str,
+            preferred_source: str | None = None,
+            *,
+            raw_only: bool = False,
+        ) -> list[DailyBar]:
+            self.raw_only_flags.append(raw_only)
+            return [
+                DailyBar(
+                    code=code,
+                    trade_date="2026-12-10",
+                    raw_open=3.05,
+                    raw_high=3.10,
+                    raw_low=3.00,
+                    raw_close=3.08448,
+                    adj_open=3.05,
+                    adj_high=3.10,
+                    adj_low=3.00,
+                    adj_close=3.08448,
+                    adj_factor=1.0,
+                    volume=10000.0,
+                    amount=3.08e6,
+                    source="tencent",
+                )
+            ]
+
+    stub = _EtfRawStubProvider()
+    mds = MarketDataService(db, cfg, provider=stub)  # type: ignore[arg-type]
+    res = mds.rebuild_multiplicative_bars(["SH510880"], include_inferred_ca=False)
+    assert res["symbols_rebuilt"] == 1
+
+    rebuilt = db.get_bars_df("SH510880")
+    expected_af = 3.0 / (3.0 - 0.12)
+    assert float(rebuilt.iloc[0]["adj_factor"]) == pytest.approx(1.0)
+    assert float(rebuilt.iloc[1]["adj_factor"]) == pytest.approx(expected_af, rel=1e-6)
+    assert float(rebuilt.iloc[2]["adj_factor"]) == pytest.approx(expected_af, rel=1e-6)
+    # Non-ex-date adjusted return matches raw return exactly
+    raw_ret = float(rebuilt.iloc[2]["raw_close"]) / float(rebuilt.iloc[1]["raw_close"]) - 1.0
+    adj_ret = float(rebuilt.iloc[2]["adj_close"]) / float(rebuilt.iloc[1]["adj_close"]) - 1.0
+    assert adj_ret == pytest.approx(raw_ret, abs=1e-6)
+
+    # 4) Incremental ETF sync in multiplicative_ca mode fetches raw_only=True and preserves adj_factor
+    written = mds.sync_symbol("SH510880", AssetType.ETF, end_date="2026-12-10")
+    assert written == 1
+    assert stub.raw_only_flags == [True]
+    after_sync = db.get_bars_df("SH510880")
+    assert float(after_sync.iloc[-1]["adj_factor"]) == pytest.approx(expected_af, rel=1e-6)
+    rep = audit_database_quality(db)
+    assert not any(i.category == "negative_bonus_ca" for i in rep.issues)
+
+
+def test_etf_unheld_on_demand_ca_and_retroactive_rebuild(tmp_path: Path) -> None:
+    """Unheld ETFs in multiplicative_ca mode auto-check official CA once/day and rebuild retroactively on late CA."""
+    db = QuantDB(tmp_path / "etf_retro.db")
+    cfg = load_config()
+    db.set_meta("adj_method", "multiplicative_ca")
+    dates = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"]
+    db.upsert_trading_calendar(dates)
+
+    # Seed unheld ETF bars through 2026-12-09 with adj_factor=1.0 (dividend on 2026-12-08 not yet synced)
+    for dt, rc in [("2026-12-07", 3.0), ("2026-12-08", 2.88), ("2026-12-09", 2.94)]:
+        db.upsert_bars(
+            [
+                DailyBar(
+                    code="SH510880",
+                    trade_date=dt,
+                    raw_open=rc,
+                    raw_high=rc,
+                    raw_low=rc,
+                    raw_close=rc,
+                    adj_open=rc,
+                    adj_high=rc,
+                    adj_low=rc,
+                    adj_close=rc,
+                    adj_factor=1.0,
+                    volume=10000.0,
+                    amount=rc * 1.0e6,
+                    source="tencent",
+                )
+            ],
+            source="tencent",
+        )
+
+    class _RetroStubProvider:
+        def __init__(self) -> None:
+            self.ca_calls = 0
+
+        def fetch_history(
+            self,
+            code: str,
+            asset_type: AssetType,
+            start_date: str,
+            end_date: str,
+            preferred_source: str | None = None,
+            *,
+            raw_only: bool = False,
+        ) -> list[DailyBar]:
+            return [
+                DailyBar(
+                    code=code,
+                    trade_date="2026-12-10",
+                    raw_open=3.0,
+                    raw_high=3.0,
+                    raw_low=3.0,
+                    raw_close=3.0,
+                    adj_open=3.0,
+                    adj_high=3.0,
+                    adj_low=3.0,
+                    adj_close=3.0,
+                    adj_factor=1.0,
+                    volume=10000.0,
+                    amount=3.0e6,
+                    source="tencent",
+                )
+            ]
+
+        def fetch_corporate_actions(
+            self,
+            code: str,
+            asset_type: AssetType,
+            start_date: str,
+            end_date: str,
+        ) -> list[CorporateAction]:
+            self.ca_calls += 1
+            return [
+                CorporateAction(
+                    code=code,
+                    ex_date="2026-12-08",
+                    cash_dividend_per_share=0.12,
+                    bonus_shares_ratio=0.0,
+                    source="provider",
+                )
+            ]
+
+    stub = _RetroStubProvider()
+    mds = MarketDataService(db, cfg, provider=stub)  # type: ignore[arg-type]
+    # Unheld ETF incremental sync on 2026-12-10 discovers late 2026-12-08 dividend -> auto-rebuilds history + applies to 12-10
+    written = mds.sync_symbol("SH510880", AssetType.ETF, end_date="2026-12-10", is_held=False)
+    assert written == 1
+    assert stub.ca_calls == 1
+
+    df = db.get_bars_df("SH510880")
+    expected_af = 3.0 / (3.0 - 0.12)
+    assert float(df.iloc[0]["adj_factor"]) == pytest.approx(1.0)
+    assert float(df.iloc[1]["adj_factor"]) == pytest.approx(expected_af, rel=1e-6)
+    assert float(df.iloc[2]["adj_factor"]) == pytest.approx(expected_af, rel=1e-6)
+    assert float(df.iloc[3]["adj_factor"]) == pytest.approx(expected_af, rel=1e-6)
+
+    # Re-running on the same as_of_date does NOT re-fetch F10 CA (throttled to once/day)
+    written2 = mds.sync_symbol("SH510880", AssetType.ETF, end_date="2026-12-10", is_held=False)
+    assert written2 == 0
+    assert stub.ca_calls == 1

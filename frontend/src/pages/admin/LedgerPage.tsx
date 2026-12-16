@@ -193,6 +193,10 @@ export const LedgerPage: React.FC = () => {
           </div>
           <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
             PAPER · {currentMeta?.label || account}
+            {currentMeta?.resolved_version_tag &&
+            !(currentMeta?.label || "").includes(currentMeta.resolved_version_tag)
+              ? ` · ${currentMeta.resolved_version_tag}`
+              : ""}
           </span>
         </div>
 

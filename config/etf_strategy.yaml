@@ -1,11 +1,11 @@
 # ETF 轮动与大类资产配置独立量化策略配置
-# 对应策略说明：docs/v1.6.0-aggressive策略说明.md
-# 说明：当前参数已按 v1.6.0-aggressive 实证升级（0 重叠双引擎 + Core 75% 方差倒数/50%上限 + Satellite 25% Top1/MA30/量价20%）。
+# 对应策略说明：docs/v1.7.0-aggressive策略说明.md
+# 说明：当前参数已按 v1.7.0-aggressive 实证升级（0 重叠双引擎 + Core 75% 快慢EWMA Yang-Zhang 15/60 方差倒数/50%上限 + Satellite 25% Top1/MA30/量价20%）。
 
 meta:
   name: "etf_aggressive"
-  version: "1.6.0-aggressive"
-  engine_version: "v1.6"
+  version: "1.7.0-aggressive"
+  engine_version: "v1.7"
   db_path: "data/quant.db"
   start_date: "2016-01-01"
   end_date: null
@@ -29,8 +29,10 @@ instruments:
   SH515030: { name: "新能源车ETF", category: "sector" }
   SH512660: { name: "军工ETF", category: "sector" }
   SH562500: { name: "机器人ETF", category: "sector" }
-  SH513100: { name: "纳指ETF", category: "overseas", fallback: "SH513500" }
-  SH513500: { name: "标普500ETF", category: "overseas", fallback: "SH513100" }
+  SH513100: { name: "纳指ETF", category: "overseas", fallback: "SZ159941" }
+  SZ159941: { name: "纳指ETF(广发)", category: "overseas", fallback: "SH513100" }
+  SH513500: { name: "标普500ETF", category: "overseas", fallback: "SZ159655" }
+  SZ159655: { name: "标普ETF(华夏)", category: "overseas", fallback: "SH513500" }
   SH513180: { name: "恒生科技指数ETF", category: "overseas", fallback: "SH513010" }
   SH513010: { name: "恒生科技ETF", category: "overseas", fallback: "SH513180" }
   SH518880: { name: "黄金ETF", category: "commodity" }
@@ -88,7 +90,7 @@ pools:
     - "SH512010"
     - "SZ159928"
 
-# 子引擎 A：大类资产风险平价（Core）— 已按 v1.6.0 实证冻结（N1 0重叠 + 方差倒数 + 50%上限）
+# 子引擎 A：大类资产风险平价（Core）— 已按 v1.7.0 实证升级（N1 0重叠 + 快慢EWMA Yang-Zhang 15/60 方差倒数 + 50%上限）
 core:
   enabled: true
   cn_equity_mode: "dividend"       # E-02 冻结: 红利ETF
@@ -104,7 +106,7 @@ core:
   max_asset_weight: 0.50           # v1.6.0 升级: Core 内部单资产权重上限 50%（全账户目标上限 37.5%）
   bond_weight_cap: null            # 无国债桶时置空
   rebalance_freq: "monthly"        # E-05 冻结: 月频优于季频
-  drift_deadband: 0.03             # E-05 冻结: 3% 死区
+  drift_deadband: 0.04             # 与 10万×75% 下 3000元最小交易额对齐（运行时叠加动态下限 min_trade_amount / core_budget）
 
 # 子引擎 B：动量轮动（Satellite）— 已按 E-06 ~ E-09 与 v1.5.0 实证冻结
 satellite:

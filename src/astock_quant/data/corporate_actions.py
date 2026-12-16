@@ -535,6 +535,7 @@ def compute_multiplicative_adj_bars(
         .reset_index(drop=True)
     )
     act_map = _to_action_map(actions)
+    ordered_actions = sorted(act_map.items(), key=lambda kv: kv[0])
     n = len(out)
     rc_arr = pd.to_numeric(out["raw_close"], errors="coerce").to_numpy(dtype=float)
     ro_arr = pd.to_numeric(out["raw_open"], errors="coerce").to_numpy(dtype=float)
@@ -545,11 +546,18 @@ def compute_multiplicative_adj_bars(
     factors = [1.0] * n
     cur_f = 1.0
     prev_rc = rc_arr[0] if (n > 0 and math.isfinite(rc_arr[0]) and rc_arr[0] > 0.0) else 0.0
+    prev_dt = td_list[0][:10] if n > 0 else ""
+    act_idx = 0
+    while act_idx < len(ordered_actions) and ordered_actions[act_idx][0] <= prev_dt:
+        act_idx += 1
 
     for i in range(1, n):
         dt = td_list[i][:10]
-        act = act_map.get(dt)
-        if act is not None and prev_rc > 0.0:
+        while act_idx < len(ordered_actions) and ordered_actions[act_idx][0] <= dt:
+            ex_dt, act = ordered_actions[act_idx]
+            act_idx += 1
+            if ex_dt <= prev_dt or prev_rc <= 0.0:
+                continue
             ok, reason = validate_corporate_action(act, prev_raw_close=prev_rc)
             if ok:
                 p_ex = calc_ex_reference_price(prev_rc, act)
@@ -558,8 +566,9 @@ def compute_multiplicative_adj_bars(
                     if math.isfinite(ratio) and ratio > 0.0:
                         cur_f = cur_f * ratio
             else:
-                logger.warning("Skipping invalid CA on %s during multiplicative rebuild: %s", dt, reason)
+                logger.warning("Skipping invalid CA on %s during multiplicative rebuild: %s", ex_dt, reason)
         factors[i] = cur_f
+        prev_dt = dt
         if math.isfinite(rc_arr[i]) and rc_arr[i] > 0.0:
             prev_rc = rc_arr[i]
 
@@ -606,20 +615,51 @@ def apply_multiplicative_adjustment(
         else (ordered[0].raw_close if ordered[0].raw_close > 0.0 else 0.0)
     )
 
+    ordered_actions = sorted(act_map.items(), key=lambda kv: kv[0])
+    act_idx = 0
+    prev_dt = ""
+    if not has_prior_anchor and ordered:
+        first_dt = str(ordered[0].trade_date)[:10]
+        while act_idx < len(ordered_actions) and ordered_actions[act_idx][0] <= first_dt:
+            act_idx += 1
+        prev_dt = first_dt
+
     for i, bar in enumerate(ordered):
+        dt = str(bar.trade_date)[:10]
         if i > 0 or has_prior_anchor:
-            dt = str(bar.trade_date)[:10]
-            act = act_map.get(dt)
-            if act is not None and prev_rc > 0.0:
-                ok, reason = validate_corporate_action(act, prev_raw_close=prev_rc)
-                if ok:
-                    p_ex = calc_ex_reference_price(prev_rc, act)
-                    if p_ex > 0.0 and math.isfinite(p_ex):
-                        ratio = prev_rc / p_ex
-                        if math.isfinite(ratio) and ratio > 0.0:
-                            cur_f = cur_f * ratio
-                else:
-                    logger.warning("Skipping invalid CA for %s on %s: %s", bar.code, dt, reason)
+            if has_prior_anchor and i == 0:
+                # For incremental sync with prior anchor, match actions on or strictly before dt
+                # only when ex_date == dt (caller passes prior bar's close as anchor)
+                act = act_map.get(dt)
+                if act is not None and prev_rc > 0.0:
+                    ok, reason = validate_corporate_action(act, prev_raw_close=prev_rc)
+                    if ok:
+                        p_ex = calc_ex_reference_price(prev_rc, act)
+                        if p_ex > 0.0 and math.isfinite(p_ex):
+                            ratio = prev_rc / p_ex
+                            if math.isfinite(ratio) and ratio > 0.0:
+                                cur_f = cur_f * ratio
+                    else:
+                        logger.warning("Skipping invalid CA for %s on %s: %s", bar.code, dt, reason)
+                while act_idx < len(ordered_actions) and ordered_actions[act_idx][0] <= dt:
+                    act_idx += 1
+            else:
+                while act_idx < len(ordered_actions) and ordered_actions[act_idx][0] <= dt:
+                    ex_dt, act = ordered_actions[act_idx]
+                    act_idx += 1
+                    if prev_dt and ex_dt <= prev_dt:
+                        continue
+                    if prev_rc <= 0.0:
+                        continue
+                    ok, reason = validate_corporate_action(act, prev_raw_close=prev_rc)
+                    if ok:
+                        p_ex = calc_ex_reference_price(prev_rc, act)
+                        if p_ex > 0.0 and math.isfinite(p_ex):
+                            ratio = prev_rc / p_ex
+                            if math.isfinite(ratio) and ratio > 0.0:
+                                cur_f = cur_f * ratio
+                    else:
+                        logger.warning("Skipping invalid CA for %s on %s: %s", bar.code, ex_dt, reason)
 
         out.append(
             bar.model_copy(
@@ -632,6 +672,7 @@ def apply_multiplicative_adjustment(
                 }
             )
         )
+        prev_dt = dt
         if bar.raw_close > 0.0:
             prev_rc = bar.raw_close
     return out

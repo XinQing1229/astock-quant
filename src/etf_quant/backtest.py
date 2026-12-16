@@ -566,6 +566,7 @@ def run_backtest(
             date_idx=idx,
             current_weights=cur_weights,
             current_drawdown=cur_dd,
+            current_equity=close_equity,
         )
         for ev in decision.premium_events:
             premium_events.append((trade_date, ev))

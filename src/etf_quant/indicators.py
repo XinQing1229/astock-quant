@@ -54,6 +54,93 @@ def downside_volatility_arr(clean_arr: np.ndarray, window: int) -> float | None:
     return math.sqrt(max(semivar, 1e-12)) * _SQRT_252
 
 
+def ewma_volatility_arr(
+    clean_arr: np.ndarray,
+    halflife: float = 60.0,
+    min_window: int = 60,
+) -> float | None:
+    """Strictly causal exponentially weighted annualized close-to-close volatility."""
+    if halflife <= 0.0 or len(clean_arr) < min_window + 1:
+        return None
+    use_len = min(len(clean_arr), max(min_window * 3, 180) + 1)
+    tail = clean_arr[-use_len:]
+    prev = tail[:-1]
+    if np.any(prev <= 0.0):
+        return None
+    rets = tail[1:] / prev - 1.0
+    n = len(rets)
+    lam = math.exp(-math.log(2.0) / float(halflife))
+    ages = np.arange(n - 1, -1, -1, dtype=np.float64)
+    w = lam**ages
+    w_sum = float(np.sum(w))
+    if w_sum <= 0.0:
+        return None
+    w /= w_sum
+    mu = float(np.sum(w * rets))
+    var = float(np.sum(w * (rets - mu) ** 2))
+    if not math.isfinite(var) or var <= 1e-12:
+        return None
+    return math.sqrt(var) * _SQRT_252
+
+
+def ewma_yang_zhang_volatility_arr(
+    clean_o: np.ndarray,
+    clean_h: np.ndarray,
+    clean_l: np.ndarray,
+    clean_c: np.ndarray,
+    halflife: float = 60.0,
+    min_window: int = 60,
+) -> float | None:
+    """Strictly causal EWMA Yang-Zhang OHLC annualized volatility estimator.
+
+    Combines exponentially weighted overnight jump variance, open-to-close variance,
+    and Rogers-Satchell intraday range variance for higher efficiency on cross-market ETFs.
+    """
+    n_tot = min(len(clean_o), len(clean_h), len(clean_l), len(clean_c))
+    if halflife <= 0.0 or n_tot < min_window + 1:
+        return None
+    use_len = min(n_tot - 1, max(min_window * 3, 180))
+    o_w = clean_o[-use_len:]
+    h_w = clean_h[-use_len:]
+    l_w = clean_l[-use_len:]
+    c_w = clean_c[-use_len:]
+    c_prev = clean_c[-(use_len + 1) : -1]
+    if (
+        np.any(o_w <= 0.0)
+        or np.any(h_w <= 0.0)
+        or np.any(l_w <= 0.0)
+        or np.any(c_w <= 0.0)
+        or np.any(c_prev <= 0.0)
+    ):
+        return None
+
+    log_oc = np.log(o_w / c_prev)
+    log_co = np.log(c_w / o_w)
+    log_ho = np.log(h_w / o_w)
+    log_lo = np.log(l_w / o_w)
+    log_hc = np.log(h_w / c_w)
+    log_lc = np.log(l_w / c_w)
+
+    lam = math.exp(-math.log(2.0) / float(halflife))
+    ages = np.arange(use_len - 1, -1, -1, dtype=np.float64)
+    w = lam**ages
+    w_sum = float(np.sum(w))
+    if w_sum <= 0.0:
+        return None
+    w /= w_sum
+
+    mu_oc = float(np.sum(w * log_oc))
+    mu_co = float(np.sum(w * log_co))
+    var_oc = float(np.sum(w * (log_oc - mu_oc) ** 2))
+    var_co = float(np.sum(w * (log_co - mu_co) ** 2))
+    rs = float(np.sum(w * (log_ho * log_hc + log_lo * log_lc)))
+    k = 0.34 / (1.34 + (float(min_window) + 1.0) / max(float(min_window) - 1.0, 1.0))
+    yz_var = var_oc + k * var_co + (1.0 - k) * max(rs, 0.0)
+    if not math.isfinite(yz_var) or yz_var <= 1e-12:
+        return None
+    return math.sqrt(yz_var) * _SQRT_252
+
+
 def regression_slope_r2_arr(
     clean_arr: np.ndarray,
     window: int,

@@ -14,6 +14,10 @@ export const PrecloseKpiStrip: React.FC<{
     Number.isFinite(totalEquity) && totalEquity > 0 && Number.isFinite(cash)
       ? cash / totalEquity
       : 0;
+  const repoInvestable =
+    Number.isFinite(cash) && Number.isFinite(totalEquity) && totalEquity > 0
+      ? Math.floor(Math.max(0, cash - totalEquity * 0.005) / 1000) * 1000
+      : 0;
   const marketValue =
     summary.market_value !== undefined
       ? Number(summary.market_value)
@@ -21,22 +25,24 @@ export const PrecloseKpiStrip: React.FC<{
         ? Math.max(0, totalEquity - cash)
         : 0;
   const positionRatio = Number(summary.position_ratio);
+  const hasDailyPnl =
+    summary.daily_pnl !== undefined &&
+    summary.daily_pnl !== null &&
+    Number.isFinite(Number(summary.daily_pnl));
+  const dailyPnl = hasDailyPnl ? Number(summary.daily_pnl) : 0;
+  const dailyPnlPct =
+    summary.daily_pnl_pct !== undefined &&
+    summary.daily_pnl_pct !== null &&
+    Number.isFinite(Number(summary.daily_pnl_pct))
+      ? Number(summary.daily_pnl_pct)
+      : 0;
 
   return (
-    <section className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+    <section className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
       <div className="px-4 py-3">
         <div className="text-[11px] font-medium text-slate-500">总资产</div>
         <div className="mt-1 font-mono text-base font-semibold text-slate-900">
           {formatMoney(totalEquity)}
-        </div>
-      </div>
-      <div className="px-4 py-3">
-        <div className="text-[11px] font-medium text-slate-500">可用现金</div>
-        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
-          {formatMoney(cash)}{" "}
-          <span className="text-xs font-medium text-slate-500">
-            ({formatPct(cashRatio)})
-          </span>
         </div>
       </div>
       <div className="px-4 py-3">
@@ -47,6 +53,40 @@ export const PrecloseKpiStrip: React.FC<{
             ({formatPct(positionRatio)})
           </span>
         </div>
+      </div>
+      <div className="px-4 py-3">
+        <div className="text-[11px] font-medium text-slate-500">可用现金</div>
+        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
+          {formatMoney(cash)}{" "}
+          <span className="text-xs font-medium text-slate-500">
+            ({formatPct(cashRatio)})
+          </span>
+        </div>
+        {repoInvestable >= 1000 && cashRatio >= 0.03 ? (
+          <div
+            className="mt-0.5 text-[11px] font-medium text-teal-700"
+            title="保留约0.5%现金缓冲后按1000元整倍测算，可做1天期国债逆回购(GC001/204001或R-001/131810)，次日开盘可用不误交易"
+          >
+            可做 1 天逆回购 ¥{repoInvestable.toLocaleString("zh-CN")}
+          </div>
+        ) : null}
+      </div>
+      <div className="px-4 py-3">
+        <div className="text-[11px] font-medium text-slate-500">今日盈亏</div>
+        {hasDailyPnl ? (
+          <div
+            className={`mt-1 font-mono text-base font-semibold ${
+              dailyPnl >= 0 ? "text-red-600" : "text-green-600"
+            }`}
+          >
+            {formatMoney(dailyPnl, true)}{" "}
+            <span className="text-xs font-medium">
+              ({formatPct(dailyPnlPct, true)})
+            </span>
+          </div>
+        ) : (
+          <div className="mt-1 font-mono text-base font-semibold text-slate-400">—</div>
+        )}
       </div>
       <div className="px-4 py-3">
         <div className="text-[11px] font-medium text-slate-500">累计盈亏</div>
@@ -457,6 +497,7 @@ export const CurrentHoldingsCard: React.FC<{
               <th className="px-4 py-2.5">标的</th>
               <th className="px-4 py-2.5 text-right">总股 / 可卖</th>
               <th className="px-4 py-2.5 text-right">成本 / 现价</th>
+              <th className="px-4 py-2.5 text-right">今日盈亏</th>
               <th className="px-4 py-2.5 text-right">浮盈亏</th>
               <th className="px-4 py-2.5 text-right">
                 {getStrategyCapabilities(isEtfRotation).riskColumnHeader}
@@ -464,47 +505,68 @@ export const CurrentHoldingsCard: React.FC<{
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {holdings.map((h) => (
-              <tr
-                key={h.code}
-                onClick={() => onSelectSymbol(h.code)}
-                className={`cursor-pointer transition ${
-                  selectedSymbol === h.code ? "bg-slate-100/90" : "hover:bg-slate-50/80"
-                }`}
-              >
-                <td className="px-4 py-2.5 font-medium text-slate-900">
-                  {h.name} <span className="font-mono text-[11px] text-slate-400">{h.code}</span>
-                  {h.protected_holding && (
-                    <span className="ml-1.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
-                      保护态
-                    </span>
-                  )}
-                </td>
-                <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                  {h.total_shares} / {h.available_shares}
-                </td>
-                <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                  {formatPrice(h.avg_cost)} / {formatPrice(h.last_price)}
-                </td>
-                <td
-                  className={`px-4 py-2.5 text-right font-mono font-semibold ${
-                    h.unrealized_pnl >= 0 ? "text-red-600" : "text-green-600"
+            {holdings.map((h) => {
+              const hasDailyPnl = typeof h.daily_pnl === "number" && Number.isFinite(h.daily_pnl);
+              const dailyPnlVal = hasDailyPnl ? Number(h.daily_pnl) : 0;
+              const dailyPnlPctVal =
+                typeof h.daily_pnl_pct === "number" && Number.isFinite(h.daily_pnl_pct)
+                  ? Number(h.daily_pnl_pct)
+                  : 0;
+              return (
+                <tr
+                  key={h.code}
+                  onClick={() => onSelectSymbol(h.code)}
+                  className={`cursor-pointer transition ${
+                    selectedSymbol === h.code ? "bg-slate-100/90" : "hover:bg-slate-50/80"
                   }`}
                 >
-                  {formatMoney(h.unrealized_pnl, true)} ({formatPct(h.unrealized_pnl_pct, true)})
-                </td>
-                <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                  {isEtfRotation
-                    ? renderEtfEngineAndPremiumCell(
-                        h.engine_type,
-                        h.engine_label,
-                        h.target_weight,
-                        h.etf_premium_rate
-                      )
-                    : `${formatPrice(h.hard_stop_price)} / ${formatPrice(h.trailing_stop_price)}`}
-                </td>
-              </tr>
-            ))}
+                  <td className="px-4 py-2.5 font-medium text-slate-900">
+                    {h.name} <span className="font-mono text-[11px] text-slate-400">{h.code}</span>
+                    {h.protected_holding && (
+                      <span className="ml-1.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                        保护态
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono text-slate-700">
+                    {h.total_shares} / {h.available_shares}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono text-slate-700">
+                    {formatPrice(h.avg_cost)} / {formatPrice(h.last_price)}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 text-right font-mono font-semibold ${
+                      !hasDailyPnl
+                        ? "text-slate-400"
+                        : dailyPnlVal >= 0
+                          ? "text-red-600"
+                          : "text-green-600"
+                    }`}
+                  >
+                    {hasDailyPnl
+                      ? `${formatMoney(dailyPnlVal, true)} (${formatPct(dailyPnlPctVal, true)})`
+                      : "—"}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 text-right font-mono font-semibold ${
+                      h.unrealized_pnl >= 0 ? "text-red-600" : "text-green-600"
+                    }`}
+                  >
+                    {formatMoney(h.unrealized_pnl, true)} ({formatPct(h.unrealized_pnl_pct, true)})
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono text-slate-700">
+                    {isEtfRotation
+                      ? renderEtfEngineAndPremiumCell(
+                          h.engine_type,
+                          h.engine_label,
+                          h.target_weight,
+                          h.etf_premium_rate
+                        )
+                      : `${formatPrice(h.hard_stop_price)} / ${formatPrice(h.trailing_stop_price)}`}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

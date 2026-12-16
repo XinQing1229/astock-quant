@@ -1,5 +1,5 @@
-import React from "react";
-import { Archive, ArchiveRestore, Lock, Trash2 } from "lucide-react";
+import React, { useState } from "react";
+import { Archive, ArchiveRestore, Check, Lock, Pencil, Trash2, X } from "lucide-react";
 import {
   DEFAULT_PAPER_ACCOUNT_ID,
   updateAdminAccountConfig,
@@ -44,7 +44,30 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
   onSelectAccount,
   onUpdateConfig,
   onRequestDelete,
-}) => (
+}) => {
+  const [editingAccount, setEditingAccount] = useState<string | null>(null);
+  const [editingLabel, setEditingLabel] = useState("");
+
+  const startRename = (acct: AccountMeta) => {
+    setEditingAccount(acct.account);
+    setEditingLabel(acct.label);
+  };
+
+  const cancelRename = () => {
+    setEditingAccount(null);
+    setEditingLabel("");
+  };
+
+  const commitRename = (acct: AccountMeta) => {
+    const trimmed = editingLabel.trim();
+    if (trimmed && trimmed !== acct.label) {
+      onUpdateConfig(acct.account, { label: trimmed });
+    }
+    setEditingAccount(null);
+    setEditingLabel("");
+  };
+
+  return (
   <div className="overflow-x-auto rounded-lg border border-slate-200">
     <table className="w-full text-left text-xs">
       <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
@@ -81,13 +104,63 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
             >
               <td className="px-3 py-2.5">
                 <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onSelectAccount(acct.account)}
-                    className="cursor-pointer font-semibold text-slate-900 hover:underline"
-                  >
-                    {acct.label}
-                  </button>
+                  {editingAccount === acct.account ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={editingLabel}
+                        autoFocus
+                        disabled={updating}
+                        aria-label={`重命名 ${acct.account}`}
+                        onChange={(e) => setEditingLabel(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRename(acct);
+                          } else if (e.key === "Escape") {
+                            cancelRename();
+                          }
+                        }}
+                        className="w-36 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        title="保存名称"
+                        disabled={updating}
+                        onClick={() => commitRename(acct)}
+                        className="cursor-pointer rounded p-0.5 text-emerald-600 hover:bg-emerald-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="取消"
+                        onClick={cancelRename}
+                        className="cursor-pointer rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onSelectAccount(acct.account)}
+                        className="cursor-pointer font-semibold text-slate-900 hover:underline"
+                      >
+                        {acct.label}
+                      </button>
+                      <button
+                        type="button"
+                        title="重命名模拟盘"
+                        disabled={updating}
+                        onClick={() => startRename(acct)}
+                        className="cursor-pointer rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
                   {isSelected && (
                     <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-white">
                       当前
@@ -290,4 +363,5 @@ export const PaperAccountCompareTable: React.FC<PaperAccountCompareTableProps> =
       </tbody>
     </table>
   </div>
-);
+  );
+};

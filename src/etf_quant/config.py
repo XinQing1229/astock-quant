@@ -17,8 +17,8 @@ class InstrumentMeta(BaseModel):
 
 class MetaConfig(BaseModel):
     name: str = "etf_dual_engine"
-    version: str = "0.1.0-baseline"
-    engine_version: str = "v1.6"
+    version: str = "1.7.0-aggressive"
+    engine_version: str = "v1.7"
     db_path: str = "data/quant.db"
     start_date: str = "2016-01-01"
     end_date: str | None = None

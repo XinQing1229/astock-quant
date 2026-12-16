@@ -342,6 +342,28 @@ def run_daily_workflow(
                     reference_date=eff_date,
                     force_data_gate=force,
                 )
+                # Best-effort non-blocking accumulation of daily ETF shares & option QVIX
+                if getattr(service.config.market, "enable_daily_etf_orthogonal_sync", True) and hasattr(
+                    service, "sync_etf_orthogonal_daily"
+                ):
+                    t_ortho = time.perf_counter()
+                    try:
+                        ortho_res = service.sync_etf_orthogonal_daily(trade_date=eff_date)
+                        stage_timings_ms["etf_orthogonal_ms"] = round(
+                            (time.perf_counter() - t_ortho) * 1000.0, 2
+                        )
+                        if isinstance(ortho_res, dict) and not ortho_res.get("skipped"):
+                            logger.info(
+                                "Daily review ETF orthogonal sync (%s): shares=%s, iv=%s, errors=%d",
+                                eff_date,
+                                ortho_res.get("shares_written", 0),
+                                ortho_res.get("iv_written", 0),
+                                len(ortho_res.get("errors") or []),
+                            )
+                    except Exception as exc:
+                        logger.warning(
+                            "Daily review ETF orthogonal sync skipped due to error: %s", exc
+                        )
             else:
                 # R0-1: Lightweight fail-closed preclose audit gate
                 pre_audit = service.audit_preclose_readiness(reference_date=eff_date)

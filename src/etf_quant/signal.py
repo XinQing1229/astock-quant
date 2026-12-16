@@ -28,6 +28,22 @@ class OrderPlanItem:
     note: str
 
 
+def compute_idle_cash_repo_amount(
+    projected_cash: float,
+    total_equity: float,
+    cash_buffer_ratio: float = 0.005,
+    unit: float = 1000.0,
+) -> float:
+    """Compute 1-day treasury reverse-repo investable cash in 1,000 RMB multiples after buffer."""
+    if not (math.isfinite(projected_cash) and math.isfinite(total_equity)):
+        return 0.0
+    reserve = max(0.0, float(total_equity) * max(0.0, float(cash_buffer_ratio)))
+    excess = max(0.0, float(projected_cash) - reserve)
+    if excess < unit or unit <= 0.0:
+        return 0.0
+    return float(math.floor(excess / unit) * unit)
+
+
 @dataclass
 class LiveSignalPlan:
     signal_date: str
@@ -43,6 +59,8 @@ class LiveSignalPlan:
     orders: list[OrderPlanItem]
     premium_events: list[str] = field(default_factory=list)
     satellite_top_scores: list[tuple[str, str, float]] = field(default_factory=list)
+    projected_idle_cash: float = 0.0
+    repo_investable_cash: float = 0.0
 
 
 def generate_rebalance_plan(
@@ -100,6 +118,7 @@ def generate_rebalance_plan(
         current_drawdown=current_drawdown,
         force=True,
         live_mode=True,
+        current_equity=equity,
     )
 
     lot = cfg.portfolio.lot_size
@@ -173,6 +192,19 @@ def generate_rebalance_plan(
         for code, sc in sorted(sat_scores_raw.items(), key=lambda kv: float(kv[1]), reverse=True):
             top_scores.append((code, cfg.instrument_name(code), float(sc)))
 
+    projected_cash = cur_cash
+    for o in orders:
+        if o.side == "SELL":
+            projected_cash += max(0.0, o.est_amount - o.est_commission)
+        elif o.side == "BUY":
+            projected_cash -= o.est_amount + o.est_commission
+    projected_cash = max(0.0, round(projected_cash, 2))
+    repo_cash = compute_idle_cash_repo_amount(
+        projected_cash=projected_cash,
+        total_equity=equity,
+        cash_buffer_ratio=buf,
+    )
+
     return LiveSignalPlan(
         signal_date=signal_date,
         total_equity=equity,
@@ -187,4 +219,6 @@ def generate_rebalance_plan(
         orders=orders,
         premium_events=list(decision.premium_events),
         satellite_top_scores=top_scores,
+        projected_idle_cash=projected_cash,
+        repo_investable_cash=repo_cash,
     )
