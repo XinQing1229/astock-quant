@@ -405,13 +405,7 @@ class MarketDataServiceMixin:
             return {"skipped": True, "shares_written": 0, "iv_written": 0, "errors": []}
 
         # Guard: only run when at least one configured ETF actually exists in local daily_bars
-        with self.db._read_conn() as conn:
-            ph = ",".join("?" for _ in candidate_codes)
-            present_rows = conn.execute(
-                f"SELECT DISTINCT code FROM daily_bars WHERE code IN ({ph})",
-                candidate_codes,
-            ).fetchall()
-        present_codes = [str(r["code"]) for r in present_rows]
+        present_codes = self.db.list_present_bar_codes(candidate_codes)
         if not present_codes:
             return {"skipped": True, "shares_written": 0, "iv_written": 0, "errors": []}
 

@@ -434,15 +434,11 @@ def ops_sync_etf_orthogonal(
 
     latest_td: str | None = None
     share_date_list: list[str] | None = None
-    with service.db._read_conn() as conn:
-        td_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM daily_bars ORDER BY trade_date DESC LIMIT ?",
-            (int(share_days),),
-        ).fetchall()
-    if td_rows:
-        latest_td = str(td_rows[0]["trade_date"])
+    recent_tds = service.db.list_recent_bar_trade_dates(share_days)
+    if recent_tds:
+        latest_td = recent_tds[0]
         if share_days > 1:
-            share_date_list = [str(r["trade_date"]) for r in reversed(td_rows)]
+            share_date_list = list(reversed(recent_tds))
 
     summary = sync_etf_orthogonal_data(
         service.db,

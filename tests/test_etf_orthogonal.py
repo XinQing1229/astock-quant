@@ -362,3 +362,36 @@ def test_cboe_iv_parser_strict_pit_alignment_and_v17_iv_engine(tmp_path: Path) -
     cfg.meta.engine_version = "v1.7-iv"
     comb = create_etf_combiner(cfg)
     assert comb.__class__.__name__ == "EwmaYzIvDualEngineCombiner"
+
+
+def test_bars_repo_orthogonal_query_helpers(tmp_path: Path) -> None:
+    db = QuantDB(tmp_path / "repo_helpers.db")
+    assert db.list_recent_bar_trade_dates(5) == []
+    assert db.list_recent_bar_trade_dates(0) == []
+    assert db.list_present_bar_codes([]) == []
+    assert db.get_bar_raw_closes_map([]) == {}
+
+    with db.transaction() as conn:
+        for code, td, px in [
+            ("SH510300", "2026-01-05", 4.0),
+            ("SH510300", "2026-01-06", 4.1),
+            ("SH513100", "2026-01-07", 1.5),
+            ("SH513500", "2026-01-07", 0.0),
+        ]:
+            conn.execute(
+                """
+                INSERT INTO daily_bars
+                    (code, trade_date, raw_open, raw_high, raw_low, raw_close,
+                     adj_open, adj_high, adj_low, adj_close, adj_factor, volume, amount, is_suspended, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, 1000.0, 1000000.0, 0, 'test', '2026-01-08')
+                """,
+                (code, td, px, px, px, px, px, px, px, px),
+            )
+
+    assert db.list_recent_bar_trade_dates(2) == ["2026-01-07", "2026-01-06"]
+    assert db.list_present_bar_codes(["SZ159915", "SH513100", "SH510300", "SH513100"]) == [
+        "SH513100",
+        "SH510300",
+    ]
+    closes = db.get_bar_raw_closes_map(["SH510300", "SH513500", "SZ159915"])
+    assert closes == {"SH510300": {"2026-01-05": 4.0, "2026-01-06": 4.1}}

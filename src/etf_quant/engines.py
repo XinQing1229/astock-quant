@@ -94,6 +94,15 @@ class CoreRiskParityEngine:
                 budgets[c2] = 0.5
         return budgets
 
+    def _estimate_core_vol(self, data: MarketDataBundle, date_idx: int, code: str) -> float | None:
+        clean_c = data.get_clean_close_prefix(date_idx, code)
+        if clean_c is None:
+            return None
+        return annualized_volatility_arr(clean_c, self.core_cfg.vol_window)
+
+    def _core_diagnostics(self, vols: dict[str, float]) -> dict[str, object]:
+        return {"vols": vols}
+
     def compute_target_weights(
         self,
         data: MarketDataBundle,
@@ -142,13 +151,8 @@ class CoreRiskParityEngine:
 
         vols: dict[str, float] = {}
         for code in candidates:
-            clean_c = data.get_clean_close_prefix(date_idx, code)
-            vol = (
-                annualized_volatility_arr(clean_c, self.core_cfg.vol_window)
-                if clean_c is not None
-                else None
-            )
-            if vol is not None:
+            vol = self._estimate_core_vol(data, date_idx, code)
+            if vol is not None and math.isfinite(vol) and vol > 0.0:
                 vols[code] = vol
 
         valid_codes = [c for c in candidates if c in vols]
@@ -200,7 +204,7 @@ class CoreRiskParityEngine:
             weights=dict(target),
             rebalanced=True,
             reason="initial_build" if is_first else "scheduled_rebalance",
-            diagnostics={"vols": vols},
+            diagnostics=self._core_diagnostics(vols),
         )
 
 
@@ -1184,99 +1188,8 @@ class EwmaYzCoreRiskParityEngine(CoreRiskParityEngine):
             return max(vf_c, vs_c)
         return annualized_volatility_arr(clean_c, win)
 
-    def compute_target_weights(
-        self,
-        data: MarketDataBundle,
-        date_idx: int,
-        current_core_weights: dict[str, float] | None = None,
-        force: bool = False,
-        min_effective_deadband: float | None = None,
-    ) -> EngineDecision:
-        if not self.core_cfg.enabled:
-            return EngineDecision(weights={}, rebalanced=False, reason="core_disabled")
-
-        is_first = not self._last_weights
-        is_sched = data.is_period_end(date_idx, self.core_cfg.rebalance_freq)
-        if not (force or is_first or is_sched):
-            return EngineDecision(
-                weights=dict(self._last_weights),
-                rebalanced=False,
-                reason="hold_between_periods",
-            )
-
-        min_days = max(self.cfg.portfolio.min_listing_days, self.core_cfg.vol_window + 1)
-        candidates = [
-            c
-            for c in self.core_cfg.active_codes()
-            if data.is_eligible_pit(date_idx, c, min_listing_days=min_days)
-        ]
-        if not candidates:
-            return EngineDecision(
-                weights=dict(self._last_weights),
-                rebalanced=False,
-                reason="no_eligible_core_assets",
-            )
-
-        budgets = self._risk_budgets(candidates)
-        caps: dict[str, float] = {}
-        if self.core_cfg.max_asset_weight is not None:
-            for c in candidates:
-                caps[c] = float(self.core_cfg.max_asset_weight)
-        if self.core_cfg.bond_weight_cap is not None and self.core_cfg.bond_code in candidates:
-            b_cap = float(self.core_cfg.bond_weight_cap)
-            caps[self.core_cfg.bond_code] = (
-                min(caps[self.core_cfg.bond_code], b_cap)
-                if self.core_cfg.bond_code in caps
-                else b_cap
-            )
-
-        vols: dict[str, float] = {}
-        for code in candidates:
-            vol = self._estimate_core_vol(data, date_idx, code)
-            if vol is not None and math.isfinite(vol) and vol > 0.0:
-                vols[code] = vol
-
-        valid_codes = [c for c in candidates if c in vols]
-        if not valid_codes:
-            return EngineDecision(
-                weights=dict(self._last_weights),
-                rebalanced=False,
-                reason="insufficient_vol_history",
-            )
-
-        if self.core_cfg.weighting_method == "ivw":
-            target = solve_ivw_weights(vols, caps=caps, risk_budgets=budgets)
-        else:
-            target = solve_inv_var_weights(vols, caps=caps, risk_budgets=budgets)
-
-        eff_deadband = max(
-            float(self.core_cfg.drift_deadband),
-            float(min_effective_deadband or 0.0),
-        )
-        if not force and not is_first and current_core_weights:
-            all_keys = set(target.keys()) | set(current_core_weights.keys())
-            max_drift = max(
-                abs(target.get(k, 0.0) - current_core_weights.get(k, 0.0)) for k in all_keys
-            )
-            if max_drift < eff_deadband:
-                return EngineDecision(
-                    weights=dict(self._last_weights),
-                    rebalanced=False,
-                    reason=f"within_deadband(max_drift={max_drift:.4f}<{eff_deadband:.4f})",
-                    diagnostics={
-                        "vols": vols,
-                        "candidate_target": target,
-                        "effective_deadband": eff_deadband,
-                    },
-                )
-
-        self._last_weights = dict(target)
-        return EngineDecision(
-            weights=dict(target),
-            rebalanced=True,
-            reason="initial_build" if is_first else "scheduled_rebalance",
-            diagnostics={"vols": vols, "estimator": "ewma_yz_max_15_60"},
-        )
+    def _core_diagnostics(self, vols: dict[str, float]) -> dict[str, object]:
+        return {"vols": vols, "estimator": "ewma_yz_max_15_60"}
 
 
 @register_etf_engine("v1.7")

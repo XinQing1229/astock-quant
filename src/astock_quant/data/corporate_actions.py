@@ -581,6 +581,26 @@ def compute_multiplicative_adj_bars(
     return out
 
 
+def _apply_ca_factor(
+    cur_f: float,
+    code: str,
+    ex_dt: str,
+    act: CorporateAction,
+    prev_rc: float,
+) -> float:
+    """Validate and multiply `cur_f` by the ex-right ratio for a single corporate action."""
+    ok, reason = validate_corporate_action(act, prev_raw_close=prev_rc)
+    if not ok:
+        logger.warning("Skipping invalid CA for %s on %s: %s", code, ex_dt, reason)
+        return cur_f
+    p_ex = calc_ex_reference_price(prev_rc, act)
+    if p_ex > 0.0 and math.isfinite(p_ex):
+        ratio = prev_rc / p_ex
+        if math.isfinite(ratio) and ratio > 0.0:
+            return cur_f * ratio
+    return cur_f
+
+
 def apply_multiplicative_adjustment(
     bars: list[DailyBar],
     actions: dict[str, CorporateAction] | list[CorporateAction] | None,
@@ -632,15 +652,7 @@ def apply_multiplicative_adjustment(
                 # only when ex_date == dt (caller passes prior bar's close as anchor)
                 act = act_map.get(dt)
                 if act is not None and prev_rc > 0.0:
-                    ok, reason = validate_corporate_action(act, prev_raw_close=prev_rc)
-                    if ok:
-                        p_ex = calc_ex_reference_price(prev_rc, act)
-                        if p_ex > 0.0 and math.isfinite(p_ex):
-                            ratio = prev_rc / p_ex
-                            if math.isfinite(ratio) and ratio > 0.0:
-                                cur_f = cur_f * ratio
-                    else:
-                        logger.warning("Skipping invalid CA for %s on %s: %s", bar.code, dt, reason)
+                    cur_f = _apply_ca_factor(cur_f, bar.code, dt, act, prev_rc)
                 while act_idx < len(ordered_actions) and ordered_actions[act_idx][0] <= dt:
                     act_idx += 1
             else:
@@ -651,15 +663,7 @@ def apply_multiplicative_adjustment(
                         continue
                     if prev_rc <= 0.0:
                         continue
-                    ok, reason = validate_corporate_action(act, prev_raw_close=prev_rc)
-                    if ok:
-                        p_ex = calc_ex_reference_price(prev_rc, act)
-                        if p_ex > 0.0 and math.isfinite(p_ex):
-                            ratio = prev_rc / p_ex
-                            if math.isfinite(ratio) and ratio > 0.0:
-                                cur_f = cur_f * ratio
-                    else:
-                        logger.warning("Skipping invalid CA for %s on %s: %s", bar.code, ex_dt, reason)
+                    cur_f = _apply_ca_factor(cur_f, bar.code, ex_dt, act, prev_rc)
 
         out.append(
             bar.model_copy(

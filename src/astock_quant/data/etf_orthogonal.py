@@ -40,11 +40,6 @@ DEFAULT_CBOE_IV_URL_BY_CODE: dict[str, str] = {
     "SH518880": "https://cdn.cboe.com/api/global/us_indices/daily_prices/GVZ_History.csv",
 }
 
-# QDII ETFs whose official T-day NAV is published on T+1 evening due to overseas time zones
-DEFAULT_QDII_CODES: frozenset[str] = frozenset(
-    {"SH513100", "SZ159941", "SH513500", "SZ159655", "SH513180", "SH513010"}
-)
-
 
 def _six_digit_code(code: str) -> str:
     norm = normalize_code(code)
@@ -481,16 +476,12 @@ def sync_etf_orthogonal_data(
     raw_close_by_code: dict[str, dict[str, float]] = {}
     raw_close_pair: dict[tuple[str, str], float] = {}
     if sync_nav_premium or sync_shares:
-        with db._read_conn() as conn:
-            ph = ",".join("?" for _ in norm_codes)
-            bar_rows = conn.execute(
-                f"SELECT code, trade_date, raw_close FROM daily_bars WHERE code IN ({ph}) AND raw_close > 0",
-                norm_codes,
-            ).fetchall()
-        for r in bar_rows:
-            c, td, px = str(r["code"]), str(r["trade_date"]), float(r["raw_close"])
-            raw_close_by_code.setdefault(c, {})[td] = px
-            raw_close_pair[(c, td)] = px
+        raw_close_by_code = db.get_bar_raw_closes_map(norm_codes)
+        raw_close_pair = {
+            (c, td): px
+            for c, td_map in raw_close_by_code.items()
+            for td, px in td_map.items()
+        }
 
     # 1) Historical official NAV -> daily_etf_premium backfill
     if sync_nav_premium:

@@ -311,6 +311,57 @@ class MarketBarsRepoMixin:
             ).fetchall()
         return [str(r["code"]) for r in rows]
 
+    def list_recent_bar_trade_dates(self, limit: int = 1) -> list[str]:
+        """Return up to `limit` most recent distinct trade dates in `daily_bars` (newest first)."""
+        lim = int(limit)
+        if lim <= 0:
+            return []
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT trade_date FROM daily_bars ORDER BY trade_date DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        return [str(r["trade_date"]) for r in rows]
+
+    def list_present_bar_codes(self, codes: list[str]) -> list[str]:
+        """Return subset of `codes` that currently have at least one row in `daily_bars`."""
+        unique_codes = list(dict.fromkeys(c for c in codes if c))
+        if not unique_codes:
+            return []
+        found: set[str] = set()
+        chunk_size = 400
+        with self._read_conn() as conn:
+            for i in range(0, len(unique_codes), chunk_size):
+                chunk = unique_codes[i : i + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT DISTINCT code FROM daily_bars WHERE code IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                found.update(str(r["code"]) for r in rows)
+        return [c for c in unique_codes if c in found]
+
+    def get_bar_raw_closes_map(self, codes: list[str]) -> dict[str, dict[str, float]]:
+        """Return `{code: {trade_date: raw_close}}` for positive `raw_close` bars of `codes`."""
+        unique_codes = list(dict.fromkeys(c for c in codes if c))
+        if not unique_codes:
+            return {}
+        out: dict[str, dict[str, float]] = {}
+        chunk_size = 400
+        with self._read_conn() as conn:
+            for i in range(0, len(unique_codes), chunk_size):
+                chunk = unique_codes[i : i + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT code, trade_date, raw_close FROM daily_bars WHERE code IN ({placeholders}) AND raw_close > 0",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    out.setdefault(str(r["code"]), {})[str(r["trade_date"])] = float(
+                        r["raw_close"]
+                    )
+        return out
+
     def get_bars_df(
         self,
         code: str,

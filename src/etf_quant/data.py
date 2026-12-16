@@ -349,23 +349,6 @@ class MarketDataBundle:
         val = df.at[td, code]
         return None if pd.isna(val) else float(val)
 
-    def latest_pit_premium_rate(
-        self,
-        date_idx: int,
-        code: str,
-        *,
-        qdii_codes: frozenset[str] = frozenset(
-            {"SH513100", "SZ159941", "SH513500", "SZ159655", "SH513180", "SH513010"}
-        ),
-        qdii_lag_days: int = 2,
-    ) -> float | None:
-        """PIT-safe historical NAV premium lookup (lags QDII NAV by `qdii_lag_days` to avoid timezone leakage)."""
-        lag = max(0, int(qdii_lag_days)) if code in qdii_codes else 0
-        eff_idx = date_idx - lag
-        if eff_idx < 0 or eff_idx >= len(self.dates):
-            return None
-        return self.latest_premium_rate(self.dates[eff_idx], code)
-
 
 DEFAULT_QDII_PREMIUM_CODES: frozenset[str] = frozenset(
     {"SH513100", "SZ159941", "SH513500", "SZ159655", "SH513180", "SH513010"}
