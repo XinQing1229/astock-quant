@@ -290,19 +290,11 @@ def test_four_pools_and_daily_trigger_and_signal_plan() -> None:
     res_daily = run_backtest(c_daily, bundle)
     assert all(t.shares % 100 == 0 for t in res_daily.trades)
 
-    # Live signal plan generation produces valid 100-share orders and 1,000-RMB repo guidance
+    # Live signal plan generation produces valid 100-share orders
     plan = generate_rebalance_plan(cfg, bundle, current_positions={}, cash=100000.0)
     assert plan.total_equity == pytest.approx(100000.0)
     assert len(plan.orders) > 0
     assert all(o.delta_shares % 100 == 0 for o in plan.orders)
-    assert plan.projected_idle_cash >= 0.0
-    assert plan.repo_investable_cash >= 0.0
-    assert int(plan.repo_investable_cash) % 1000 == 0
-
-    from etf_quant.signal import compute_idle_cash_repo_amount
-
-    assert compute_idle_cash_repo_amount(23655.09, 100000.0, cash_buffer_ratio=0.005) == pytest.approx(23000.0)
-    assert compute_idle_cash_repo_amount(1200.0, 100000.0, cash_buffer_ratio=0.005) == pytest.approx(0.0)
 
 
 def test_all_ablation_ids_registered() -> None:

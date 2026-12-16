@@ -183,13 +183,6 @@ def _print_signal_plan(cfg: EtfStrategyConfig, plan: LiveSignalPlan) -> None:
         )
     console.print(tbl)
 
-    if plan.repo_investable_cash >= 1000.0:
-        console.print(
-            f"[cyan]闲置现金增厚建议:[/cyan] 调仓后预计留存现金 [bold]{plan.projected_idle_cash:,.2f}[/bold] 元，"
-            f"可做 1 天期国债逆回购（GC001/204001 或 R-001/131810）[bold]{plan.repo_investable_cash:,.0f}[/bold] 元"
-            f"（保留 {cfg.portfolio.cash_buffer_ratio:.1%} 现金缓冲，次日开盘可用不误交易）。"
-        )
-
     if plan.satellite_top_scores:
         st = Table(title=f"Satellite 综合打分榜 ({cfg.satellite.pool_name} / {cfg.satellite.score_method}+{cfg.satellite.volume_factor})")
         st.add_column("排名", justify="right")

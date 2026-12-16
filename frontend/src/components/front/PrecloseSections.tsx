@@ -14,10 +14,6 @@ export const PrecloseKpiStrip: React.FC<{
     Number.isFinite(totalEquity) && totalEquity > 0 && Number.isFinite(cash)
       ? cash / totalEquity
       : 0;
-  const repoInvestable =
-    Number.isFinite(cash) && Number.isFinite(totalEquity) && totalEquity > 0
-      ? Math.floor(Math.max(0, cash - totalEquity * 0.005) / 1000) * 1000
-      : 0;
   const marketValue =
     summary.market_value !== undefined
       ? Number(summary.market_value)
@@ -62,14 +58,6 @@ export const PrecloseKpiStrip: React.FC<{
             ({formatPct(cashRatio)})
           </span>
         </div>
-        {repoInvestable >= 1000 && cashRatio >= 0.03 ? (
-          <div
-            className="mt-0.5 text-[11px] font-medium text-teal-700"
-            title="保留约0.5%现金缓冲后按1000元整倍测算，可做1天期国债逆回购(GC001/204001或R-001/131810)，次日开盘可用不误交易"
-          >
-            可做 1 天逆回购 ¥{repoInvestable.toLocaleString("zh-CN")}
-          </div>
-        ) : null}
       </div>
       <div className="px-4 py-3">
         <div className="text-[11px] font-medium text-slate-500">今日盈亏</div>
