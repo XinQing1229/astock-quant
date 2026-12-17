@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
@@ -17,12 +17,28 @@ import {
 } from "@/api/client";
 import { invalidateReleaseQueries, queryKeys } from "@/api/queryKeys";
 
-function valuesEqual(a: unknown, b: unknown): boolean {
+export function valuesEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") {
     return false;
   }
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!valuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!valuesEqual(objA[key], objB[key])) return false;
+  }
+  return true;
 }
 
 interface UseReleaseDraftWorkspaceOptions {
@@ -57,23 +73,15 @@ export function useReleaseDraftWorkspace({
     queryFn: ({ signal }) => fetchAdminStrategies(signal),
   });
 
-  const strategies = useMemo(
-    () => (Array.isArray(strategiesQuery.data) ? strategiesQuery.data : []),
-    [strategiesQuery.data]
-  );
-  const activeStrategyKey = useMemo(
-    () =>
-      strategies.find((s) => s.is_active_strategy)?.strategy_key ?? cachedActiveStrategyKey ?? "",
-    [strategies, cachedActiveStrategyKey]
-  );
+  const strategies = Array.isArray(strategiesQuery.data) ? strategiesQuery.data : [];
+  const activeStrategyKey =
+    strategies.find((s) => s.is_active_strategy)?.strategy_key ?? cachedActiveStrategyKey ?? "";
 
   const effectiveStrategyKey =
     selectedStrategyKey || activeStrategyKey || strategies[0]?.strategy_key || undefined;
   const strategyReady = Boolean(effectiveStrategyKey) || strategiesQuery.isFetched;
-  const selectedStrategyLine = useMemo(
-    () => strategies.find((s) => s.strategy_key === effectiveStrategyKey) ?? null,
-    [strategies, effectiveStrategyKey]
-  );
+  const selectedStrategyLine =
+    strategies.find((s) => s.strategy_key === effectiveStrategyKey) ?? null;
 
   const schemaQuery = useQuery({
     queryKey: queryKeys.admin.configSchema,
@@ -131,8 +139,7 @@ export function useReleaseDraftWorkspace({
   useEffect(() => {
     if (!draftQuery.data) return;
     const strategyChanged =
-      syncedStrategyRef.current !== undefined &&
-      syncedStrategyRef.current !== effectiveStrategyKey;
+      syncedStrategyRef.current !== undefined && syncedStrategyRef.current !== effectiveStrategyKey;
     if (strategyChanged || !dirtyRef.current) {
       syncFromDraft(draftQuery.data, effectiveStrategyKey);
     }
@@ -259,114 +266,107 @@ export function useReleaseDraftWorkspace({
   });
 
   // Derive changed fields & baseline values per tab for inline diff highlights
-  const { strategyDiff, profileDiff, universeDiff } = useMemo(() => {
-    const sChanged = new Set<string>();
-    const sBase: Record<string, unknown> = {};
-    const pChanged = new Set<string>();
-    const pBase: Record<string, unknown> = {};
-    const uChanged = new Set<string>();
-    const uBase: Record<string, unknown> = {};
+  const sChanged = new Set<string>();
+  const sBase: Record<string, unknown> = {};
+  const pChanged = new Set<string>();
+  const pBase: Record<string, unknown> = {};
+  const uChanged = new Set<string>();
+  const uBase: Record<string, unknown> = {};
 
-    for (const item of diffQuery.data?.items ?? []) {
-      if (item.section === "strategy") {
-        sChanged.add(item.path);
-        sBase[item.path] = item.old_value;
-      } else if (item.section === "profiles") {
-        const prefix = `${selectedProfile}.`;
-        if (item.path.startsWith(prefix)) {
-          const key = item.path.slice(prefix.length);
-          pChanged.add(key);
-          pBase[key] = item.old_value;
-        }
-      } else if (item.section === "universe" || item.section === "universe_spec") {
-        uChanged.add(item.path);
-        uBase[item.path] = item.old_value;
+  for (const item of diffQuery.data?.items ?? []) {
+    if (item.section === "strategy") {
+      sChanged.add(item.path);
+      sBase[item.path] = item.old_value;
+    } else if (item.section === "profiles") {
+      const prefix = `${selectedProfile}.`;
+      if (item.path.startsWith(prefix)) {
+        const key = item.path.slice(prefix.length);
+        pChanged.add(key);
+        pBase[key] = item.old_value;
       }
+    } else if (item.section === "universe" || item.section === "universe_spec") {
+      uChanged.add(item.path);
+      uBase[item.path] = item.old_value;
     }
+  }
 
-    const origStrategy = (draftQuery.data?.strategy_json ?? {}) as Record<string, unknown>;
-    for (const k of Object.keys(strategyLocal)) {
-      if (!valuesEqual(strategyLocal[k], origStrategy[k])) {
-        sChanged.add(k);
-        if (!(k in sBase)) sBase[k] = origStrategy[k];
-      }
+  const origStrategy = (draftQuery.data?.strategy_json ?? {}) as Record<string, unknown>;
+  for (const k of Object.keys(strategyLocal)) {
+    if (!valuesEqual(strategyLocal[k], origStrategy[k])) {
+      sChanged.add(k);
+      if (!(k in sBase)) sBase[k] = origStrategy[k];
     }
-    const origProfile =
-      ((draftQuery.data?.profiles_json ?? {}) as Record<string, Record<string, unknown>>)[
-        selectedProfile
-      ] ?? {};
-    const curProfile = profilesLocal[selectedProfile] ?? {};
-    for (const k of Object.keys(curProfile)) {
-      if (!valuesEqual(curProfile[k], origProfile[k])) {
-        pChanged.add(k);
-        if (!(k in pBase)) pBase[k] = origProfile[k];
-      }
+  }
+  const origProfile =
+    ((draftQuery.data?.profiles_json ?? {}) as Record<string, Record<string, unknown>>)[
+      selectedProfile
+    ] ?? {};
+  const curProfile = profilesLocal[selectedProfile] ?? {};
+  for (const k of Object.keys(curProfile)) {
+    if (!valuesEqual(curProfile[k], origProfile[k])) {
+      pChanged.add(k);
+      if (!(k in pBase)) pBase[k] = origProfile[k];
     }
-    const origUniverse = (draftQuery.data?.universe_spec_json ?? {}) as Record<string, unknown>;
-    for (const k of Object.keys(universeLocal)) {
-      if (!valuesEqual(universeLocal[k], origUniverse[k])) {
-        uChanged.add(k);
-        if (!(k in uBase)) uBase[k] = origUniverse[k];
-      }
+  }
+  const origUniverse = (draftQuery.data?.universe_spec_json ?? {}) as Record<string, unknown>;
+  for (const k of Object.keys(universeLocal)) {
+    if (!valuesEqual(universeLocal[k], origUniverse[k])) {
+      uChanged.add(k);
+      if (!(k in uBase)) uBase[k] = origUniverse[k];
     }
+  }
 
-    return {
-      strategyDiff: { changed: sChanged, base: sBase },
-      profileDiff: { changed: pChanged, base: pBase },
-      universeDiff: { changed: uChanged, base: uBase },
-    };
-  }, [
-    diffQuery.data?.items,
-    draftQuery.data,
-    strategyLocal,
-    profilesLocal,
-    universeLocal,
-    selectedProfile,
-  ]);
+  const strategyDiff = { changed: sChanged, base: sBase };
+  const profileDiff = { changed: pChanged, base: pBase };
+  const universeDiff = { changed: uChanged, base: uBase };
 
-  const updateStrategy = useCallback((next: Record<string, unknown>) => {
+  const selectStrategyKey = (nextKey: string, options?: { force?: boolean }): boolean => {
+    if (nextKey === effectiveStrategyKey) return true;
+    if (dirtyRef.current && !options?.force) return false;
+    setSelectedStrategyKey(nextKey);
+    return true;
+  };
+
+  const updateStrategy = (next: Record<string, unknown>) => {
     setStrategyLocal(next);
     setDirty(true);
     dirtyRef.current = true;
-  }, []);
+  };
 
-  const updateSelectedProfile = useCallback(
-    (next: Record<string, unknown>) => {
-      setProfilesLocal((prev) => ({ ...prev, [selectedProfile]: next }));
-      setDirty(true);
-      dirtyRef.current = true;
-    },
-    [selectedProfile]
-  );
+  const updateSelectedProfile = (next: Record<string, unknown>) => {
+    setProfilesLocal((prev) => ({ ...prev, [selectedProfile]: next }));
+    setDirty(true);
+    dirtyRef.current = true;
+  };
 
-  const updateUniverse = useCallback((next: Record<string, unknown>) => {
+  const updateUniverse = (next: Record<string, unknown>) => {
     setUniverseLocal(next);
     setDirty(true);
     dirtyRef.current = true;
-  }, []);
+  };
 
-  const reloadDraft = useCallback(() => {
+  const reloadDraft = () => {
     void draftQuery.refetch().then((res) => {
       if (res.data) {
         syncFromDraft(res.data, effectiveStrategyKey);
       }
     });
     void diffQuery.refetch();
-  }, [draftQuery, diffQuery, effectiveStrategyKey, syncFromDraft]);
+  };
 
-  const discardLocalEdits = useCallback(() => {
+  const discardLocalEdits = () => {
     if (draftQuery.data) syncFromDraft(draftQuery.data, effectiveStrategyKey);
-  }, [draftQuery.data, effectiveStrategyKey, syncFromDraft]);
+  };
 
-  const releases = useMemo(() => releasesQuery.data ?? [], [releasesQuery.data]);
-  const auditEntries = useMemo(() => auditQuery.data ?? [], [auditQuery.data]);
+  const releases = releasesQuery.data ?? [];
+  const auditEntries = auditQuery.data ?? [];
 
   return {
     strategies,
     activeStrategyKey,
     selectedStrategyKey: effectiveStrategyKey ?? "",
     selectedStrategyLine,
-    setSelectedStrategyKey,
+    selectStrategyKey,
     schema: schemaQuery.data,
     schemaLoading: schemaQuery.isLoading,
     draft: draftQuery.data,

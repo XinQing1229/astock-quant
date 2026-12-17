@@ -1,12 +1,7 @@
 import type { components } from "./types";
 
 export type { FrontDecisionDTO, FrontSymbolDetailDTO, FrontSymbolSearchItemDTO } from "./front";
-export type {
-  AdminHealthResponse,
-  ConfigDraft,
-  ReleaseMeta,
-  StrategyLineSummary,
-} from "./admin";
+export type { AdminHealthResponse, ConfigDraft, ReleaseMeta, StrategyLineSummary } from "./admin";
 export type ConfirmOrderEntry = components["schemas"]["ConfirmOrderEntry"];
 export type ConfirmTradesRequest = components["schemas"]["ConfirmTradesRequest"];
 export type ConfirmTradesResponse = components["schemas"]["ConfirmTradesResponse"];

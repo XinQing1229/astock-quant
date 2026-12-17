@@ -46,7 +46,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
   );
   const effectiveStrategyKey = newStrategyKey || activeGlobalStrategyKey;
   const availableReleases = useMemo(
-    () => (effectiveStrategyKey ? releasesByStrategy.get(effectiveStrategyKey) ?? [] : []),
+    () => (effectiveStrategyKey ? (releasesByStrategy.get(effectiveStrategyKey) ?? []) : []),
     [effectiveStrategyKey, releasesByStrategy]
   );
 
@@ -162,8 +162,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
               <SelectItem value={SENTINEL_LATEST}>跟随策略线最新</SelectItem>
               {availableReleases.map((rel) => (
                 <SelectItem key={rel.release_id} value={String(rel.release_id)}>
-                  锁定 {rel.version_tag} (#{rel.release_id})
-                  {rel.is_active ? " · 当前活跃" : ""}
+                  锁定 {rel.version_tag} (#{rel.release_id}){rel.is_active ? " · 当前活跃" : ""}
                 </SelectItem>
               ))}
             </SelectContent>

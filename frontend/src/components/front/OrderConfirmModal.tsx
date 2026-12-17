@@ -54,14 +54,23 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
   const [note, setNote] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>("");
+  const [versionConflictError, setVersionConflictError] = useState<boolean>(false);
   const [batchUuid] = useState<string>(() => createBatchUuid());
   const titleId = useId();
   const isBuy = order.side === "BUY";
   const isSkipMode = mode === "skip";
-  const parsedShares = Number.parseInt(sharesInput, 10);
-  const parsedPrice = Number.parseFloat(priceInput);
+  const trimmedShares = sharesInput.trim();
+  const isStrictPositiveInt = /^[1-9]\d*$/.test(trimmedShares);
+  const parsedShares = isStrictPositiveInt ? Number(trimmedShares) : Number.NaN;
+  const trimmedPrice = priceInput.trim();
+  const isStrictPositiveDecimal = /^\d+(\.\d+)?$/.test(trimmedPrice);
+  const parsedPrice = isStrictPositiveDecimal ? Number(trimmedPrice) : Number.NaN;
 
-  const versionConflict = hasNewerRelease || errorMsg.includes("活跃发布版本已变更");
+  const isReleaseConflictError = (err: ApiError) =>
+    err.status === 409 &&
+    (err.code === "RELEASE_CONFLICT" || err.detail.includes("活跃发布版本已变更"));
+
+  const versionConflict = hasNewerRelease || versionConflictError;
 
   const handleRefreshNewRelease = () => {
     onClose();
@@ -78,7 +87,7 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
     if (isBuy && order.protected_holding) {
       return "脱池保护态持仓禁止买入或加仓。";
     }
-    if (!Number.isInteger(parsedShares) || parsedShares <= 0) {
+    if (!isStrictPositiveInt || !Number.isSafeInteger(parsedShares) || parsedShares <= 0) {
       return "成交股数必须为正整数。";
     }
     if (parsedShares > order.remaining_shares) {
@@ -90,7 +99,7 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
     if (!isBuy && parsedShares % 100 !== 0 && parsedShares !== order.current_shares) {
       return "卖出股数必须为 100 股整数倍（零股仅允许一次性清仓）。";
     }
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+    if (!isStrictPositiveDecimal || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
       return "成交均价必须大于 0。";
     }
     return "";
@@ -100,6 +109,7 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
     if (validationError || submitting) return;
     setSubmitting(true);
     setErrorMsg("");
+    setVersionConflictError(false);
     try {
       await confirmFrontTrades({
         account,
@@ -122,6 +132,7 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
       onClose();
     } catch (err) {
       if (err instanceof ApiError) {
+        setVersionConflictError(isReleaseConflictError(err));
         setErrorMsg(err.detail);
       } else {
         setErrorMsg(err instanceof Error ? err.message : "提交失败");
@@ -132,9 +143,10 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
   };
 
   const handleSkip = async () => {
-    if (submitting) return;
+    if (submitting || isIntradayPreview || hasNewerRelease) return;
     setSubmitting(true);
     setErrorMsg("");
+    setVersionConflictError(false);
     try {
       await skipFrontOrder({
         account,
@@ -148,7 +160,12 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
       onSuccess();
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof ApiError ? err.detail : "跳过失败");
+      if (err instanceof ApiError) {
+        setVersionConflictError(isReleaseConflictError(err));
+        setErrorMsg(err.detail);
+      } else {
+        setErrorMsg("跳过失败");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -243,7 +260,7 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
                   variant="primary"
                   size="md"
                   onClick={handleSkip}
-                  disabled={submitting || hasNewerRelease}
+                  disabled={submitting || isIntradayPreview || hasNewerRelease}
                   data-testid="skip-order-btn"
                 >
                   <Ban className="h-3.5 w-3.5" />
@@ -263,7 +280,11 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
                   min={1}
                   max={order.remaining_shares}
                   value={sharesInput}
-                  onChange={(e) => setSharesInput(e.target.value)}
+                  onChange={(e) => {
+                    setSharesInput(e.target.value);
+                    if (errorMsg) setErrorMsg("");
+                    if (versionConflictError) setVersionConflictError(false);
+                  }}
                   data-testid="confirm-shares-input"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-800 focus:outline-none"
                 />
@@ -275,7 +296,11 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
                   step="0.001"
                   min="0.001"
                   value={priceInput}
-                  onChange={(e) => setPriceInput(e.target.value)}
+                  onChange={(e) => {
+                    setPriceInput(e.target.value);
+                    if (errorMsg) setErrorMsg("");
+                    if (versionConflictError) setVersionConflictError(false);
+                  }}
                   data-testid="confirm-price-input"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-800 focus:outline-none"
                 />
@@ -292,7 +317,6 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-800 focus:outline-none"
               />
             </label>
-
 
             {validationError && (
               <div

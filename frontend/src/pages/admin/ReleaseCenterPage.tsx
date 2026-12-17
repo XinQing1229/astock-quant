@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { SchemaForm } from "@/components/admin/SchemaForm";
 import { ReleaseDiffAndPublishCard } from "@/components/admin/release/ReleaseDiffAndPublishCard";
@@ -25,41 +25,29 @@ export const ReleaseCenterPage: React.FC = () => {
   const ws = useReleaseDraftWorkspace({ showSuccess, showError });
   const { mutate: publishRelease } = ws.publishMut;
 
-  const handlePublish = useCallback(
-    (note: string) => {
-      publishRelease(note);
-    },
-    [publishRelease]
-  );
+  const handlePublish = (note: string) => {
+    publishRelease(note);
+  };
 
-  const handleRequestRollback = useCallback(
-    (releaseId: number, versionTag: string, note: string) => {
-      setConfirmAction({ kind: "rollback", releaseId, versionTag, note });
-    },
-    []
-  );
+  const handleRequestRollback = (releaseId: number, versionTag: string, note: string) => {
+    setConfirmAction({ kind: "rollback", releaseId, versionTag, note });
+  };
 
   const isEtfRotation = ws.selectedStrategyKey === "etf_rotation";
   const effectiveTab: ConfigTab = isEtfRotation ? "strategy" : activeTab;
 
-  const strategyGroups = useMemo(() => {
-    if (isEtfRotation && ws.schema?.ui_schema.etf_rotation?.groups?.length) {
-      return ws.schema.ui_schema.etf_rotation.groups;
-    }
-    return (ws.schema?.ui_schema.strategy?.groups ?? [])
-      .map((g) => ({
-        ...g,
-        fields: g.fields.filter((f) => f !== "scoring_mode"),
-      }))
-      .filter((g) => g.fields.length > 0);
-  }, [ws.schema, isEtfRotation]);
+  const strategyGroups =
+    isEtfRotation && ws.schema?.ui_schema.etf_rotation?.groups?.length
+      ? ws.schema.ui_schema.etf_rotation.groups
+      : (ws.schema?.ui_schema.strategy?.groups ?? [])
+          .map((g) => ({
+            ...g,
+            fields: g.fields.filter((f) => f !== "scoring_mode"),
+          }))
+          .filter((g) => g.fields.length > 0);
 
-  const riskProfileGroups = useMemo(
-    () => ws.schema?.ui_schema.risk_profile?.groups ?? [],
-    [ws.schema]
-  );
-
-  const universeGroups = useMemo(() => ws.schema?.ui_schema.universe?.groups ?? [], [ws.schema]);
+  const riskProfileGroups = ws.schema?.ui_schema.risk_profile?.groups ?? [];
+  const universeGroups = ws.schema?.ui_schema.universe?.groups ?? [];
 
   useEffect(() => {
     if (location.hash === "#release-diff") {
@@ -102,9 +90,7 @@ export const ReleaseCenterPage: React.FC = () => {
         }
         tone={confirmAction?.kind === "activate_strategy" ? "default" : "danger"}
         pending={
-          ws.resetDraftMut.isPending ||
-          ws.rollbackMut.isPending ||
-          ws.activateStrategyMut.isPending
+          ws.resetDraftMut.isPending || ws.rollbackMut.isPending || ws.activateStrategyMut.isPending
         }
         onCancel={() => setConfirmAction(null)}
         onConfirm={() => {
@@ -116,7 +102,7 @@ export const ReleaseCenterPage: React.FC = () => {
           } else if (action.kind === "rollback") {
             ws.rollbackMut.mutate({ releaseId: action.releaseId, note: action.note });
           } else if (action.kind === "switch_strategy") {
-            ws.setSelectedStrategyKey(action.strategyKey);
+            ws.selectStrategyKey(action.strategyKey, { force: true });
           } else {
             ws.activateStrategyMut.mutate(action.strategyKey);
           }
@@ -146,8 +132,8 @@ export const ReleaseCenterPage: React.FC = () => {
               }
               className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
             >
-              将 {ws.selectedStrategyLine.strategy_key} ({ws.selectedStrategyLine.active_version_tag})
-              设为线上生产策略
+              将 {ws.selectedStrategyLine.strategy_key} (
+              {ws.selectedStrategyLine.active_version_tag}) 设为线上生产策略
             </button>
           )}
         </div>
@@ -161,14 +147,12 @@ export const ReleaseCenterPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   if (s.strategy_key === ws.selectedStrategyKey) return;
-                  if (ws.dirty) {
+                  if (!ws.selectStrategyKey(s.strategy_key)) {
                     setConfirmAction({
                       kind: "switch_strategy",
                       strategyKey: s.strategy_key,
                       label: s.label,
                     });
-                  } else {
-                    ws.setSelectedStrategyKey(s.strategy_key);
                   }
                 }}
                 className={`flex flex-col justify-between rounded-lg border p-3 text-left transition ${
@@ -213,9 +197,7 @@ export const ReleaseCenterPage: React.FC = () => {
                   {s.draft_changes_count > 0 && (
                     <span
                       className={`rounded px-1.5 py-0.2 font-semibold ${
-                        selected
-                          ? "bg-amber-400 text-slate-950"
-                          : "bg-amber-100 text-amber-800"
+                        selected ? "bg-amber-400 text-slate-950" : "bg-amber-100 text-amber-800"
                       }`}
                     >
                       待发布 {s.draft_changes_count}
@@ -249,8 +231,9 @@ export const ReleaseCenterPage: React.FC = () => {
               )}
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              当前编辑策略「{ws.selectedStrategyLine?.label ?? ws.selectedStrategyKey}」独立草稿（修订号 r
-              {ws.draft?.revision ?? "-"}），仅对该策略生效，不会影响其他策略或正在运行的生产决策。
+              当前编辑策略「{ws.selectedStrategyLine?.label ?? ws.selectedStrategyKey}
+              」独立草稿（修订号 r{ws.draft?.revision ?? "-"}
+              ），仅对该策略生效，不会影响其他策略或正在运行的生产决策。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -294,100 +277,106 @@ export const ReleaseCenterPage: React.FC = () => {
                 key={key}
                 type="button"
                 onClick={() => setActiveTab(key)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                    effectiveTab === key
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                  }`}
-                >
-                  <span>{label}</span>
-                  {changedCount > 0 && (
-                    <span
-                      className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
-                        effectiveTab === key
-                          ? "bg-amber-400 text-slate-900"
-                          : "bg-amber-100 text-amber-800"
-                      }`}
-                    >
-                      {changedCount}
-                    </span>
-                  )}
-                </button>
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  effectiveTab === key
+                    ? "bg-slate-900 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                <span>{label}</span>
+                {changedCount > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
+                      effectiveTab === key
+                        ? "bg-amber-400 text-slate-900"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {changedCount}
+                  </span>
+                )}
+              </button>
             ))}
           </div>
           {isEtfRotation && (
             <span className="text-[11px] text-slate-500">
-              修改保存草稿后，可直接前往「研究实验室」选择「未发布草稿」跑回测与 8 项门禁验证，再发布生效。
+              修改保存草稿后，可直接前往「研究实验室」选择「未发布草稿」跑回测与 8
+              项门禁验证，再发布生效。
             </span>
           )}
         </div>
 
-        {isEtfRotation && ws.schema && effectiveTab === "strategy" && (() => {
-          const cw = Number(ws.strategyLocal.etf_core_weight ?? 0.75);
-          const sw = Number(ws.strategyLocal.etf_satellite_weight ?? 0.25);
-          const allocMode = String(ws.strategyLocal.etf_allocation_mode ?? "static");
-          const sumPct = Math.round((cw + sw) * 1000) / 10;
-          const presets = [
-            { label: "75/25 (当前默认)", mode: "static", cw: 0.75, sw: 0.25 },
-            { label: "70/30 (稳健)", mode: "static", cw: 0.7, sw: 0.3 },
-            { label: "80/20 (高夏普)", mode: "static", cw: 0.8, sw: 0.2 },
-            { label: "60/40 (v1.5经典)", mode: "static", cw: 0.6, sw: 0.4 },
-            { label: "50/50", mode: "static", cw: 0.5, sw: 0.5 },
-            { label: "动态 inv_vol", mode: "inv_vol", cw: 0.5, sw: 0.5 },
-          ];
-          return (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-medium text-slate-700">快捷配比预设：</span>
-                {presets.map((p) => {
-                  const active =
-                    allocMode === p.mode &&
-                    (p.mode === "inv_vol" ||
-                      (Math.abs(cw - p.cw) < 1e-4 && Math.abs(sw - p.sw) < 1e-4));
-                  return (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() =>
-                        ws.updateStrategy({
-                          ...ws.strategyLocal,
-                          etf_allocation_mode: p.mode,
-                          etf_core_weight: p.cw,
-                          etf_satellite_weight: p.sw,
-                        })
-                      }
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                        active
-                          ? "border-slate-900 bg-slate-900 text-white"
-                          : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+        {isEtfRotation &&
+          ws.schema &&
+          effectiveTab === "strategy" &&
+          (() => {
+            const cw = Number(ws.strategyLocal.etf_core_weight ?? 0.75);
+            const sw = Number(ws.strategyLocal.etf_satellite_weight ?? 0.25);
+            const allocMode = String(ws.strategyLocal.etf_allocation_mode ?? "static");
+            const sumPct = Math.round((cw + sw) * 1000) / 10;
+            const presets = [
+              { label: "75/25 (当前默认)", mode: "static", cw: 0.75, sw: 0.25 },
+              { label: "70/30 (稳健)", mode: "static", cw: 0.7, sw: 0.3 },
+              { label: "80/20 (高夏普)", mode: "static", cw: 0.8, sw: 0.2 },
+              { label: "60/40 (v1.5经典)", mode: "static", cw: 0.6, sw: 0.4 },
+              { label: "50/50", mode: "static", cw: 0.5, sw: 0.5 },
+              { label: "动态 inv_vol", mode: "inv_vol", cw: 0.5, sw: 0.5 },
+            ];
+            return (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-slate-700">快捷配比预设：</span>
+                  {presets.map((p) => {
+                    const active =
+                      allocMode === p.mode &&
+                      (p.mode === "inv_vol" ||
+                        (Math.abs(cw - p.cw) < 1e-4 && Math.abs(sw - p.sw) < 1e-4));
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() =>
+                          ws.updateStrategy({
+                            ...ws.strategyLocal,
+                            etf_allocation_mode: p.mode,
+                            etf_core_weight: p.cw,
+                            etf_satellite_weight: p.sw,
+                          })
+                        }
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                          active
+                            ? "border-slate-900 bg-slate-900 text-white"
+                            : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="font-mono text-[11px]">
+                  {allocMode === "inv_vol" ? (
+                    <span className="rounded bg-blue-50 px-2 py-0.5 text-blue-700">
+                      动态模式：按 {String(ws.strategyLocal.etf_dynamic_vol_window ?? 60)}{" "}
+                      日波动率倒数自动定权
+                    </span>
+                  ) : (
+                    <span
+                      className={`rounded px-2 py-0.5 ${
+                        Math.abs(sumPct - 100) < 0.1
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-amber-50 text-amber-800"
                       }`}
                     >
-                      {p.label}
-                    </button>
-                  );
-                })}
+                      Core {(cw * 100).toFixed(0)}% + Satellite {(sw * 100).toFixed(0)}% ={" "}
+                      {sumPct.toFixed(0)}%
+                      {Math.abs(sumPct - 100) >= 0.1 ? "（执行时将自动归一化）" : ""}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="font-mono text-[11px]">
-                {allocMode === "inv_vol" ? (
-                  <span className="rounded bg-blue-50 px-2 py-0.5 text-blue-700">
-                    动态模式：按 {String(ws.strategyLocal.etf_dynamic_vol_window ?? 60)} 日波动率倒数自动定权
-                  </span>
-                ) : (
-                  <span
-                    className={`rounded px-2 py-0.5 ${
-                      Math.abs(sumPct - 100) < 0.1
-                        ? "bg-emerald-50 text-emerald-700"
-                        : "bg-amber-50 text-amber-800"
-                    }`}
-                  >
-                    Core {(cw * 100).toFixed(0)}% + Satellite {(sw * 100).toFixed(0)}% = {sumPct.toFixed(0)}%
-                    {Math.abs(sumPct - 100) >= 0.1 ? "（执行时将自动归一化）" : ""}
-                  </span>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+            );
+          })()}
 
         {!ws.schema && ws.schemaLoading && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

@@ -104,10 +104,7 @@ export function fetchAdminStrategies(signal?: AbortSignal): Promise<StrategyLine
   return requestJson<StrategyLineSummary[]>("/api/admin/strategies", { signal });
 }
 
-export function activateAdminStrategy(
-  strategyKey: string,
-  note = ""
-): Promise<ConfigRelease> {
+export function activateAdminStrategy(strategyKey: string, note = ""): Promise<ConfigRelease> {
   return requestJson<ConfigRelease>(
     `/api/admin/strategies/${encodeURIComponent(strategyKey)}/activate`,
     {
@@ -121,10 +118,7 @@ export function fetchAdminConfigSchema(signal?: AbortSignal): Promise<ConfigSche
   return requestJson<ConfigSchemaBundle>("/api/admin/config/schema", { signal });
 }
 
-export function fetchAdminDraft(
-  signal?: AbortSignal,
-  strategyKey?: string
-): Promise<ConfigDraft> {
+export function fetchAdminDraft(signal?: AbortSignal, strategyKey?: string): Promise<ConfigDraft> {
   return requestJson<ConfigDraft>(withStrategyQuery("/api/admin/draft", strategyKey), { signal });
 }
 
@@ -162,14 +156,10 @@ export function fetchAdminReleases(
   });
 }
 
-export function fetchAllAdminReleases(
-  signal?: AbortSignal,
-  limit = 200
-): Promise<ReleaseMeta[]> {
-  return requestJson<ReleaseMeta[]>(
-    `/api/admin/releases?all_strategies=true&limit=${limit}`,
-    { signal }
-  );
+export function fetchAllAdminReleases(signal?: AbortSignal, limit = 200): Promise<ReleaseMeta[]> {
+  return requestJson<ReleaseMeta[]>(`/api/admin/releases?all_strategies=true&limit=${limit}`, {
+    signal,
+  });
 }
 
 export function fetchAdminReleaseAudit(
@@ -208,13 +198,10 @@ export function addDraftUniverseSymbol(
   body: DraftUniverseAddRequest,
   strategyKey?: string
 ): Promise<ConfigDraft> {
-  return requestJson<ConfigDraft>(
-    withStrategyQuery("/api/admin/draft/universe/add", strategyKey),
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
-  );
+  return requestJson<ConfigDraft>(withStrategyQuery("/api/admin/draft/universe/add", strategyKey), {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 export function removeDraftUniverseSymbol(
@@ -320,9 +307,7 @@ export function fetchAdminAccounts(
   return requestJson<AccountMeta[]>(`/api/admin/accounts?${qs.toString()}`, { signal });
 }
 
-export function createAdminPaperAccount(
-  body: CreatePaperAccountRequest
-): Promise<AccountMeta> {
+export function createAdminPaperAccount(body: CreatePaperAccountRequest): Promise<AccountMeta> {
   return requestJson<AccountMeta>("/api/admin/accounts", {
     method: "POST",
     body: JSON.stringify(body),

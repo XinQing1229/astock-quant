@@ -112,9 +112,7 @@ export const PaperAccountsManager: React.FC<PaperAccountsManagerProps> = ({
   const paperAccounts = useMemo(
     () =>
       accounts.filter(
-        (a) =>
-          isPaperAccountType(a.account_type) &&
-          (includeArchived || a.status === "active")
+        (a) => isPaperAccountType(a.account_type) && (includeArchived || a.status === "active")
       ),
     [accounts, includeArchived]
   );

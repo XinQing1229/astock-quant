@@ -144,7 +144,8 @@ export const OpsJobsPage: React.FC = () => {
           <div>
             <h2 className="text-base font-bold text-slate-900">SQLite 健康状态与运维操作</h2>
             <p className="text-xs text-slate-500">
-              所有耗时同步、清理与压缩均通过独立 ops.db 异步队列执行，避免阻塞前台实时决策与信号刷新。
+              所有耗时同步、清理与压缩均通过独立 ops.db
+              异步队列执行，避免阻塞前台实时决策与信号刷新。
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

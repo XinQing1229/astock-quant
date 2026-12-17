@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useMemo, useState } from "react";
+import React, { Suspense, lazy, useState } from "react";
 import { formatAgeSeconds, formatMoney, formatPct, normalizeAccountParam } from "@/lib/format";
 import { MARKET_REGIME_LABELS } from "@/constants/labels";
 import { useSearchParams } from "react-router-dom";
@@ -40,6 +40,7 @@ export const PreclosePage: React.FC = () => {
   const account: AccountType = normalizeAccountParam(searchParams.get("account"));
 
   const queryClient = useQueryClient();
+  const [prevAccount, setPrevAccount] = useState<AccountType>(account);
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const [modalState, setModalState] = useState<{
     order: ActionableOrderView;
@@ -51,6 +52,14 @@ export const PreclosePage: React.FC = () => {
   const [catchupExpanded, setCatchupExpanded] = useState<boolean>(false);
   const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
 
+  if (prevAccount !== account) {
+    setPrevAccount(account);
+    setSelectedSymbol(null);
+    setModalState(null);
+    setBatchDialogOpen(false);
+    setCatchupExpanded(false);
+  }
+
   const { activeJob, isRefreshing, refreshError, triggerRefresh } = usePrecloseRefreshJob(account);
 
   const { data, isLoading, isPlaceholderData, error } = useQuery({
@@ -61,20 +70,22 @@ export const PreclosePage: React.FC = () => {
   });
 
   const summary = (data?.account_summary ?? EMPTY_SUMMARY) as Record<string, number | string>;
-  const regime = (data?.market_regime ?? EMPTY_SUMMARY) as Record<string, number | string | boolean>;
+  const regime = (data?.market_regime ?? EMPTY_SUMMARY) as Record<
+    string,
+    number | string | boolean
+  >;
   const ddGuard = (data?.dd_guard ?? null) as Record<string, string | number> | null;
   const isEtfRotation = data ? data.strategy_key === "etf_rotation" : true;
   const isCatchupMode = isEtfRotation && data?.auto_fill_mode === "next_open_catchup";
   const catchupSummary = data?.catchup_summary ?? null;
   const isRebalanceDay = Boolean(regime.is_rebalance_day);
   const signalTradeDate = typeof regime.trade_date === "string" ? regime.trade_date : "";
-  const orders = useMemo(() => data?.actionable_orders ?? [], [data?.actionable_orders]);
-  const holdings = useMemo(() => data?.holdings ?? [], [data?.holdings]);
-  const topCandidates = useMemo(() => data?.top_candidates ?? [], [data?.top_candidates]);
+  const orders = data?.actionable_orders ?? [];
+  const holdings = data?.holdings ?? [];
+  const topCandidates = data?.top_candidates ?? [];
+  const batchEligibleOrders = getBatchEligibleOrders(orders);
 
-  const batchEligibleOrders = useMemo(() => getBatchEligibleOrders(orders), [orders]);
-
-  const batchDialogDescription = useMemo(() => {
+  const buildBatchDialogDescription = () => {
     const sells = batchEligibleOrders.filter((o) => o.side === "SELL");
     const buys = batchEligibleOrders.filter((o) => o.side === "BUY");
     const sellAmt = sells.reduce(
@@ -96,29 +107,28 @@ export const PreclosePage: React.FC = () => {
     }
     lines.push("确认后将原子写入模拟盘流水与持仓，单笔失败会自动回滚。");
     return lines.join("\n");
-  }, [batchEligibleOrders]);
+  };
+  const batchDialogDescription = buildBatchDialogDescription();
 
-  const handleOpenBatchDialog = useCallback(() => {
-    if (batchEligibleOrders.length === 0 || batchSubmitting) return;
+  const handleOpenBatchDialog = () => {
+    if (isPlaceholderData || batchEligibleOrders.length === 0 || batchSubmitting) return;
     setBatchUuid(createBatchUuid());
     setBatchDialogOpen(true);
-  }, [batchEligibleOrders.length, batchSubmitting]);
+  };
 
-  const handleOpenModal = useCallback(
-    (order: ActionableOrderView, mode: "confirm" | "skip") => {
-      setModalState({ order, mode });
-    },
-    []
-  );
+  const handleOpenModal = (order: ActionableOrderView, mode: "confirm" | "skip") => {
+    if (isPlaceholderData) return;
+    setModalState({ order, mode });
+  };
 
-  const handleCloseDrawer = useCallback(() => setSelectedSymbol(null), []);
-  const handleCloseModal = useCallback(() => setModalState(null), []);
-  const handleOrderSuccess = useCallback(() => {
+  const handleCloseDrawer = () => setSelectedSymbol(null);
+  const handleCloseModal = () => setModalState(null);
+  const handleOrderSuccess = () => {
     void invalidateAccountQueries(queryClient, account);
-  }, [queryClient, account]);
+  };
 
   const handleConfirmBatchAll = async () => {
-    if (!data || batchEligibleOrders.length === 0 || batchSubmitting) {
+    if (!data || isPlaceholderData || batchEligibleOrders.length === 0 || batchSubmitting) {
       return;
     }
     setBatchSubmitting(true);
@@ -158,7 +168,6 @@ export const PreclosePage: React.FC = () => {
     <FrontLayout
       account={account}
       onAccountChange={(next) => {
-        setBatchDialogOpen(false);
         setSearchParams({ account: next });
       }}
       accountLabel={data?.account_label}
@@ -348,8 +357,8 @@ export const PreclosePage: React.FC = () => {
             <div className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>
-                已自动追平{" "}
-                <strong className="font-mono">{catchupSummary.days_replayed}</strong> 个交易日（
+                已自动追平 <strong className="font-mono">{catchupSummary.days_replayed}</strong>{" "}
+                个交易日（
                 <span className="font-mono">
                   {catchupSummary.from_date} ~ {catchupSummary.to_date}
                 </span>
@@ -423,7 +432,8 @@ export const PreclosePage: React.FC = () => {
       {isCatchupMode && (catchupSummary?.incomplete_codes?.length ?? 0) > 0 && (
         <section className="rounded-md border border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
           <strong>数据完整性保护：</strong>
-          {catchupSummary!.incomplete_codes!.join("、")} 尚未同步到最新交易日日线，已安全停留在完整日{" "}
+          {catchupSummary!.incomplete_codes!.join("、")}{" "}
+          尚未同步到最新交易日日线，已安全停留在完整日{" "}
           <span className="font-mono font-medium">{catchupSummary!.last_settled_date}</span>
           ，避免误判停牌；稍后再次点击「刷新行情与信号」即可自动补齐。
         </section>
@@ -462,6 +472,7 @@ export const PreclosePage: React.FC = () => {
             orders={orders}
             selectedSymbol={selectedSymbol}
             isIntradayPreview={Boolean(data.is_intraday_preview)}
+            isAccountSwitching={isPlaceholderData}
             isEtfRotation={isEtfRotation}
             isCatchupMode={isCatchupMode}
             isRebalanceDay={isRebalanceDay}

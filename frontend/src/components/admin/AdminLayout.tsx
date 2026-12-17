@@ -114,32 +114,34 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
             <span>草稿未发布变更：{totalChanges} 项</span>
           </Link>
         }
-        subNav={buildNavItems(!activeStrategyKey || activeStrategyKey === "etf_rotation").map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            onMouseEnter={item.preload}
-            onFocus={item.preload}
-            className={({ isActive }) =>
-              `inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                isActive
-                  ? "bg-white text-slate-900"
-                  : "text-white/80 hover:bg-white/10 hover:text-white"
-              }`
-            }
-          >
-            <span>{item.label}</span>
-            {item.to === "/admin/ops" && activeJobsCount > 0 && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-slate-900"
-                title={`当前有 ${activeJobsCount} 个排队/运行中任务`}
-              >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-600" />
-                {activeJobsCount}
-              </span>
-            )}
-          </NavLink>
-        ))}
+        subNav={buildNavItems(!activeStrategyKey || activeStrategyKey === "etf_rotation").map(
+          (item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              onMouseEnter={item.preload}
+              onFocus={item.preload}
+              className={({ isActive }) =>
+                `inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  isActive
+                    ? "bg-white text-slate-900"
+                    : "text-white/80 hover:bg-white/10 hover:text-white"
+                }`
+              }
+            >
+              <span>{item.label}</span>
+              {item.to === "/admin/ops" && activeJobsCount > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-slate-900"
+                  title={`当前有 ${activeJobsCount} 个排队/运行中任务`}
+                >
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-600" />
+                  {activeJobsCount}
+                </span>
+              )}
+            </NavLink>
+          )
+        )}
       />
 
       <main className="mx-auto max-w-7xl px-4 py-5">{children}</main>

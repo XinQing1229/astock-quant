@@ -1,13 +1,6 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
-
-const safeObserveElementRect: typeof observeElementRect = (instance, cb) =>
-  observeElementRect(instance, (rect) => {
-    if (rect.height > 0 || rect.width > 0) {
-      cb(rect);
-    }
-  });
 import { deleteAdminExperiment, fetchAdminExperiments, type ExperimentRecord } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
 import {
@@ -19,91 +12,22 @@ import {
 } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { fmtNum, fmtPct, formatRunAt } from "./researchFormatters";
+import {
+  EXP_SORT_OPTIONS,
+  fmtTurnover,
+  sortExperiments,
+  toFiniteNum,
+  type ExpSortField,
+  type SortDir,
+} from "./experimentUtils";
+import { ExperimentDetailRow } from "./ExperimentDetailRow";
 
-type ExpSortField =
-  | "run_at"
-  | "annual_return"
-  | "sharpe_ratio"
-  | "calmar_ratio"
-  | "max_drawdown"
-  | "excess_return"
-  | "annual_turnover"
-  | "win_rate"
-  | "dsr";
-type SortDir = "desc" | "asc";
-
-const EXP_SORT_OPTIONS: Array<{ value: ExpSortField; label: string }> = [
-  { value: "run_at", label: "实验时间" },
-  { value: "annual_return", label: "年化收益" },
-  { value: "sharpe_ratio", label: "夏普比率" },
-  { value: "calmar_ratio", label: "卡玛比率" },
-  { value: "max_drawdown", label: "最大回撤" },
-  { value: "excess_return", label: "基准超额" },
-  { value: "annual_turnover", label: "年化换手" },
-  { value: "win_rate", label: "胜率" },
-  { value: "dsr", label: "DSR" },
-];
-
-function toFiniteNum(v: unknown): number | null {
-  if (v === null || v === undefined || v === "") return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
-
-function fmtTurnover(v: unknown): string {
-  const n = toFiniteNum(v);
-  if (n === null) return "-";
-  return `${n.toFixed(2)}x`;
-}
-
-function fmtDays(v: unknown, digits = 0): string {
-  const n = toFiniteNum(v);
-  if (n === null) return "-";
-  return `${n.toFixed(digits)} 天`;
-}
-
-function fmtCount(v: unknown): string {
-  const n = toFiniteNum(v);
-  if (n === null) return "-";
-  return `${Math.round(n)} 笔`;
-}
-
-function getExpSortValue(exp: ExperimentRecord, field: ExpSortField): number | null {
-  const m = (exp.metrics as Record<string, unknown> | undefined) ?? {};
-  switch (field) {
-    case "run_at": {
-      if (!exp.run_at) return null;
-      const ts = Date.parse(exp.run_at);
-      return Number.isFinite(ts) ? ts : null;
+const safeObserveElementRect: typeof observeElementRect = (instance, cb) =>
+  observeElementRect(instance, (rect) => {
+    if (rect.height > 0 || rect.width > 0) {
+      cb(rect);
     }
-    case "annual_return":
-    case "sharpe_ratio":
-    case "calmar_ratio":
-    case "max_drawdown":
-    case "excess_return":
-    case "annual_turnover":
-    case "win_rate":
-      return toFiniteNum(m[field]);
-    case "dsr":
-      return exp.dsr != null && Number.isFinite(exp.dsr) ? exp.dsr : null;
-  }
-}
-
-function sortExperiments(
-  list: ExperimentRecord[],
-  field: ExpSortField,
-  dir: SortDir
-): ExperimentRecord[] {
-  return [...list].sort((a, b) => {
-    const va = getExpSortValue(a, field);
-    const vb = getExpSortValue(b, field);
-    if (va === null && vb === null) return (b.id ?? 0) - (a.id ?? 0);
-    if (va === null) return 1;
-    if (vb === null) return -1;
-    if (va !== vb) return dir === "asc" ? va - vb : vb - va;
-    return (b.id ?? 0) - (a.id ?? 0);
   });
-}
 
 interface ExperimentGroupTableProps {
   experiments: ExperimentRecord[];
@@ -365,138 +289,7 @@ const ExperimentGroupTable: React.FC<ExperimentGroupTableProps> = ({
                     )}
                   </td>
                 </tr>
-                {isExpanded && (
-                  <tr className="bg-slate-50/90">
-                    <td colSpan={11} className="px-4 py-2.5">
-                      <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-[11px] sm:grid-cols-3 lg:grid-cols-6">
-                        <div>
-                          <span className="text-slate-400">总收益率</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtPct(m.total_return, true)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">胜率 / 盈亏比</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtPct(m.win_rate)} / {fmtNum(m.profit_loss_ratio)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">盈利因子 (PF)</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtNum(m.profit_factor)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">交易笔数 / 均持</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtCount(m.trade_count)} / {fmtDays(m.avg_holding_days, 1)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Sortino / 年化波动</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtNum(m.sortino_ratio)} / {fmtPct(m.annual_volatility)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">信息比率 (IR)</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtNum(m.information_ratio)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Alpha / Beta</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtPct(m.alpha, true)} / {fmtNum(m.beta)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">最长水下修复</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtDays(m.max_drawdown_recovery_days)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">费用拖累占比</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtPct(m.fee_drag_pct)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">估测全收益超额</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtPct(m.estimated_tr_excess_return, true)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">最大连亏</span>
-                          <div className="font-mono font-medium text-slate-800">
-                            {fmtCount(m.max_consecutive_losses)}
-                          </div>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">配置哈希</span>
-                          <div
-                            className="truncate font-mono text-slate-600"
-                            title={String(
-                              (exp.params as Record<string, unknown> | undefined)
-                                ?.config_content_hash ?? "-"
-                            )}
-                          >
-                            {String(
-                              (exp.params as Record<string, unknown> | undefined)
-                                ?.config_content_hash ?? "-"
-                            ).slice(0, 12)}
-                          </div>
-                        </div>
-                      </div>
-                      {exp.scoring_mode === "etf_rotation" &&
-                        exp.params &&
-                        typeof exp.params === "object" && (
-                          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-2 font-mono text-[11px] text-slate-600">
-                            <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-800">
-                              配比{" "}
-                              {String((exp.params as Record<string, unknown>).allocation_mode ?? "static") ===
-                              "inv_vol"
-                                ? "动态 inv_vol"
-                                : `${Math.round(Number((exp.params as Record<string, unknown>).core_weight ?? 0.6) * 100)}/${Math.round(Number((exp.params as Record<string, unknown>).satellite_weight ?? 0.4) * 100)}`}
-                            </span>
-                            {(exp.params as Record<string, unknown>).core_max_asset_weight != null && (
-                              <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
-                                Core上限{" "}
-                                {Math.round(
-                                  Number((exp.params as Record<string, unknown>).core_max_asset_weight) *
-                                    100
-                                )}
-                                %
-                              </span>
-                            )}
-                            {(exp.params as Record<string, unknown>).satellite_top_k != null && (
-                              <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
-                                Sat Top-{String((exp.params as Record<string, unknown>).satellite_top_k)} ·{" "}
-                                {String(
-                                  (exp.params as Record<string, unknown>).satellite_rebalance_freq ??
-                                    "weekly"
-                                )}
-                              </span>
-                            )}
-                            {(exp.params as Record<string, unknown>).etf_gate_score != null && (
-                              <span
-                                className={`rounded px-1.5 py-0.5 font-semibold ${
-                                  (exp.params as Record<string, unknown>).etf_gate_passed
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-amber-100 text-amber-800"
-                                }`}
-                              >
-                                门禁 {String((exp.params as Record<string, unknown>).etf_gate_score)}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                    </td>
-                  </tr>
-                )}
+                {isExpanded && <ExperimentDetailRow exp={exp} metrics={m} />}
               </React.Fragment>
             );
           })}
@@ -511,7 +304,7 @@ const ExperimentGroupTable: React.FC<ExperimentGroupTableProps> = ({
   );
 };
 
-export const ExperimentTrackerSection: React.FC = React.memo(() => {
+export const ExperimentTrackerSection: React.FC = () => {
   const queryClient = useQueryClient();
   const [currentDatasetOnly, setCurrentDatasetOnly] = useState<boolean>(false);
   const [expSortField, setExpSortField] = useState<ExpSortField>("run_at");
@@ -547,13 +340,10 @@ export const ExperimentTrackerSection: React.FC = React.memo(() => {
     setExpandedIds((prev) => ({ ...prev, [expId]: !prev[expId] }));
   };
 
-  const sortedGroups = useMemo(() => {
-    const groups = experimentsQuery.data?.groups ?? [];
-    return groups.map((grp) => ({
-      ...grp,
-      sortedExperiments: sortExperiments(grp.experiments ?? [], expSortField, expSortDir),
-    }));
-  }, [experimentsQuery.data?.groups, expSortField, expSortDir]);
+  const sortedGroups = (experimentsQuery.data?.groups ?? []).map((grp) => ({
+    ...grp,
+    sortedExperiments: sortExperiments(grp.experiments ?? [], expSortField, expSortDir),
+  }));
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -707,6 +497,4 @@ export const ExperimentTrackerSection: React.FC = React.memo(() => {
       )}
     </section>
   );
-});
-
-ExperimentTrackerSection.displayName = "ExperimentTrackerSection";
+};

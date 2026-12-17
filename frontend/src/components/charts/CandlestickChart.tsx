@@ -409,7 +409,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = React.memo(
           })
         );
       }
-    }, [bars, priceLines]);
+    }, [priceLines]);
 
     // 4. Toggle MA / BOLL visibility without resetting zoom
     useEffect(() => {

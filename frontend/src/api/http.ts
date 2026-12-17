@@ -1,10 +1,12 @@
 export class ApiError extends Error {
   status: number;
   detail: string;
-  constructor(status: number, detail: string) {
+  code?: string;
+  constructor(status: number, detail: string, code?: string) {
     super(detail);
     this.status = status;
     this.detail = detail;
+    this.code = code;
   }
 }
 
@@ -69,7 +71,8 @@ export async function requestJson<T>(url: string, init?: RequestOptions<T>): Pro
         typeof parsed === "object" && parsed !== null && "detail" in parsed
           ? String((parsed as { detail: unknown }).detail)
           : `HTTP ${resp.status}`;
-      throw new ApiError(resp.status, detail);
+      const code = resp.headers.get("X-Error-Code") ?? undefined;
+      throw new ApiError(resp.status, detail, code);
     }
     if (jsonParseFailed) {
       throw new ApiError(502, `接口返回了非 JSON 响应 (${url})`);

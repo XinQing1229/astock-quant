@@ -185,7 +185,11 @@ export const ResearchLabPage: React.FC = () => {
       ...prev,
       etfUseCustomOverrides: true,
       etfAllocationMode:
-        overrides.allocation_mode === "inv_vol" ? "inv_vol" : prev.etfAllocationMode === "inv_vol" && overrides.allocation_mode === undefined ? "inv_vol" : "static",
+        overrides.allocation_mode === "inv_vol"
+          ? "inv_vol"
+          : prev.etfAllocationMode === "inv_vol" && overrides.allocation_mode === undefined
+            ? "inv_vol"
+            : "static",
       etfCoreWeight:
         typeof overrides.core_weight === "number" ? overrides.core_weight : prev.etfCoreWeight,
       etfSatelliteWeight:

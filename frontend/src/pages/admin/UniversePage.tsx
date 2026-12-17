@@ -438,7 +438,9 @@ export const UniversePage: React.FC = () => {
 
             {/* Preset Sync & Screening */}
             <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3.5">
-              <h3 className="mb-2 text-xs font-semibold text-slate-700">批量同步、ETF 解耦与排雷</h3>
+              <h3 className="mb-2 text-xs font-semibold text-slate-700">
+                批量同步、ETF 解耦与排雷
+              </h3>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"

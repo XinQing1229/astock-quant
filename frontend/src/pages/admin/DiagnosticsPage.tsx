@@ -66,7 +66,11 @@ export const DiagnosticsPage: React.FC = () => {
 
   const isEtfRotation = useMemo(() => {
     const currentAcct = accountOptions.find((a) => a.account === account);
-    if (currentAcct && "resolved_strategy_key" in currentAcct && currentAcct.resolved_strategy_key) {
+    if (
+      currentAcct &&
+      "resolved_strategy_key" in currentAcct &&
+      currentAcct.resolved_strategy_key
+    ) {
       return currentAcct.resolved_strategy_key === "etf_rotation";
     }
     return draftQuery.data?.strategy_key === "etf_rotation";

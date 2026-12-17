@@ -6,6 +6,7 @@ import atexit
 import os
 import shutil
 import tempfile
+import threading
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import uvicorn
 
 from astock_quant.config import FeeConfig, load_infra_config
 from astock_quant.core.time_utils import now_cn_iso
+from astock_quant.jobs.worker import JobWorker
 from astock_quant.models import (
     AssetType,
     DailyBar,
@@ -245,6 +247,19 @@ def main() -> None:
     db_path = tmp_dir / "quant.db"
     ops_db_path = tmp_dir / "ops.db"
     _seed_fullstack_db(db_path)
+
+    worker = JobWorker(
+        ops_db_path=ops_db_path,
+        db_path=db_path,
+        use_subprocess_for_cpu=False,
+    )
+    worker_thread = threading.Thread(
+        target=worker.run_forever,
+        kwargs={"poll_interval": 0.25},
+        name="e2e-job-worker",
+        daemon=True,
+    )
+    worker_thread.start()
 
     port = int(os.environ.get("ASTOCK_E2E_PORT", "18473"))
     project_root = Path(__file__).resolve().parents[2]

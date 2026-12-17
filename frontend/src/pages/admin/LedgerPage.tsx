@@ -178,9 +178,7 @@ export const LedgerPage: React.FC = () => {
                     type="button"
                     onClick={() => setAccount(item.account)}
                     className={`cursor-pointer rounded px-3 py-1 font-semibold transition ${
-                      selected
-                        ? "bg-slate-900 text-white"
-                        : "text-slate-600 hover:text-slate-900"
+                      selected ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
                     {item.account === "paper"

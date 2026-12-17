@@ -118,8 +118,7 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
   const paperAccounts = allAccounts.filter((a) => isPaperAccountType(a.account_type));
   const currentMeta = allAccounts.find((a) => a.account === account);
   const effectiveLabel = accountLabel || currentMeta?.label || "PAPER 模拟盘";
-  const effectiveAutoFill: AutoFillMode =
-    autoFillMode ?? currentMeta?.auto_fill_mode ?? "manual";
+  const effectiveAutoFill: AutoFillMode = autoFillMode ?? currentMeta?.auto_fill_mode ?? "manual";
   const autoFillTag = AUTO_FILL_SHORT_LABELS[effectiveAutoFill];
   const defaultPaperId = paperAccounts[0]?.account ?? DEFAULT_PAPER_ACCOUNT_ID;
 
@@ -157,7 +156,9 @@ export const FrontLayout: React.FC<FrontLayoutProps> = ({
               data-testid="release-version-badge"
               className="text-[11px] font-mono text-white/60"
             >
-              {currentMeta?.resolved_strategy_key ? `${currentMeta.resolved_strategy_key} ` : "生产 "}
+              {currentMeta?.resolved_strategy_key
+                ? `${currentMeta.resolved_strategy_key} `
+                : "生产 "}
               {versionTag}
             </span>
           )

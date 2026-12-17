@@ -282,9 +282,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
               <span className="text-[11px] font-medium text-slate-500">撮合模式</span>
               <Select
                 value={params.fillMode === "same_close_approx" ? "next_open" : params.fillMode}
-                onValueChange={(v) =>
-                  onParamsChange({ fillMode: v as "next_open" | "next_vwap" })
-                }
+                onValueChange={(v) => onParamsChange({ fillMode: v as "next_open" | "next_vwap" })}
               >
                 <SelectTrigger aria-label="撮合模式">
                   <SelectValue />
@@ -405,7 +403,10 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
                   value={params.etfCoreMaxAssetWeight}
                   onChange={(e) =>
                     onParamsChange({
-                      etfCoreMaxAssetWeight: Math.max(0.3, Math.min(1, Number(e.target.value) || 0.55)),
+                      etfCoreMaxAssetWeight: Math.max(
+                        0.3,
+                        Math.min(1, Number(e.target.value) || 0.55)
+                      ),
                     })
                   }
                   className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs"
@@ -421,7 +422,10 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
                   value={params.etfSatelliteTopK}
                   onChange={(e) =>
                     onParamsChange({
-                      etfSatelliteTopK: Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 2))),
+                      etfSatelliteTopK: Math.max(
+                        1,
+                        Math.min(5, Math.round(Number(e.target.value) || 2))
+                      ),
                     })
                   }
                   className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs"
@@ -434,10 +438,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
                   onChange={(e) =>
                     onParamsChange({
                       etfSatelliteRebalanceFreq: e.target.value as
-                        | "weekly"
-                        | "biweekly"
-                        | "monthly"
-                        | "daily_trigger",
+                        "weekly" | "biweekly" | "monthly" | "daily_trigger",
                     })
                   }
                   className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs"
