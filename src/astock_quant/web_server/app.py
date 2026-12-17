@@ -78,7 +78,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID", "X-Truncated"],
+        expose_headers=["X-Request-ID", "X-Truncated", "X-Error-Code"],
     )
 
     @app.middleware("http")

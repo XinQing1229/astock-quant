@@ -271,6 +271,7 @@ def confirm_front_trades(
                 f"活跃发布版本已变更（当前快照为 release #{body.expected_active_release_id}，"
                 f"线上最新为 #{actual_rel}），请先点击「按新版本重算」更新决策后再确认成交。"
             ),
+            headers={"X-Error-Code": "RELEASE_CONFLICT"},
         )
 
     # Block confirmation if the matching preclose report is still in pre-14:30 intraday preview mode.
@@ -306,7 +307,13 @@ def confirm_front_trades(
             submission_batch_uuid=body.submission_batch_uuid,
             expected_active_release_id=body.expected_active_release_id,
         )
-    except (RevisionConflictError, ValueError) as exc:
+    except RevisionConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+            headers={"X-Error-Code": "RELEASE_CONFLICT"},
+        ) from exc
+    except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
@@ -329,6 +336,10 @@ def skip_front_order(
             reason=body.reason,
         )
     except RevisionConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+            headers={"X-Error-Code": "RELEASE_CONFLICT"},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -332,6 +332,7 @@ def test_front_trades_confirm_idempotency_partial_fill_guards_and_skip(front_env
         },
     )
     assert bad_lot.status_code == 409
+    assert bad_lot.headers.get("X-Error-Code") is None
 
     # 2. Overfill (> 300 suggested) -> 409 Conflict
     overfill = client.post(
@@ -345,8 +346,9 @@ def test_front_trades_confirm_idempotency_partial_fill_guards_and_skip(front_env
         },
     )
     assert overfill.status_code == 409
+    assert overfill.headers.get("X-Error-Code") is None
 
-    # 3. Version mismatch -> 409 Conflict
+    # 3. Version mismatch -> 409 Conflict with RELEASE_CONFLICT header
     wrong_ver = client.post(
         "/api/front/trades/confirm",
         json={
@@ -358,6 +360,7 @@ def test_front_trades_confirm_idempotency_partial_fill_guards_and_skip(front_env
         },
     )
     assert wrong_ver.status_code == 409
+    assert wrong_ver.headers.get("X-Error-Code") == "RELEASE_CONFLICT"
 
     # 4. Partial fill 100 shares with batch UUID -> succeeds; replay with SAME UUID is idempotent
     batch_1 = str(uuid.uuid4())
