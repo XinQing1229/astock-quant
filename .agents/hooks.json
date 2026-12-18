@@ -1,0 +1,16 @@
+{
+  "protected-files-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|read_file|view_file|run_command|.*apply_edits|.*read_slices|.*run_checks|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/guard_protected_files.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -163,7 +163,7 @@ def cmd_backtest(
                     initial_capital=capital,
                     fill_mode="next_vwap",
                     profile_name=profile,
-                    account_for_fees=account_for_fees,
+                    account_for_fees=account_fees,
                     scoring_mode=scoring_mode,
                     enable_intraday_stop=False,
                     use_pit_snapshots=pit,

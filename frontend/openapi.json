@@ -876,6 +876,86 @@
         }
       }
     },
+    "/api/admin/draft/sync-etf-yaml": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Sync Admin Draft Etf Yaml",
+        "description": "Reload config/etf_strategy.yaml into the etf_rotation draft snapshot before publishing a new version.",
+        "operationId": "sync_admin_draft_etf_yaml_api_admin_draft_sync_etf_yaml_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "default",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "strategy_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "etf_rotation",
+              "title": "Strategy Key"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Revision"
+            }
+          },
+          {
+            "name": "sync_resolved_universe",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Sync Resolved Universe"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/draft/diff": {
       "get": {
         "tags": [
@@ -3024,7 +3104,7 @@
           "admin"
         ],
         "summary": "List Admin Alpha Models",
-        "description": "Return registered alpha models for the Research Lab selector.",
+        "description": "Return registered alpha models for the Research Lab selector, excluding deleted strategy lines.",
         "operationId": "list_admin_alpha_models_api_admin_alpha_models_get",
         "responses": {
           "200": {
@@ -3284,6 +3364,112 @@
           }
         }
       }
+    },
+    "/api/admin/paper-drift": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Admin Paper Drift Monitor",
+        "description": "Compare paper account realized NAV against shadow next_open backtest for drift & decay.",
+        "operationId": "get_admin_paper_drift_monitor_api_admin_paper_drift_get",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "paper",
+              "title": "Account"
+            }
+          },
+          {
+            "name": "start_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date"
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date"
+            }
+          },
+          {
+            "name": "fill_mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "next_open",
+                "next_vwap"
+              ],
+              "type": "string",
+              "default": "next_open",
+              "title": "Fill Mode"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "release",
+                "draft"
+              ],
+              "type": "string",
+              "default": "release",
+              "title": "Source"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Admin Paper Drift Monitor Api Admin Paper Drift Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3349,17 +3535,17 @@
           "initial_capital": {
             "type": "number",
             "title": "Initial Capital",
-            "default": 200000.0
+            "default": 100000.0
           },
           "cash": {
             "type": "number",
             "title": "Cash",
-            "default": 200000.0
+            "default": 100000.0
           },
           "total_shares": {
             "type": "number",
             "title": "Total Shares",
-            "default": 200000.0
+            "default": 100000.0
           },
           "resolved_strategy_key": {
             "type": "string",
@@ -4474,7 +4660,8 @@
             "enum": [
               "manual",
               "preclose_ref",
-              "review_close"
+              "review_close",
+              "next_open_catchup"
             ],
             "title": "Auto Fill Mode",
             "default": "manual"
@@ -5384,7 +5571,7 @@
           "scoring_mode": {
             "type": "string",
             "title": "Scoring Mode",
-            "default": "alpha_static"
+            "default": "alpha_static_pit"
           },
           "profile_name": {
             "type": "string",
@@ -5394,7 +5581,7 @@
           "fill_mode": {
             "type": "string",
             "title": "Fill Mode",
-            "default": "close"
+            "default": "next_open"
           },
           "start_date": {
             "type": "string",
@@ -5607,6 +5794,11 @@
             "title": "Has Newer Release",
             "default": false
           },
+          "start_date": {
+            "type": "string",
+            "title": "Start Date",
+            "default": ""
+          },
           "as_of_date": {
             "type": "string",
             "title": "As Of Date",
@@ -5626,6 +5818,22 @@
             "type": "boolean",
             "title": "Is Intraday Preview",
             "default": false
+          },
+          "needs_refresh": {
+            "type": "boolean",
+            "title": "Needs Refresh",
+            "default": false
+          },
+          "refresh_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh Reason"
           },
           "account_summary": {
             "additionalProperties": true,
@@ -5680,6 +5888,18 @@
             "type": "array",
             "title": "Top Candidates"
           },
+          "etf_pool_overview": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etf Pool Overview"
+          },
           "review_delta": {
             "anyOf": [
               {
@@ -5710,6 +5930,18 @@
             },
             "type": "array",
             "title": "Conditional Orders"
+          },
+          "catchup_summary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catchup Summary"
           }
         },
         "type": "object",
@@ -6944,6 +7176,11 @@
             "type": "boolean",
             "title": "Force Data Gate",
             "default": false
+          },
+          "force_rebalance": {
+            "type": "boolean",
+            "title": "Force Rebalance",
+            "default": false
           }
         },
         "type": "object",
@@ -7439,7 +7676,7 @@
           "scoring_mode": {
             "type": "string",
             "title": "Scoring Mode",
-            "default": "alpha_static"
+            "default": "alpha_static_pit"
           },
           "etf_premium_rate": {
             "anyOf": [
@@ -7792,7 +8029,8 @@
                 "enum": [
                   "manual",
                   "preclose_ref",
-                  "review_close"
+                  "review_close",
+                  "next_open_catchup"
                 ]
               },
               {

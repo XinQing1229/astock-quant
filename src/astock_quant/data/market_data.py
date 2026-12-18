@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import sqlite3
 import statistics
 import threading
 import time

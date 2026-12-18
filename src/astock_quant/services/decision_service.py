@@ -34,6 +34,7 @@ from astock_quant.models import (
     FactorBreakdown,
     HistoryFreshnessResult,
     InstrumentMeta,
+    MarketRegime,
     Position,
     RealtimeQuote,
     ReviewDeltaSummary,

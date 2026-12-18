@@ -319,6 +319,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/draft/sync-etf-yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync Admin Draft Etf Yaml
+         * @description Reload config/etf_strategy.yaml into the etf_rotation draft snapshot before publishing a new version.
+         */
+        post: operations["sync_admin_draft_etf_yaml_api_admin_draft_sync_etf_yaml_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/draft/diff": {
         parameters: {
             query?: never;
@@ -958,7 +978,7 @@ export interface paths {
         };
         /**
          * List Admin Alpha Models
-         * @description Return registered alpha models for the Research Lab selector.
+         * @description Return registered alpha models for the Research Lab selector, excluding deleted strategy lines.
          */
         get: operations["list_admin_alpha_models_api_admin_alpha_models_get"];
         put?: never;
@@ -1046,6 +1066,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/paper-drift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Admin Paper Drift Monitor
+         * @description Compare paper account realized NAV against shadow next_open backtest for drift & decay.
+         */
+        get: operations["get_admin_paper_drift_monitor_api_admin_paper_drift_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1079,17 +1119,17 @@ export interface components {
             status: string;
             /**
              * Initial Capital
-             * @default 200000
+             * @default 100000
              */
             initial_capital: number;
             /**
              * Cash
-             * @default 200000
+             * @default 100000
              */
             cash: number;
             /**
              * Total Shares
-             * @default 200000
+             * @default 100000
              */
             total_shares: number;
             /**
@@ -1616,7 +1656,7 @@ export interface components {
              * @default manual
              * @enum {string}
              */
-            auto_fill_mode: "manual" | "preclose_ref" | "review_close";
+            auto_fill_mode: "manual" | "preclose_ref" | "review_close" | "next_open_catchup";
         };
         /** DataHealthResponse */
         DataHealthResponse: {
@@ -2010,7 +2050,7 @@ export interface components {
             tag: string;
             /**
              * Scoring Mode
-             * @default alpha_static
+             * @default alpha_static_pit
              */
             scoring_mode: string;
             /**
@@ -2020,7 +2060,7 @@ export interface components {
             profile_name: string;
             /**
              * Fill Mode
-             * @default close
+             * @default next_open
              */
             fill_mode: string;
             /**
@@ -2174,6 +2214,11 @@ export interface components {
              */
             has_newer_release: boolean;
             /**
+             * Start Date
+             * @default
+             */
+            start_date: string;
+            /**
              * As Of Date
              * @default
              */
@@ -2193,6 +2238,13 @@ export interface components {
              * @default false
              */
             is_intraday_preview: boolean;
+            /**
+             * Needs Refresh
+             * @default false
+             */
+            needs_refresh: boolean;
+            /** Refresh Reason */
+            refresh_reason?: string | null;
             /** Account Summary */
             account_summary?: {
                 [key: string]: unknown;
@@ -2219,6 +2271,10 @@ export interface components {
             top_candidates?: {
                 [key: string]: unknown;
             }[];
+            /** Etf Pool Overview */
+            etf_pool_overview?: {
+                [key: string]: unknown;
+            } | null;
             /** Review Delta */
             review_delta?: {
                 [key: string]: unknown;
@@ -2229,6 +2285,10 @@ export interface components {
             } | null;
             /** Conditional Orders */
             conditional_orders?: components["schemas"]["ConditionalOrderSpec"][];
+            /** Catchup Summary */
+            catchup_summary?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** FrontSymbolDetailDTO */
         FrontSymbolDetailDTO: {
@@ -2917,6 +2977,11 @@ export interface components {
              * @default false
              */
             force_data_gate: boolean;
+            /**
+             * Force Rebalance
+             * @default false
+             */
+            force_rebalance: boolean;
         };
         /** RefreshDecisionResponse */
         RefreshDecisionResponse: {
@@ -3198,7 +3263,7 @@ export interface components {
             benchmark_code: string;
             /**
              * Scoring Mode
-             * @default alpha_static
+             * @default alpha_static_pit
              */
             scoring_mode: string;
             /** Etf Premium Rate */
@@ -3350,7 +3415,7 @@ export interface components {
             /** Profile Name */
             profile_name?: string | null;
             /** Auto Fill Mode */
-            auto_fill_mode?: ("manual" | "preclose_ref" | "review_close") | null;
+            auto_fill_mode?: ("manual" | "preclose_ref" | "review_close" | "next_open_catchup") | null;
             /** Status */
             status?: ("active" | "archived") | null;
             /**
@@ -3887,6 +3952,40 @@ export interface operations {
             query?: {
                 draft_id?: string;
                 strategy_key?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigDraft"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_admin_draft_etf_yaml_api_admin_draft_sync_etf_yaml_post: {
+        parameters: {
+            query?: {
+                draft_id?: string;
+                strategy_key?: string;
+                expected_revision?: number | null;
+                sync_resolved_universe?: boolean;
             };
             header?: never;
             path?: never;
@@ -5312,6 +5411,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeleteExperimentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_admin_paper_drift_monitor_api_admin_paper_drift_get: {
+        parameters: {
+            query?: {
+                account?: string;
+                start_date?: string | null;
+                end_date?: string | null;
+                fill_mode?: "next_open" | "next_vwap";
+                source?: "release" | "draft";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
