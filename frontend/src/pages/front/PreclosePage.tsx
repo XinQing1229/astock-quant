@@ -1,6 +1,5 @@
-import React, { Suspense, lazy, useState } from "react";
-import { formatAgeSeconds, formatMoney, formatPct, normalizeAccountParam } from "@/lib/format";
-import { MARKET_REGIME_LABELS } from "@/constants/labels";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { formatAgeSeconds, formatMoney, normalizeAccountParam } from "@/lib/format";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, AlertCircle, CheckCircle2, ChevronDown, ChevronUp } from "lucide-react";
@@ -18,6 +17,7 @@ import { FrontLayout } from "@/components/front/FrontLayout";
 import {
   ActionableOrdersCard,
   CurrentHoldingsCard,
+  EtfPoolOverviewCard,
   PrecloseKpiStrip,
   TopCandidatesCard,
 } from "@/components/front/PrecloseSections";
@@ -60,7 +60,9 @@ export const PreclosePage: React.FC = () => {
     setCatchupExpanded(false);
   }
 
-  const { activeJob, isRefreshing, refreshError, triggerRefresh } = usePrecloseRefreshJob(account);
+  const { activeJob, activeCheckDone, isRefreshing, refreshError, triggerRefresh } =
+    usePrecloseRefreshJob(account);
+  const autoTriggeredKeysRef = useRef<Set<string>>(new Set());
 
   const { data, isLoading, isPlaceholderData, error } = useQuery({
     queryKey: queryKeys.front.decision(account, "preclose"),
@@ -68,6 +70,28 @@ export const PreclosePage: React.FC = () => {
     placeholderData: keepPreviousData,
     retry: 1,
   });
+
+  useEffect(() => {
+    if (!activeCheckDone || isRefreshing || isPlaceholderData || !data?.needs_refresh) {
+      return;
+    }
+    const autoKey = `${account}:${data.release_id ?? 0}:${data.as_of_date || ""}:${data.refresh_reason ?? ""}`;
+    if (autoTriggeredKeysRef.current.has(autoKey)) {
+      return;
+    }
+    autoTriggeredKeysRef.current.add(autoKey);
+    void triggerRefresh();
+  }, [
+    account,
+    activeCheckDone,
+    data?.as_of_date,
+    data?.needs_refresh,
+    data?.refresh_reason,
+    data?.release_id,
+    isPlaceholderData,
+    isRefreshing,
+    triggerRefresh,
+  ]);
 
   const summary = (data?.account_summary ?? EMPTY_SUMMARY) as Record<string, number | string>;
   const regime = (data?.market_regime ?? EMPTY_SUMMARY) as Record<
@@ -183,85 +207,34 @@ export const PreclosePage: React.FC = () => {
     >
       <FeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
 
-      {/* Page Header — directly on canvas without card wrapper */}
-      <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200/90 pb-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-              {isEtfRotation
-                ? "ETF 双引擎决策 · 持仓与调仓建议"
-                : "尾盘决策 14:30–14:55 · 持仓与调仓建议"}
-            </h1>
-            {isEtfRotation && data && (
+      {/* Page Header — directly on canvas, single clean row */}
+      <section className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5e7eb] pb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-lg font-semibold tracking-tight text-[#111317]">
+            {isEtfRotation ? "持仓与调仓" : "尾盘决策 · 持仓与调仓"}
+          </h1>
+          {isEtfRotation && data && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4b525c]">
               <span
-                className={`inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
-                  isRebalanceDay
-                    ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-                    : "bg-slate-100 text-slate-600 ring-slate-200"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isRebalanceDay ? "bg-green-600" : "bg-[#646a73]"
                 }`}
-              >
-                {isCatchupMode
-                  ? isRebalanceDay
-                    ? "已生成明日开盘自动挂单"
-                    : "自动追平 · 观察日"
-                  : isRebalanceDay
-                    ? "调仓日 · 次日开盘执行"
-                    : "观察日 · Core月末 / Sat周五"}
-              </span>
-            )}
-          </div>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
-            <span>
-              行情截至{" "}
-              <strong className="font-mono font-medium text-slate-800">
-                {data?.as_of_date || "-"}
-              </strong>
+              />
+              {isCatchupMode
+                ? isRebalanceDay
+                  ? "明日开盘自动挂单"
+                  : "自动追平 · 观察日"
+                : isRebalanceDay
+                  ? "调仓日 · 次日开盘执行"
+                  : "观察日"}
             </span>
-            {isEtfRotation && signalTradeDate && signalTradeDate !== data?.as_of_date && (
-              <>
-                <span className="text-slate-300">/</span>
-                <span>
-                  信号基准{" "}
-                  <strong className="font-mono font-medium text-slate-700">
-                    {signalTradeDate}
-                  </strong>
-                </span>
-              </>
-            )}
-            <span className="text-slate-300">/</span>
-            <span>
-              档位 <span className="font-mono text-slate-700">{data?.profile_name || "-"}</span>
-            </span>
-            <span className="text-slate-300">/</span>
-            {isEtfRotation ? (
-              <span>
-                引擎状态{" "}
-                <strong className="font-medium text-slate-800">
-                  {typeof regime.summary === "string" && regime.summary ? regime.summary : "-"}
-                </strong>
-              </span>
-            ) : (
-              <span>
-                大盘环境{" "}
-                <strong className="font-medium text-slate-800">
-                  {regime.regime
-                    ? `${MARKET_REGIME_LABELS[String(regime.regime)] || String(regime.regime)} (${String(regime.regime)})`
-                    : "-"}
-                </strong>
-              </span>
-            )}
-            {regime.max_total_exposure !== undefined && (
-              <>
-                <span className="text-slate-300">/</span>
-                <span>
-                  {isEtfRotation ? "目标总仓" : "总仓上限"}{" "}
-                  <span className="font-mono text-slate-700">
-                    {formatPct(Number(regime.max_total_exposure))}
-                  </span>
-                </span>
-              </>
-            )}
-          </p>
+          )}
+          <span className="font-mono text-xs text-[#646a73]">
+            {data?.start_date || data?.as_of_date || "-"} ～ {data?.as_of_date || "-"}
+          </span>
+          {isEtfRotation && signalTradeDate && signalTradeDate !== data?.as_of_date && (
+            <span className="font-mono text-xs text-[#646a73]">信号基准 {signalTradeDate}</span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -272,7 +245,7 @@ export const PreclosePage: React.FC = () => {
               disabled={isRefreshing}
               data-testid="force-rebalance-etf-btn"
               title="忽略周频/月频防抖，立即按最新收盘重算目标调仓单"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#111317] transition hover:border-[#d1d5db] hover:bg-[#f7f7f8] disabled:opacity-50"
             >
               强制重算调仓
             </button>
@@ -282,7 +255,7 @@ export const PreclosePage: React.FC = () => {
             onClick={() => void triggerRefresh()}
             disabled={isRefreshing}
             data-testid="refresh-preclose-btn"
-            className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+            className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[#111317] px-3.5 text-xs font-medium text-white transition hover:bg-[#262a33] disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
             {isCatchupMode
@@ -323,7 +296,7 @@ export const PreclosePage: React.FC = () => {
       {refreshError && (
         <section
           data-testid="refresh-error-banner"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 border-l-2 border-l-red-600 bg-red-50/80 px-4 py-3 text-xs text-red-900"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50/70 px-4 py-3 text-xs text-red-900"
         >
           <div className="flex items-start gap-2.5">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
@@ -351,7 +324,7 @@ export const PreclosePage: React.FC = () => {
       {isCatchupMode && catchupSummary && catchupSummary.days_replayed > 0 && (
         <section
           data-testid="catchup-summary-banner"
-          className="rounded-md border border-emerald-200 border-l-2 border-l-emerald-600 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950"
+          className="rounded-md border border-[#e5e7eb] bg-[#f7f7f8] px-4 py-3 text-xs text-[#111317]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -430,7 +403,7 @@ export const PreclosePage: React.FC = () => {
       )}
 
       {isCatchupMode && (catchupSummary?.incomplete_codes?.length ?? 0) > 0 && (
-        <section className="rounded-md border border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+        <section className="rounded-md border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
           <strong>数据完整性保护：</strong>
           {catchupSummary!.incomplete_codes!.join("、")}{" "}
           尚未同步到最新交易日日线，已安全停留在完整日{" "}
@@ -441,7 +414,7 @@ export const PreclosePage: React.FC = () => {
 
       {/* Drawdown guard alert */}
       {ddGuard && ddGuard.active_level && ddGuard.active_level !== "NORMAL" && (
-        <section className="rounded-md border border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+        <section className="rounded-md border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
           <strong>回撤风控护栏 ({String(ddGuard.active_level)})：</strong>
           {String(ddGuard.message || "")}
         </section>
@@ -461,7 +434,7 @@ export const PreclosePage: React.FC = () => {
 
       {data && (
         <div
-          className={`space-y-4 transition-opacity ${
+          className={`space-y-7 transition-opacity ${
             isPlaceholderData ? "opacity-65" : "opacity-100"
           }`}
         >
@@ -492,11 +465,19 @@ export const PreclosePage: React.FC = () => {
             onSelectSymbol={setSelectedSymbol}
           />
 
-          <TopCandidatesCard
-            candidates={topCandidates}
-            selectedSymbol={selectedSymbol}
-            onSelectSymbol={setSelectedSymbol}
-          />
+          {isEtfRotation && data.etf_pool_overview ? (
+            <EtfPoolOverviewCard
+              overview={data.etf_pool_overview}
+              selectedSymbol={selectedSymbol}
+              onSelectSymbol={setSelectedSymbol}
+            />
+          ) : (
+            <TopCandidatesCard
+              candidates={topCandidates}
+              selectedSymbol={selectedSymbol}
+              onSelectSymbol={setSelectedSymbol}
+            />
+          )}
         </div>
       )}
 

@@ -10,7 +10,10 @@ Layering boundary:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from typing import Any, Protocol, runtime_checkable
+
+logger = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -131,8 +134,8 @@ def _resolve_model_label(strategy_key: str, fallback: str) -> str:
         spec = getattr(model, "spec", None)
         if spec is not None and getattr(spec, "label", ""):
             return str(spec.label)
-    except Exception:
-        pass
+    except (ImportError, KeyError, AttributeError, ValueError) as exc:
+        logger.debug("Fallback model label for %s: %s", strategy_key, exc)
     return fallback
 
 

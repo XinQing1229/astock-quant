@@ -1,28 +1,37 @@
 @import "tailwindcss";
 
 :root {
-  --color-buy: #dc2626;
-  --color-sell: #16a34a;
+  /* A-share semantic financial colors (Tailwind v4 OKLCH red-600 / green-600) */
+  --color-buy: oklch(57.7% 0.245 27.325);
+  --color-sell: oklch(62.7% 0.194 149.214);
 
-  /* shadcn/ui slate theme tokens */
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.129 0.042 264.695);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.129 0.042 264.695);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.129 0.042 264.695);
-  --primary: oklch(0.208 0.042 265.755);
-  --primary-foreground: oklch(0.984 0.003 247.858);
-  --secondary: oklch(0.968 0.007 247.896);
-  --secondary-foreground: oklch(0.208 0.042 265.755);
-  --muted: oklch(0.968 0.007 247.896);
-  --muted-foreground: oklch(0.554 0.046 257.417);
-  --accent: oklch(0.968 0.007 247.896);
-  --accent-foreground: oklch(0.208 0.042 265.755);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.929 0.013 255.508);
-  --input: oklch(0.869 0.022 252.894);
-  --ring: oklch(0.208 0.042 265.755);
+  /* Swiss 12-Grid Minimalist Palette (90 / 8 / 2) */
+  --background: #ffffff;
+  --foreground: #111317;
+  --surface-subtle: #f7f7f8;
+  --surface-hover: #f2f3f5;
+  --surface-active: #eceef1;
+  --ink-secondary: #4b525c;
+  --ink-tertiary: #646a73;
+
+  /* shadcn/ui tokens aligned to minimalist palette */
+  --card: #ffffff;
+  --card-foreground: #111317;
+  --popover: #ffffff;
+  --popover-foreground: #111317;
+  --primary: #111317;
+  --primary-foreground: #ffffff;
+  --secondary: #f7f7f8;
+  --secondary-foreground: #111317;
+  --muted: #f7f7f8;
+  --muted-foreground: #646a73;
+  --accent: #f7f7f8;
+  --accent-foreground: #111317;
+  --destructive: oklch(57.7% 0.245 27.325);
+  --border: #e5e7eb;
+  --border-subtle: #eff0f3;
+  --input: #e5e7eb;
+  --ring: #111317;
   --radius: 0.5rem;
 }
 
@@ -51,16 +60,146 @@
   --radius-xl: calc(var(--radius) + 4px);
 }
 
+html {
+  background-color: var(--background);
+  color: var(--foreground);
+}
+
 body {
   font-family:
-    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
-    "Segoe UI", Roboto, sans-serif;
+    "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  background-color: var(--background);
+  color: var(--foreground);
+  caret-color: var(--foreground);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+::selection {
+  background: rgba(17, 19, 23, 0.12);
+  color: #111317;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d8dbe0;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b9bec7;
+}
+
 .font-mono {
   font-variant-numeric: tabular-nums;
+}
+
+/* Shared Minimalist Financial Table Primitives (Exact Prototype Spacing & Alignment) */
+.quant-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+}
+
+.quant-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+
+.quant-table thead th {
+  padding: 10px 14px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.quant-table thead th:first-child,
+.quant-table tbody td:first-child {
+  padding-left: 20px;
+}
+
+.quant-table thead th:last-child,
+.quant-table tbody td:last-child {
+  padding-right: 20px;
+}
+
+.quant-table tbody tr {
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.quant-table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.quant-table tbody td {
+  padding: 13px 14px;
+  vertical-align: middle;
+}
+
+/* Vertical Sub-Column Alignment Slots */
+.pnl-pair {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.pnl-pct {
+  display: inline-block;
+  min-width: 68px;
+  text-align: right;
+  font-weight: 500;
+}
+
+.engine-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.engine-slot-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+}
+
+.engine-slot-weight {
+  display: inline-block;
+  min-width: 48px;
+  text-align: right;
+}
+
+.engine-slot-prem {
+  display: inline-block;
+  min-width: 50px;
+  text-align: right;
 }
 
 @layer base {

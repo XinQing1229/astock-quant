@@ -101,7 +101,7 @@ class TencentHttpProvider:
     def __del__(self) -> None:
         try:
             self.close()
-        except Exception:
+        except (OSError, RuntimeError):
             pass
 
     def _fetch_kline_window(
@@ -410,7 +410,7 @@ class SinaQuoteProvider:
     def __del__(self) -> None:
         try:
             self.close()
-        except Exception:
+        except (OSError, RuntimeError):
             pass
 
     def fetch_realtime_quotes(self, items: list[WatchlistItem]) -> dict[str, RealtimeQuote]:

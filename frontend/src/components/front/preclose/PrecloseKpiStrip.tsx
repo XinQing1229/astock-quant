@@ -6,10 +6,6 @@ export const PrecloseKpiStrip: React.FC<{
 }> = ({ summary }) => {
   const totalEquity = Number(summary.total_equity);
   const cash = Number(summary.cash);
-  const cashRatio =
-    Number.isFinite(totalEquity) && totalEquity > 0 && Number.isFinite(cash)
-      ? cash / totalEquity
-      : 0;
   const marketValue =
     summary.market_value !== undefined
       ? Number(summary.market_value)
@@ -28,56 +24,75 @@ export const PrecloseKpiStrip: React.FC<{
     Number.isFinite(Number(summary.daily_pnl_pct))
       ? Number(summary.daily_pnl_pct)
       : 0;
+  const totalPnl = Number(summary.total_pnl);
+  const totalPnlPct = Number(summary.total_pnl_pct);
 
   return (
-    <section className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
-      <div className="px-4 py-3">
-        <div className="text-[11px] font-medium text-slate-500">总资产</div>
-        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
+    <section
+      aria-label="账户核心指标"
+      className="grid grid-cols-4 overflow-hidden rounded-lg border border-[#e5e7eb] bg-white sm:grid-cols-8 lg:grid-cols-12"
+    >
+      <div className="col-span-2 flex flex-col gap-1.5 px-5 py-4 sm:col-span-4 lg:col-span-3">
+        <span className="text-[11px] font-medium text-[#646a73]">总资产</span>
+        <span className="font-mono text-[22px] font-semibold leading-tight tracking-tight text-[#111317]">
           {formatMoney(totalEquity)}
-        </div>
+        </span>
       </div>
-      <div className="px-4 py-3">
-        <div className="text-[11px] font-medium text-slate-500">持仓市值</div>
-        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
-          {formatMoney(marketValue)}{" "}
-          <span className="text-xs font-medium text-slate-500">({formatPct(positionRatio)})</span>
-        </div>
+
+      <div className="col-span-2 flex flex-col gap-1.5 border-l border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3">
+        <span className="text-[11px] font-medium text-[#646a73]">仓位结构</span>
+        <span className="font-mono text-[22px] font-semibold leading-tight tracking-tight text-[#111317]">
+          {formatPct(positionRatio)}
+        </span>
+        <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-[#4b525c]">
+          <span>市值 {formatMoney(marketValue)}</span>
+          <span className="text-[#d1d5db]">·</span>
+          <span>现金 {formatMoney(cash)}</span>
+        </span>
       </div>
-      <div className="px-4 py-3">
-        <div className="text-[11px] font-medium text-slate-500">可用现金</div>
-        <div className="mt-1 font-mono text-base font-semibold text-slate-900">
-          {formatMoney(cash)}{" "}
-          <span className="text-xs font-medium text-slate-500">({formatPct(cashRatio)})</span>
-        </div>
-      </div>
-      <div className="px-4 py-3">
-        <div className="text-[11px] font-medium text-slate-500">今日盈亏</div>
+
+      <div className="col-span-2 flex flex-col gap-1.5 border-t border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3 lg:border-l lg:border-t-0">
+        <span className="text-[11px] font-medium text-[#646a73]">今日盈亏</span>
         {hasDailyPnl ? (
-          <div
-            className={`mt-1 font-mono text-base font-semibold ${
-              dailyPnl >= 0 ? "text-red-600" : "text-green-600"
-            }`}
-          >
-            {formatMoney(dailyPnl, true)}{" "}
-            <span className="text-xs font-medium">({formatPct(dailyPnlPct, true)})</span>
-          </div>
+          <>
+            <span
+              className={`font-mono text-[22px] font-semibold leading-tight tracking-tight ${
+                dailyPnl >= 0 ? "text-red-600" : "text-green-600"
+              }`}
+            >
+              {formatMoney(dailyPnl, true)}
+            </span>
+            <span
+              className={`font-mono text-xs font-medium ${
+                dailyPnl >= 0 ? "text-red-600" : "text-green-600"
+              }`}
+            >
+              {formatPct(dailyPnlPct, true)}
+            </span>
+          </>
         ) : (
-          <div className="mt-1 font-mono text-base font-semibold text-slate-400">—</div>
+          <span className="font-mono text-[22px] font-semibold leading-tight text-[#646a73]">
+            —
+          </span>
         )}
       </div>
-      <div className="px-4 py-3">
-        <div className="text-[11px] font-medium text-slate-500">累计盈亏</div>
-        <div
-          className={`mt-1 font-mono text-base font-semibold ${
-            Number(summary.total_pnl) >= 0 ? "text-red-600" : "text-green-600"
+
+      <div className="col-span-2 flex flex-col gap-1.5 border-l border-t border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3 lg:border-t-0">
+        <span className="text-[11px] font-medium text-[#646a73]">累计盈亏</span>
+        <span
+          className={`font-mono text-[22px] font-semibold leading-tight tracking-tight ${
+            totalPnl >= 0 ? "text-red-600" : "text-green-600"
           }`}
         >
-          {formatMoney(Number(summary.total_pnl), true)}{" "}
-          <span className="text-xs font-medium">
-            ({formatPct(Number(summary.total_pnl_pct), true)})
-          </span>
-        </div>
+          {formatMoney(totalPnl, true)}
+        </span>
+        <span
+          className={`font-mono text-xs font-medium ${
+            totalPnl >= 0 ? "text-red-600" : "text-green-600"
+          }`}
+        >
+          {formatPct(totalPnlPct, true)}
+        </span>
       </div>
     </section>
   );

@@ -11,6 +11,7 @@ import {
   fetchAdminAccounts,
   fetchAdminAccountSummary,
   fetchAdminAccountTrades,
+  fetchAdminHealth,
   resetAdminAccount,
 } from "@/api/client";
 import { invalidateAccountQueries, queryKeys } from "@/api/queryKeys";
@@ -69,6 +70,15 @@ export const LedgerPage: React.FC = () => {
     () => accounts.find((a) => a.account === account),
     [accounts, account]
   );
+  const healthQuery = useQuery({
+    queryKey: queryKeys.admin.health,
+    queryFn: ({ signal }) => fetchAdminHealth(signal),
+    staleTime: 15_000,
+  });
+  const healthStrategyKey = healthQuery.data?.active_strategy_key ?? "";
+  const isEtfRotation = currentMeta?.resolved_strategy_key
+    ? currentMeta.resolved_strategy_key === "etf_rotation"
+    : healthStrategyKey === "etf_rotation";
 
   const summaryQuery = useQuery({
     queryKey: queryKeys.admin.accountSummary(account),
@@ -160,16 +170,18 @@ export const LedgerPage: React.FC = () => {
         onError={handleActionError}
       />
 
-      {/* Account Switcher & Summary */}
+      {/* Account Switcher & 12-Grid KPI Summary */}
       <section
-        className={`rounded-lg border border-slate-200 bg-white p-5 transition-opacity ${
+        className={`space-y-4 transition-opacity ${
           summaryQuery.isPlaceholderData ? "opacity-70" : "opacity-100"
         }`}
       >
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-base font-bold text-slate-900">模拟盘账本运维中心</h2>
-            <div className="inline-flex flex-wrap rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e7eb] pb-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-base font-semibold tracking-tight text-[#111317]">
+              模拟盘账本运维中心
+            </h2>
+            <div className="inline-flex flex-wrap rounded-md border border-[#eff0f3] bg-[#f7f7f8] p-0.5 text-xs">
               {accounts.map((item) => {
                 const selected = item.account === account;
                 return (
@@ -177,8 +189,10 @@ export const LedgerPage: React.FC = () => {
                     key={item.account}
                     type="button"
                     onClick={() => setAccount(item.account)}
-                    className={`cursor-pointer rounded px-3 py-1 font-semibold transition ${
-                      selected ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                    className={`cursor-pointer rounded px-2.5 py-1 transition ${
+                      selected
+                        ? "bg-white font-semibold text-[#111317] shadow-[0_1px_2px_rgba(17,19,23,0.06)]"
+                        : "font-medium text-[#4b525c] hover:text-[#111317]"
                     }`}
                   >
                     {item.account === "paper"
@@ -189,7 +203,7 @@ export const LedgerPage: React.FC = () => {
               })}
             </div>
           </div>
-          <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+          <span className="font-mono text-xs text-[#646a73]">
             PAPER · {currentMeta?.label || account}
             {currentMeta?.resolved_version_tag &&
             !(currentMeta?.label || "").includes(currentMeta.resolved_version_tag)
@@ -199,48 +213,60 @@ export const LedgerPage: React.FC = () => {
         </div>
 
         {summary ? (
-          <div className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 sm:grid-cols-5 sm:divide-x sm:divide-y-0">
-            <div className="bg-slate-50/50 px-3.5 py-2.5">
-              <div className="text-[11px] text-slate-500">总权益</div>
-              <div className="mt-1 font-mono text-sm font-bold text-slate-900">
+          <div className="grid grid-cols-4 overflow-hidden rounded-lg border border-[#e5e7eb] bg-white sm:grid-cols-8 lg:grid-cols-12">
+            <div className="col-span-2 flex flex-col gap-1 px-5 py-4 sm:col-span-4 lg:col-span-3">
+              <div className="text-[11px] font-medium text-[#646a73]">总权益</div>
+              <div className="font-mono text-lg font-semibold text-[#111317]">
                 ¥{summary.total_equity.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
               </div>
             </div>
-            <div className="bg-slate-50/50 px-3.5 py-2.5">
-              <div className="text-[11px] text-slate-500">可用现金</div>
-              <div className="mt-1 font-mono text-sm font-bold text-slate-900">
-                ¥{summary.cash.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
+            <div className="col-span-2 flex flex-col gap-1 border-l border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3">
+              <div className="text-[11px] font-medium text-[#646a73]">持仓市值 / 现金</div>
+              <div className="font-mono text-lg font-semibold text-[#111317]">
+                {(summary.position_ratio * 100).toFixed(1)}%
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-[#4b525c]">
+                <span>
+                  市值 ¥{summary.market_value.toLocaleString("zh-CN", { minimumFractionDigits: 0 })}
+                </span>
+                <span className="text-[#d1d5db]">·</span>
+                <span>
+                  现金 ¥{summary.cash.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
+                </span>
               </div>
             </div>
-            <div className="bg-slate-50/50 px-3.5 py-2.5">
-              <div className="text-[11px] text-slate-500">持仓市值 / 仓位</div>
-              <div className="mt-1 font-mono text-sm font-bold text-slate-900">
-                ¥{summary.market_value.toLocaleString("zh-CN", { minimumFractionDigits: 0 })} (
-                {(summary.position_ratio * 100).toFixed(1)}%)
-              </div>
-            </div>
-            <div className="bg-slate-50/50 px-3.5 py-2.5">
-              <div className="text-[11px] text-slate-500">累计盈亏</div>
+            <div className="col-span-2 flex flex-col gap-1 border-t border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3 lg:border-l lg:border-t-0">
+              <div className="text-[11px] font-medium text-[#646a73]">累计盈亏</div>
               <div
-                className={`mt-1 font-mono text-sm font-bold ${
+                className={`font-mono text-lg font-semibold ${
                   summary.total_pnl >= 0 ? "text-red-600" : "text-green-600"
                 }`}
               >
-                {summary.total_pnl >= 0 ? "+" : ""}¥{summary.total_pnl.toFixed(2)} (
-                {(summary.total_pnl_pct * 100).toFixed(2)}%)
+                {summary.total_pnl >= 0 ? "+" : ""}¥{summary.total_pnl.toFixed(2)}
+              </div>
+              <div
+                className={`font-mono text-xs font-medium ${
+                  summary.total_pnl >= 0 ? "text-red-600" : "text-green-600"
+                }`}
+              >
+                {summary.total_pnl_pct >= 0 ? "+" : ""}
+                {(summary.total_pnl_pct * 100).toFixed(2)}%
               </div>
             </div>
-            <div className="bg-slate-50/50 px-3.5 py-2.5">
-              <div className="text-[11px] text-slate-500">单位净值</div>
-              <div className="mt-1 font-mono text-sm font-bold text-slate-900">
+            <div className="col-span-2 flex flex-col gap-1 border-l border-t border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3 lg:border-t-0">
+              <div className="text-[11px] font-medium text-[#646a73]">单位净值</div>
+              <div className="font-mono text-lg font-semibold text-[#111317]">
                 {summary.unit_nav.toFixed(4)}
               </div>
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className="h-[58px] animate-pulse rounded-lg bg-slate-100" />
+          <div className="grid grid-cols-4 gap-4 sm:grid-cols-8 lg:grid-cols-12">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div
+                key={i}
+                className="col-span-2 h-[72px] animate-pulse rounded-lg bg-[#f7f7f8] sm:col-span-4 lg:col-span-3"
+              />
             ))}
           </div>
         )}
@@ -249,11 +275,12 @@ export const LedgerPage: React.FC = () => {
       <LedgerPositionsTable
         positions={positions}
         hardStops={hardStops}
-        hideHardStop={currentMeta?.resolved_strategy_key === "etf_rotation"}
+        hideHardStop={isEtfRotation}
       />
 
       <LedgerActionForms
         account={account}
+        isEtfRotation={isEtfRotation}
         fees={summaryQuery.data?.fees}
         pendingCa={pendingCa}
         resetPending={resetMut.isPending}
@@ -262,7 +289,7 @@ export const LedgerPage: React.FC = () => {
         onRequestReset={handleRequestReset}
       />
 
-      <LedgerHistoryTables trades={trades} cashflows={cashflows} />
+      <LedgerHistoryTables trades={trades} cashflows={cashflows} isEtfRotation={isEtfRotation} />
     </div>
   );
 };

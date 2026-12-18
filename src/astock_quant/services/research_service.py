@@ -118,94 +118,9 @@ class ResearchServiceMixin:
                         need_infer_codes.append(code)
 
         if need_infer_codes:
-            import os
-            import pickle
-            import sys
-            import threading
-
-            use_fork_ca = (
-                os.name == "posix"
-                and hasattr(os, "fork")
-                and len(need_infer_codes) >= 24
-                and threading.active_count() == 1
-                and "lightgbm" not in sys.modules
-                and os.environ.get("ASTOCK_DISABLE_FORK_NORM") != "1"
-            )
-            inferred_results: dict[str, list[CorporateAction]] | None = None
-            if use_fork_ca:
-                n_w = min(8, max(2, (os.cpu_count() or 4) - 2))
-                buckets: list[list[str]] = [[] for _ in range(n_w)]
-                for idx_c, c in enumerate(need_infer_codes):
-                    buckets[idx_c % n_w].append(c)
-                buckets = [b for b in buckets if b]
-                pipes: list[tuple[int, int]] = []
-                pids: list[int] = []
-                try:
-                    for b in buckets[:-1]:
-                        r_fd, w_fd = os.pipe()
-                        pid = os.fork()
-                        if pid == 0:
-                            os.close(r_fd)
-                            try:
-                                part = {c: infer_corporate_actions_from_bars(c, bars_by_code[c]) for c in b}
-                                payload = pickle.dumps(part, protocol=pickle.HIGHEST_PROTOCOL)
-                                with os.fdopen(w_fd, "wb") as wf:
-                                    wf.write(payload)
-                                os._exit(0)
-                            except BaseException:
-                                try:
-                                    os.close(w_fd)
-                                except OSError:
-                                    pass
-                                os._exit(1)
-                        os.close(w_fd)
-                        pipes.append((pid, r_fd))
-                        pids.append(pid)
-                    merged_inf: dict[str, list[CorporateAction]] = {
-                        c: infer_corporate_actions_from_bars(c, bars_by_code[c]) for c in buckets[-1]
-                    }
-                    ok_all = True
-                    for pid, r_fd in pipes:
-                        with os.fdopen(r_fd, "rb") as rf:
-                            raw_bytes = rf.read()
-                        _, st = os.waitpid(pid, 0)
-                        if st == 0 and raw_bytes:
-                            merged_inf.update(pickle.loads(raw_bytes))
-                        else:
-                            ok_all = False
-                    pids.clear()
-                    if ok_all:
-                        inferred_results = merged_inf
-                except Exception:
-                    inferred_results = None
-                finally:
-                    for pid in pids:
-                        try:
-                            os.waitpid(pid, 0)
-                        except ChildProcessError:
-                            pass
-
-            if inferred_results is None:
-                for code in need_infer_codes:
-                    inferred = infer_corporate_actions_from_bars(code, bars_by_code[code])
-                    corporate_actions_by_code[code] = merge_corporate_actions(inferred, [])
-            else:
-                from astock_quant.data.corporate_actions import _INFER_CA_CACHE
-
-                for code in need_infer_codes:
-                    inferred = inferred_results.get(code, [])
-                    corporate_actions_by_code[code] = merge_corporate_actions(inferred, [])
-                    # Populate parent process cache so engine._infer_actions_map hits cache
-                    df_bar = bars_by_code[code]
-                    if len(df_bar) >= 2:
-                        rc_a = df_bar["raw_close"].to_numpy(dtype=float, copy=False)
-                        ac_a = df_bar["adj_close"].to_numpy(dtype=float, copy=False)
-                        td_a = df_bar["trade_date"].to_numpy()
-                        ck = (
-                            code, True, len(df_bar), str(td_a[0]), str(td_a[-1]),
-                            float(rc_a[0]), float(rc_a[-1]), float(ac_a[0]), float(ac_a[-1]),
-                        )
-                        _INFER_CA_CACHE[ck] = list(inferred)
+            for code in need_infer_codes:
+                inferred = infer_corporate_actions_from_bars(code, bars_by_code[code])
+                corporate_actions_by_code[code] = merge_corporate_actions(inferred, [])
         instruments_by_code = self.db.get_instruments_batch(item_codes)
         fee_cfg: FeeConfig = self.ledger.get_account_fees(account_for_fees)
         capital = (

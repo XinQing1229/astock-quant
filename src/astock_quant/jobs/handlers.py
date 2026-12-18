@@ -14,8 +14,10 @@ from astock_quant.service import QuantService
 from astock_quant.storage.db import QuantDB
 from astock_quant.storage.maintenance import (
     prune_ephemeral_tables,
+    resolve_trusted_backup_dir,
     restore_database_from_backup,
     vacuum_sqlite_database,
+    validate_backup_dest_path,
 )
 from astock_quant.storage.releases import ReleaseRepository
 
@@ -456,6 +458,13 @@ def _handle_data_backup(ctx: JobExecutionContext) -> dict[str, Any]:
     ctx.report(20, "creating_backup")
     svc = QuantService(config=ctx.cfg, db=ctx.db)
     dest_path = ctx.payload.get("dest_path")
+    if dest_path is not None:
+        raw_dest = str(dest_path).strip()
+        if not raw_dest:
+            dest_path = None
+        else:
+            allowed_dir = resolve_trusted_backup_dir(ctx.eff_db_path, ctx.cfg)
+            dest_path = validate_backup_dest_path(raw_dest, allowed_dir=allowed_dir)
     backup_file = svc.backup_database(dest_path=dest_path)
     size_bytes = backup_file.stat().st_size if backup_file.exists() else 0
     ctx.report(100, "completed")
@@ -492,15 +501,12 @@ def _handle_data_restore(ctx: JobExecutionContext) -> dict[str, Any]:
     if not backup_path:
         raise ValueError(f"{ctx.job.job_type} 作业缺少 backup_path 参数")
     ctx.report(20, "restoring_db")
-    safety_dir = (
-        ctx.cfg.resolve_backup_dir()
-        if ctx.eff_db_path.resolve() == ctx.cfg.resolve_db_path().resolve()
-        else ctx.eff_db_path.parent / "backups"
-    )
+    safety_dir = resolve_trusted_backup_dir(ctx.eff_db_path, ctx.cfg)
     res = restore_database_from_backup(
         ctx.eff_db_path,
         Path(str(backup_path)),
         safety_backup_dir=safety_dir,
+        allowed_dir=safety_dir,
     )
     ctx.report(100, "completed")
     return res
@@ -597,6 +603,105 @@ def _handle_paper_drift_monitor(ctx: JobExecutionContext) -> dict[str, Any]:
     return _sanitize_json_value(out)
 
 
+def _handle_bias_audit(ctx: JobExecutionContext) -> dict[str, Any]:
+    import pandas as pd
+
+    from astock_quant.data.symbol import normalize_code
+    from astock_quant.research.bias_audit import (
+        run_lookahead_audit,
+        run_warmup_sensitivity_audit,
+    )
+    from astock_quant.strategy.indicators import INDICATOR_COLUMNS, compute_indicators
+
+    ctx.report(10, "load_data")
+    svc = _build_service_for_job(ctx.db, ctx.cfg, ctx.payload)
+    items = svc.list_watchlist(enabled_only=True)
+    raw_codes = ctx.payload.get("codes")
+    if isinstance(raw_codes, list) and raw_codes:
+        wanted = {normalize_code(str(c)) for c in raw_codes if str(c).strip()}
+        items = [it for it in items if it.code in wanted]
+    if not items:
+        raise ValueError("自选池为空，无法运行策略偏差审计。")
+
+    raw_max_symbols = ctx.payload.get("max_symbols")
+    max_symbols = max(1, min(30, int(12 if raw_max_symbols is None else raw_max_symbols)))
+    target_codes = [it.code for it in items[:max_symbols]]
+    start_date = ctx.payload.get("start_date")
+    end_date = ctx.payload.get("end_date")
+    raw_bars = ctx.db.get_bars_batch_df(target_codes, start_date=start_date, end_date=end_date)
+    bars_by_code = {c: df for c, df in raw_bars.items() if df is not None and not df.empty}
+    if not bars_by_code:
+        raise ValueError("所选标的无可用日线行情，无法运行策略偏差审计。")
+
+    all_dates = sorted(
+        {
+            str(d)
+            for df in bars_by_code.values()
+            if "trade_date" in df.columns
+            for d in df["trade_date"].astype(str).tolist()
+        }
+    )
+    if len(all_dates) < 5:
+        raise ValueError("可用交易日不足 5 个，无法运行策略偏差审计。")
+
+    raw_check_dates = ctx.payload.get("check_dates")
+    if isinstance(raw_check_dates, list) and raw_check_dates:
+        check_dates = [str(d).strip() for d in raw_check_dates if str(d).strip()]
+    else:
+        n_dates = len(all_dates)
+        sample_indices = sorted({max(0, min(n_dates - 1, int(n_dates * frac))) for frac in (0.4, 0.7, 0.9)})
+        check_dates = [all_dates[idx] for idx in sample_indices]
+
+    ctx.report(40, "lookahead_audit")
+    audit_cols = list(INDICATOR_COLUMNS)
+    raw_atol = ctx.payload.get("atol")
+    lookahead_rep = run_lookahead_audit(
+        bars_by_code,
+        lambda bm: {code: compute_indicators(df) for code, df in bm.items()},
+        check_dates=check_dates,
+        atol=float(1e-9 if raw_atol is None else raw_atol),
+        columns=audit_cols,
+    )
+
+    ctx.report(75, "warmup_sensitivity")
+    longest_code = max(bars_by_code, key=lambda c: len(bars_by_code[c]))
+    sample_df: pd.DataFrame = bars_by_code[longest_code]
+    sample_dates = (
+        sorted(sample_df["trade_date"].astype(str).tolist())
+        if "trade_date" in sample_df.columns
+        else all_dates
+    )
+    eval_date = str(ctx.payload.get("eval_date") or (sample_dates[-1] if sample_dates else all_dates[-1]))
+    raw_windows = ctx.payload.get("warmup_windows")
+    if isinstance(raw_windows, list) and raw_windows:
+        warmup_windows = tuple(max(1, int(w)) for w in raw_windows)
+    else:
+        warmup_windows = (60, 120, 250, 500)
+    raw_rtol = ctx.payload.get("rtol_warn")
+    warmup_rep = run_warmup_sensitivity_audit(
+        sample_df,
+        compute_indicators,
+        eval_date=eval_date,
+        warmup_windows=warmup_windows,
+        rtol_warn=float(1e-3 if raw_rtol is None else raw_rtol),
+        columns=audit_cols,
+    )
+
+    ctx.report(100, "completed")
+    return _sanitize_json_value(
+        {
+            "kind": "bias_audit",
+            "source": "draft" if svc.is_draft else "release",
+            "version_tag": svc.release_version_tag,
+            "symbols_audited": sorted(bars_by_code.keys()),
+            "warmup_symbol": longest_code,
+            "passed": bool(lookahead_rep.passed and warmup_rep.all_converged),
+            "lookahead": lookahead_rep.model_dump(mode="json"),
+            "warmup_sensitivity": warmup_rep.model_dump(mode="json"),
+        }
+    )
+
+
 JOB_HANDLERS: dict[JobType, Callable[[JobExecutionContext], dict[str, Any]]] = {
     JobType.PRECLOSE_REFRESH: _handle_preclose_refresh,
     JobType.SYNC_MARKET: _handle_sync_market,
@@ -612,6 +717,7 @@ JOB_HANDLERS: dict[JobType, Callable[[JobExecutionContext], dict[str, Any]]] = {
     JobType.RUN_CAPACITY_ESTIMATION: _handle_capacity_estimation,
     JobType.RUN_MULTI_STRATEGY_EVAL: _handle_multi_strategy_eval,
     JobType.RUN_PAPER_DRIFT_MONITOR: _handle_paper_drift_monitor,
+    JobType.RUN_BIAS_AUDIT: _handle_bias_audit,
     JobType.DATA_BACKUP: _handle_data_backup,
     JobType.DATA_PRUNE: _handle_data_prune,
     JobType.DATA_VACUUM: _handle_data_vacuum,
@@ -637,25 +743,28 @@ def execute_job(
         busy_timeout_ms=cfg.database.busy_timeout_ms,
         synchronous=cfg.database.synchronous,
     )
-    payload = dict(job.payload or {})
+    try:
+        payload = dict(job.payload or {})
 
-    def _report(pct: int, stage: str) -> None:
-        if progress_cb is not None:
-            progress_cb(pct, stage)
+        def _report(pct: int, stage: str) -> None:
+            if progress_cb is not None:
+                progress_cb(pct, stage)
 
-    spec = resolve_job_spec(job.job_type)
-    handler = JOB_HANDLERS.get(spec.canonical_type) if spec is not None else None
-    if handler is None:
-        raise ValueError(f"Unsupported async job_type: {job.job_type!r}")
+        spec = resolve_job_spec(job.job_type)
+        handler = JOB_HANDLERS.get(spec.canonical_type) if spec is not None else None
+        if handler is None:
+            raise ValueError(f"Unsupported async job_type: {job.job_type!r}")
 
-    ctx = JobExecutionContext(
-        job=job,
-        db=db,
-        eff_db_path=eff_db_path,
-        eff_ops_db_path=eff_ops_db_path,
-        cfg=cfg,
-        payload=payload,
-        report=_report,
-        now_fn=now_fn,
-    )
-    return handler(ctx)
+        ctx = JobExecutionContext(
+            job=job,
+            db=db,
+            eff_db_path=eff_db_path,
+            eff_ops_db_path=eff_ops_db_path,
+            cfg=cfg,
+            payload=payload,
+            report=_report,
+            now_fn=now_fn,
+        )
+        return handler(ctx)
+    finally:
+        db.close()

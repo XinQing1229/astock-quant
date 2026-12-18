@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -15,6 +16,7 @@ from astock_quant.models import AsyncJobRecord, JobLockClass, JobStatus
 from astock_quant.storage.maintenance import pid_is_alive
 from astock_quant.core.time_utils import CN_TZ, now_cn, now_cn_iso
 
+logger = logging.getLogger(__name__)
 _OPS_INIT_LOCK = threading.Lock()
 _INITIALIZED_OPS_DBS: set[Path] = set()
 
@@ -74,15 +76,107 @@ def next_post_window_iso(dt: datetime | None = None) -> str:
 class JobQueue:
     """SQLite-backed async job queue stored in an isolated `ops.db`."""
 
-    def __init__(self, ops_db_path: Path | str, *, busy_timeout_ms: int = 10000) -> None:
+    def __init__(
+        self,
+        ops_db_path: Path | str,
+        *,
+        busy_timeout_ms: int = 10000,
+        pool_read_conns: bool = False,
+    ) -> None:
         self.ops_db_path = Path(ops_db_path)
         self.ops_db_path.parent.mkdir(parents=True, exist_ok=True)
         self.busy_timeout_ms = max(1000, int(busy_timeout_ms))
+        self._pool_read_conns = bool(pool_read_conns)
+        self._read_local = threading.local()
+        self._pooled_conns_lock = threading.Lock()
+        self._pooled_conns: set[sqlite3.Connection] = set()
+        self._pool_epoch = 0
         resolved = self.ops_db_path.resolve()
         with _OPS_INIT_LOCK:
             if resolved not in _INITIALIZED_OPS_DBS or not self.ops_db_path.exists():
                 self._init_schema()
                 _INITIALIZED_OPS_DBS.add(resolved)
+
+    def _current_file_sig(self) -> tuple[int, int] | None:
+        try:
+            st = self.ops_db_path.stat()
+            return (int(st.st_dev), int(st.st_ino))
+        except OSError:
+            return None
+
+    def _open_read_connection(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            str(self.ops_db_path),
+            timeout=self.busy_timeout_ms / 1000.0,
+            isolation_level=None,
+            check_same_thread=check_same_thread,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
+        conn.execute("PRAGMA query_only = ON")
+        return conn
+
+    def close_thread_read_conn(self) -> None:
+        """Close the current thread's cached read-only SQLite connection if open."""
+        conn: sqlite3.Connection | None = getattr(self._read_local, "conn", None)
+        if conn is not None:
+            with self._pooled_conns_lock:
+                self._pooled_conns.discard(conn)
+            try:
+                conn.close()
+            except sqlite3.Error as exc:
+                logger.debug("Failed to close thread ops.db read connection: %s", exc)
+            self._read_local.conn = None
+            self._read_local.sig = None
+            self._read_local.epoch = -1
+
+    def close(self) -> None:
+        """Close all pooled read-only connections opened by this JobQueue instance."""
+        self.close_thread_read_conn()
+        with self._pooled_conns_lock:
+            self._pool_epoch += 1
+            conns = list(self._pooled_conns)
+            self._pooled_conns.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error as exc:
+                logger.debug("Failed to close pooled ops.db read connection: %s", exc)
+
+    @contextmanager
+    def _read_conn(self) -> Iterator[sqlite3.Connection]:
+        """Read-only connection; uses thread-local pool with inode & close-epoch check when enabled."""
+        if not self._pool_read_conns:
+            conn = self._open_read_connection()
+            try:
+                yield conn
+            finally:
+                conn.close()
+            return
+
+        cur_sig = self._current_file_sig()
+        with self._pooled_conns_lock:
+            cur_epoch = self._pool_epoch
+        conn: sqlite3.Connection | None = getattr(self._read_local, "conn", None)
+        cached_sig: tuple[int, int] | None = getattr(self._read_local, "sig", None)
+        cached_epoch: int = getattr(self._read_local, "epoch", -1)
+        if conn is None or cached_epoch != cur_epoch or (cur_sig is not None and cached_sig != cur_sig):
+            if conn is not None:
+                self.close_thread_read_conn()
+            # Pooled connections are confined to one thread via threading.local() during
+            # active use; check_same_thread=False allows close() to reclaim them on teardown.
+            conn = self._open_read_connection(check_same_thread=False)
+            with self._pooled_conns_lock:
+                cur_epoch = self._pool_epoch
+                self._pooled_conns.add(conn)
+            self._read_local.conn = conn
+            self._read_local.sig = self._current_file_sig()
+            self._read_local.epoch = cur_epoch
+        try:
+            yield conn
+        except sqlite3.Error:
+            self.close_thread_read_conn()
+            raise
 
     @contextmanager
     def _connect(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
@@ -228,7 +322,7 @@ class JobQueue:
             return self._row_to_record(row), True
 
     def get_job(self, job_id: str) -> AsyncJobRecord | None:
-        with self._connect(write=False) as conn:
+        with self._read_conn() as conn:
             row = conn.execute("SELECT * FROM async_jobs WHERE job_id = ?", (job_id,)).fetchone()
             return self._row_to_record(row) if row is not None else None
 
@@ -250,7 +344,7 @@ class JobQueue:
             params.append(str(job_type))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, int(limit)))
-        with self._connect(write=False) as conn:
+        with self._read_conn() as conn:
             rows = conn.execute(
                 f"SELECT * FROM async_jobs {where} ORDER BY created_at DESC LIMIT ?",
                 params,
@@ -483,8 +577,12 @@ class JobQueue:
                     payload = json.loads(str(r["payload_json"] or "{}"))
                     if isinstance(payload, dict) and payload.get("strategy_key") == "etf_rotation":
                         continue
-                except Exception:
-                    pass
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    logger.warning(
+                        "Failed to parse payload_json for queued preclose_refresh job %s: %s",
+                        r["job_id"],
+                        exc,
+                    )
                 raw_created = str(r["created_at"] or "")
                 try:
                     created_dt = datetime.fromisoformat(raw_created)
@@ -607,7 +705,7 @@ class JobQueue:
             )
 
     def get_maintenance_state(self) -> dict[str, Any]:
-        with self._connect(write=False) as conn:
+        with self._read_conn() as conn:
             row = conn.execute("SELECT * FROM maintenance_state WHERE id = 1").fetchone()
             if row is None:
                 return {"in_maintenance": False, "reason": "", "updated_at": ""}

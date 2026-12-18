@@ -109,15 +109,10 @@ export const ReleaseCenterPage: React.FC = () => {
         }}
       />
 
-      {/* Strategy Line Switcher */}
-      <section className="rounded-lg border border-slate-200 bg-white p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">独立策略版本线</h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              每个策略各自维护独立的参数、风控档位、标的池草稿与发布版本号（v1/v2/...），互不干扰。
-            </p>
-          </div>
+      {/* Strategy Line Switcher — 4+4+4 12-Grid */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7eb] pb-4">
+          <h1 className="text-lg font-semibold tracking-tight text-[#111317]">发布治理中心</h1>
           {ws.selectedStrategyLine && !ws.selectedStrategyLine.is_active_strategy && (
             <button
               type="button"
@@ -130,7 +125,7 @@ export const ReleaseCenterPage: React.FC = () => {
                   versionTag: ws.selectedStrategyLine!.active_version_tag,
                 })
               }
-              className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+              className="h-8 rounded-md bg-[#111317] px-3 text-xs font-medium text-white transition hover:bg-[#262a33] disabled:opacity-50"
             >
               将 {ws.selectedStrategyLine.strategy_key} (
               {ws.selectedStrategyLine.active_version_tag}) 设为线上生产策略
@@ -138,7 +133,7 @@ export const ReleaseCenterPage: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
           {ws.strategies.map((s) => {
             const selected = s.strategy_key === ws.selectedStrategyKey;
             return (
@@ -155,51 +150,34 @@ export const ReleaseCenterPage: React.FC = () => {
                     });
                   }
                 }}
-                className={`flex flex-col justify-between rounded-lg border p-3 text-left transition ${
+                className={`flex flex-col justify-between rounded-lg border px-4 py-3.5 text-left transition md:col-span-4 ${
                   selected
-                    ? "border-slate-900 bg-slate-900 text-white shadow-sm"
-                    : "border-slate-200 bg-slate-50/70 text-slate-800 hover:border-slate-300 hover:bg-white"
+                    ? "border-[#111317] bg-[#f7f7f8] text-[#111317]"
+                    : "border-[#e5e7eb] bg-white text-[#111317] hover:border-[#d1d5db] hover:bg-[#f7f7f8]/60"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-bold">{s.label}</div>
-                    <div
-                      className={`mt-0.5 font-mono text-[11px] ${
-                        selected ? "text-slate-300" : "text-slate-500"
-                      }`}
-                    >
+                    <div className="truncate text-[13px] font-semibold">{s.label}</div>
+                    <div className="mt-0.5 font-mono text-[11px] text-[#646a73]">
                       {s.strategy_key}
                     </div>
                   </div>
                   {s.is_active_strategy && (
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                        selected
-                          ? "bg-emerald-400 text-slate-950"
-                          : "bg-emerald-100 text-emerald-800"
-                      }`}
-                    >
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[#4b525c]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-green-600" />
                       当前生产
                     </span>
                   )}
                 </div>
-                <div
-                  className={`mt-2.5 flex flex-wrap items-center gap-2 font-mono text-[11px] ${
-                    selected ? "text-slate-200" : "text-slate-600"
-                  }`}
-                >
+                <div className="mt-2.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#4b525c]">
                   <span>生效 {s.active_version_tag}</span>
-                  <span>·</span>
+                  <span className="text-[#d1d5db]">·</span>
                   <span>草稿 r{s.draft_revision}</span>
-                  <span>·</span>
+                  <span className="text-[#d1d5db]">·</span>
                   <span>标的 {s.universe_count}</span>
                   {s.draft_changes_count > 0 && (
-                    <span
-                      className={`rounded px-1.5 py-0.2 font-semibold ${
-                        selected ? "bg-amber-400 text-slate-950" : "bg-amber-100 text-amber-800"
-                      }`}
-                    >
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.2 font-semibold text-amber-800">
                       待发布 {s.draft_changes_count}
                     </span>
                   )}
@@ -211,36 +189,27 @@ export const ReleaseCenterPage: React.FC = () => {
       </section>
 
       {/* Draft Parameter Editor */}
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
+      <section className="rounded-lg border border-[#e5e7eb] bg-white p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900">
-                草稿参数编辑器
-                {ws.selectedStrategyKey && (
-                  <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">
-                    {ws.selectedStrategyKey}
-                  </span>
-                )}
-              </h2>
-              {ws.dirty && (
-                <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  有未保存修改
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              当前编辑策略「{ws.selectedStrategyLine?.label ?? ws.selectedStrategyKey}
-              」独立草稿（修订号 r{ws.draft?.revision ?? "-"}
-              ），仅对该策略生效，不会影响其他策略或正在运行的生产决策。
-            </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold tracking-tight text-[#111317]">草稿参数编辑器</h2>
+            {ws.selectedStrategyKey && (
+              <span className="font-mono text-xs text-[#646a73]">
+                {ws.selectedStrategyKey} · r{ws.draft?.revision ?? "-"}
+              </span>
+            )}
+            {ws.dirty && (
+              <span className="inline-flex items-center gap-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                有未保存修改
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={ws.reloadDraft}
-              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+              className="h-8 rounded-md border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#111317] transition hover:border-[#d1d5db] hover:bg-[#f7f7f8]"
             >
               重新加载草稿
             </button>
@@ -248,7 +217,7 @@ export const ReleaseCenterPage: React.FC = () => {
               type="button"
               disabled={ws.resetDraftMut.isPending}
               onClick={() => setConfirmAction({ kind: "reset_draft" })}
-              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+              className="h-8 rounded-md border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#111317] transition hover:border-[#d1d5db] hover:bg-[#f7f7f8] disabled:opacity-50"
             >
               重置为本策略生效版
             </button>
@@ -256,15 +225,15 @@ export const ReleaseCenterPage: React.FC = () => {
               type="button"
               disabled={ws.saveDraftMut.isPending || !ws.dirty}
               onClick={() => ws.saveDraftMut.mutate()}
-              className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"
+              className="h-8 rounded-md bg-[#111317] px-3.5 text-xs font-medium text-white transition hover:bg-[#262a33] disabled:opacity-40"
             >
               {ws.saveDraftMut.isPending ? "保存中..." : "保存草稿"}
             </button>
           </div>
         </div>
 
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-          <div className="flex gap-1.5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7eb] pb-2.5">
+          <div className="inline-flex rounded-md border border-[#eff0f3] bg-[#f7f7f8] p-0.5">
             {(isEtfRotation
               ? ([["strategy", "ETF 双引擎参数", ws.strategyDiff.changed.size]] as const)
               : ([
@@ -277,33 +246,21 @@ export const ReleaseCenterPage: React.FC = () => {
                 key={key}
                 type="button"
                 onClick={() => setActiveTab(key)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs transition ${
                   effectiveTab === key
-                    ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    ? "bg-white font-semibold text-[#111317] shadow-[0_1px_2px_rgba(17,19,23,0.06)]"
+                    : "font-medium text-[#4b525c] hover:text-[#111317]"
                 }`}
               >
                 <span>{label}</span>
                 {changedCount > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
-                      effectiveTab === key
-                        ? "bg-amber-400 text-slate-900"
-                        : "bg-amber-100 text-amber-800"
-                    }`}
-                  >
+                  <span className="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-amber-800">
                     {changedCount}
                   </span>
                 )}
               </button>
             ))}
           </div>
-          {isEtfRotation && (
-            <span className="text-[11px] text-slate-500">
-              修改保存草稿后，可直接前往「研究实验室」选择「未发布草稿」跑回测与 8
-              项门禁验证，再发布生效。
-            </span>
-          )}
         </div>
 
         {isEtfRotation &&

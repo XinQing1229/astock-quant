@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from astock_quant.config import AppConfig, load_infra_config
+from astock_quant.core.process_utils import terminate_process_group
 from astock_quant.jobs.handlers import TradingWindowYield, execute_job
 from astock_quant.jobs.queue import (
     JobQueue,
@@ -36,6 +36,7 @@ class JobWorker:
         stale_timeout_sec: float = 60.0,
         use_subprocess_for_cpu: bool = False,
         managed_by_supervisor: bool = False,
+        cpu_job_timeout_sec: float = 1800.0,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.infra_config = infra_config or load_infra_config()
@@ -44,8 +45,22 @@ class JobWorker:
         self.stale_timeout_sec = float(stale_timeout_sec)
         self.use_subprocess_for_cpu = bool(use_subprocess_for_cpu)
         self.managed_by_supervisor = bool(managed_by_supervisor)
+        self.cpu_job_timeout_sec = float(cpu_job_timeout_sec)
         self.now_fn = now_fn
         self._active_procs: dict[str, subprocess.Popen[Any]] = {}
+
+    def _resolve_cpu_timeout_sec(self, job: AsyncJobRecord) -> float:
+        base = max(0.0, float(self.cpu_job_timeout_sec))
+        raw = (job.payload or {}).get("job_timeout_sec")
+        if raw is None:
+            return base
+        try:
+            req = float(raw)
+        except (TypeError, ValueError):
+            return base
+        if req <= 0.0:
+            return base
+        return min(base, req) if base > 0.0 else req
 
     def _run_cpu_in_subprocess(self, job: AsyncJobRecord) -> None:
         cmd = [
@@ -61,6 +76,9 @@ class JobWorker:
         ]
         proc = subprocess.Popen(cmd, start_new_session=True)
         self._active_procs[job.job_id] = proc
+        eff_timeout = self._resolve_cpu_timeout_sec(job)
+        deadline = (time.monotonic() + eff_timeout) if eff_timeout > 0.0 else None
+        terminated_already = False
         try:
             while True:
                 rc = proc.poll()
@@ -73,24 +91,31 @@ class JobWorker:
                                 f"子进程异常退出 (exit_code={rc})",
                             )
                     break
+                if deadline is not None and time.monotonic() >= deadline:
+                    self._terminate_process_group(proc)
+                    terminated_already = True
+                    cur_timeout = self.queue.get_job(job.job_id)
+                    if cur_timeout is not None and cur_timeout.status.value == "running":
+                        self.queue.fail_job(
+                            job.job_id,
+                            f"CPU 异步任务执行超时（>{eff_timeout:.1f}s），已强制终止",
+                        )
+                    break
                 self.queue.heartbeat(job.job_id)
                 cur = self.queue.get_job(job.job_id)
                 if cur is not None and cur.status.value == "cancelled":
                     self._terminate_process_group(proc)
+                    terminated_already = True
                     break
                 time.sleep(0.5)
         finally:
+            if not terminated_already and proc.poll() is None:
+                self._terminate_process_group(proc)
             self._active_procs.pop(job.job_id, None)
 
     @staticmethod
-    def _terminate_process_group(proc: subprocess.Popen[Any]) -> None:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except OSError:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+    def _terminate_process_group(proc: subprocess.Popen[Any], timeout_sec: float = 5.0) -> None:
+        terminate_process_group(proc, timeout_sec=timeout_sec)
 
     def execute_claimed_job(self, job: AsyncJobRecord) -> AsyncJobRecord:
         """Execute an already-claimed job with lock discipline and window-yield handling."""

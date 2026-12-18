@@ -6,6 +6,7 @@ import { todayCnIso } from "@/lib/format";
 interface ImportPositionTabProps {
   account: AccountType;
   accountSuffix: string;
+  isEtfRotation?: boolean;
   onSuccess: (message: string) => void;
   onError: (err: unknown, fallback: string) => void;
 }
@@ -13,9 +14,12 @@ interface ImportPositionTabProps {
 export const ImportPositionTab: React.FC<ImportPositionTabProps> = ({
   account,
   accountSuffix,
+  isEtfRotation = false,
   onSuccess,
   onError,
 }) => {
+  const unitLabel = isEtfRotation ? "份" : "股";
+  const qtyLabel = isEtfRotation ? "份数" : "股数";
   const [impCode, setImpCode] = useState("");
   const [impName, setImpName] = useState("");
   const [impShares, setImpShares] = useState("100");
@@ -36,7 +40,7 @@ export const ImportPositionTab: React.FC<ImportPositionTabProps> = ({
       setImpCode("");
       setImpName("");
       setImpCost("");
-      onSuccess(`已导入/覆盖持仓 ${pos.code}（${pos.total_shares}股）。`);
+      onSuccess(`已导入/覆盖持仓 ${pos.code}（${pos.total_shares}${unitLabel}）。`);
     },
     onError: (err) => onError(err, "导入失败"),
   });
@@ -47,6 +51,7 @@ export const ImportPositionTab: React.FC<ImportPositionTabProps> = ({
         <span className="text-slate-600">代码</span>
         <input
           type="text"
+          placeholder={isEtfRotation ? "510300" : "600519"}
           value={impCode}
           onChange={(e) => setImpCode(e.target.value)}
           className="w-28 rounded-md border border-slate-200 px-2.5 py-1.5 font-mono focus:border-slate-900 focus:outline-none"
@@ -62,7 +67,7 @@ export const ImportPositionTab: React.FC<ImportPositionTabProps> = ({
         />
       </label>
       <label className="flex flex-col gap-1">
-        <span className="text-slate-600">股数</span>
+        <span className="text-slate-600">{qtyLabel}</span>
         <input
           type="number"
           value={impShares}

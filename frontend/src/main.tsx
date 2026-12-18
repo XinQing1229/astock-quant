@@ -4,7 +4,13 @@ import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppRouter } from "./router";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
+import { reloadOnceForChunkError } from "./lib/lazyRetry";
 import "./index.css";
+
+window.addEventListener("vite:preloadError", (event) => {
+  event.preventDefault();
+  reloadOnceForChunkError();
+});
 
 const queryClient = new QueryClient({
   defaultOptions: {

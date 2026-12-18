@@ -1005,8 +1005,12 @@ class MarketDataService:
                         last_error=str(exc)[:500],
                     )
                 )
-            except Exception:
-                pass
+            except (sqlite3.Error, OSError, ValueError) as persist_exc:
+                logger.warning(
+                    "Failed to persist error sync state for %s: %s",
+                    norm_code,
+                    persist_exc,
+                )
             raise
 
     def sync_market_data(
@@ -1444,8 +1448,8 @@ class MarketDataService:
                 pts = [(int(t), float(f)) for t, f in data]
                 if len(pts) >= 4:
                     return pts
-            except Exception:
-                pass
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                logger.debug("Ignoring malformed calibrated volume curve %s: %s", key, exc)
         return default_volume_curve(asset_type)
 
     def calibrate_intraday_volume_curves(

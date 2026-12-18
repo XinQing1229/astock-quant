@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import mmap
 import os
 import sys
@@ -9,6 +10,8 @@ from typing import Callable
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 def _run_norm_batch_slice(
@@ -283,8 +286,8 @@ def compute_factor_panels(
                 }
                 buf = None  # Owned by shm_arr views until GC
                 return res
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.debug("Factor fork pool fell back to serial execution: %s", exc)
         finally:
             for pid in pids:
                 try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,8 @@ from astock_quant.core.time_utils import today_cn_str
 from astock_quant.data.quality import audit_database_quality, audit_preclose_readiness
 from astock_quant.data.symbol import normalize_code
 from astock_quant.models import DataQualityReport
+
+logger = logging.getLogger(__name__)
 
 
 class OpsServiceMixin:
@@ -28,8 +31,8 @@ class OpsServiceMixin:
                 etf_bench = build_etf_config_from_app_config(self.config).meta.benchmark_code
                 if etf_bench:
                     return normalize_code(etf_bench)
-            except Exception:
-                pass
+            except (ImportError, ValueError, TypeError, AttributeError, KeyError) as exc:
+                logger.debug("Failed to resolve ETF audit benchmark, falling back to market benchmark: %s", exc)
         return normalize_code(self.config.market.benchmark_code, is_index=True)
 
     def _resolve_audit_tracked_codes(self) -> list[str] | None:

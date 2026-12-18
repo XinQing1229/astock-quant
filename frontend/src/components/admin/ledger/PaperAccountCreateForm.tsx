@@ -45,6 +45,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
     [strategies]
   );
   const effectiveStrategyKey = newStrategyKey || activeGlobalStrategyKey;
+  const isEtfStrategy = effectiveStrategyKey === "etf_rotation";
   const availableReleases = useMemo(
     () => (effectiveStrategyKey ? (releasesByStrategy.get(effectiveStrategyKey) ?? []) : []),
     [effectiveStrategyKey, releasesByStrategy]
@@ -61,7 +62,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
         initial_capital: parseFloat(newCapital) || 100000,
         strategy_key: newStrategyKey || (parsedReleaseId ? effectiveStrategyKey || null : null),
         release_id: parsedReleaseId,
-        profile_name: newProfileName || null,
+        profile_name: isEtfStrategy ? null : newProfileName || null,
         auto_fill_mode: newAutoFillMode,
       });
       setNewAccountId("");
@@ -89,7 +90,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
             required
             value={newAccountId}
             onChange={(e) => setNewAccountId(e.target.value)}
-            placeholder="例如 paper_ml"
+            placeholder="例如 paper_etf_v2"
             data-testid="new-paper-account-id"
             className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
           />
@@ -169,24 +170,26 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
           </Select>
         </div>
 
-        <div className="space-y-1 text-xs">
-          <span className="block font-medium text-slate-700">风险档位</span>
-          <Select
-            value={newProfileName || SENTINEL_DEFAULT}
-            onValueChange={(v) => setNewProfileName(v === SENTINEL_DEFAULT ? "" : v)}
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {PROFILE_OPTIONS.map((p) => (
-                <SelectItem key={p.value || SENTINEL_DEFAULT} value={p.value || SENTINEL_DEFAULT}>
-                  {p.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        {!isEtfStrategy && (
+          <div className="space-y-1 text-xs">
+            <span className="block font-medium text-slate-700">风险档位</span>
+            <Select
+              value={newProfileName || SENTINEL_DEFAULT}
+              onValueChange={(v) => setNewProfileName(v === SENTINEL_DEFAULT ? "" : v)}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PROFILE_OPTIONS.map((p) => (
+                  <SelectItem key={p.value || SENTINEL_DEFAULT} value={p.value || SENTINEL_DEFAULT}>
+                    {p.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
 
         <div className="space-y-1 text-xs">
           <span className="block font-medium text-slate-700">自动入账模式</span>

@@ -221,9 +221,7 @@ export const ResearchLabPage: React.FC = () => {
       start_date: effectiveParams.startDate || null,
       end_date: effectiveParams.endDate || null,
       scoring_mode: effectiveParams.scoringMode,
-      profile_name: effectiveParams.profileName,
       fill_mode: effectiveParams.fillMode,
-      use_pit_snapshots: effectiveParams.usePit,
     };
     if (isEtf) {
       payload.use_splice = effectiveParams.etfUseSplice;
@@ -241,6 +239,9 @@ export const ResearchLabPage: React.FC = () => {
       if (effectiveActiveTab === "sensitivity") {
         payload.sweep_preset = effectiveParams.etfSweepPreset;
       }
+    } else {
+      payload.profile_name = effectiveParams.profileName;
+      payload.use_pit_snapshots = effectiveParams.usePit;
     }
     if (effectiveActiveTab === "backtest") {
       payload.save_experiment = effectiveParams.saveExperiment;

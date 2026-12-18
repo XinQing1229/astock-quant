@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ActionableOrdersCard, CurrentHoldingsCard } from "@/components/front/PrecloseSections";
 import { OrderConfirmModal } from "@/components/front/OrderConfirmModal";
 import { valuesEqual } from "@/hooks/useReleaseDraftWorkspace";
+import { reloadOnceForChunkError } from "@/lib/lazyRetry";
 import type { ActionableOrderView, HoldingView } from "@/api/client";
 
 const sampleOrder: ActionableOrderView = {
@@ -210,5 +211,13 @@ describe("Code Review Fixes & Regression Guards", () => {
     expect(valuesEqual({ a: 1, b: 2 }, { a: 1, b: 3 })).toBe(false);
     expect(valuesEqual([1, 2], [1, 2, 3])).toBe(false);
     expect(valuesEqual(Number.NaN, Number.NaN)).toBe(true);
+  });
+
+  it("returns false without reloading when sessionStorage throws in reloadOnceForChunkError", () => {
+    const spy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    expect(reloadOnceForChunkError()).toBe(false);
+    spy.mockRestore();
   });
 });

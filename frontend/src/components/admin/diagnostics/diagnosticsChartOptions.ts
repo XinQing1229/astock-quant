@@ -14,8 +14,11 @@ export function fmtDiagPct(v: number | null | undefined): string {
   return `${sign}${(v * 100).toFixed(2)}%`;
 }
 
-export function buildPriceLines(sig?: SignalResult | null): PriceLineMarker[] {
-  if (!sig) return [];
+export function buildPriceLines(
+  sig?: SignalResult | null,
+  isEtfRotation = false
+): PriceLineMarker[] {
+  if (!sig || isEtfRotation) return [];
   const lines: PriceLineMarker[] = [];
   if (sig.risk.hard_stop_price && sig.risk.hard_stop_price > 0) {
     lines.push({

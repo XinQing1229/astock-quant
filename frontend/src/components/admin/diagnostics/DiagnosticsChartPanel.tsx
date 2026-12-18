@@ -8,6 +8,7 @@ export interface DiagnosticsChartPanelProps {
   bars: DiagnosticBarDTO[];
   totalBars: number;
   signal?: SignalResult | null;
+  isEtfRotation?: boolean;
   showMA: boolean;
   showBoll: boolean;
 }
@@ -49,7 +50,7 @@ function sliceBarsByDateRange(
 }
 
 export const DiagnosticsChartPanel: React.FC<DiagnosticsChartPanelProps> = React.memo(
-  ({ bars, totalBars, signal, showMA, showBoll }) => {
+  ({ bars, totalBars, signal, isEtfRotation = false, showMA, showBoll }) => {
     const [visibleRange, setVisibleRange] = useState<{
       barsRef: DiagnosticBarDTO[];
       from: string;
@@ -72,7 +73,10 @@ export const DiagnosticsChartPanel: React.FC<DiagnosticsChartPanelProps> = React
       return sliceBarsByDateRange(bars, visibleRange.from, visibleRange.to);
     }, [bars, visibleRange]);
 
-    const priceLines = useMemo(() => buildPriceLines(signal), [signal]);
+    const priceLines = useMemo(
+      () => buildPriceLines(signal, isEtfRotation),
+      [signal, isEtfRotation]
+    );
     const macdRsiOption = useMemo(() => buildMacdRsiOption(syncedBars), [syncedBars]);
 
     return (

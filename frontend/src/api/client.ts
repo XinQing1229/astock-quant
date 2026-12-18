@@ -237,6 +237,35 @@ export interface TopCandidateView {
   price: number;
   change_pct: number;
   reasons: string[];
+  etf_engine_type?: "core" | "satellite" | "fallback" | null;
+  etf_engine_label?: string | null;
+  sat_zscore?: number | null;
+  core_weight_pct?: number | null;
+  etf_premium_rate?: number | null;
+  can_buy?: boolean;
+  block_reasons?: string[];
+}
+
+export type EtfPoolStatus = "buy" | "sell" | "hold" | "watch" | "warn" | "muted";
+
+export interface EtfPoolOverviewItem {
+  code: string;
+  name: string;
+  engine_type: "core" | "satellite";
+  status: EtfPoolStatus;
+  status_label: string;
+  target_weight_pct?: number | null;
+  sat_zscore?: number | null;
+  premium_rate?: number | null;
+  price: number;
+  change_pct: number;
+  reason: string;
+}
+
+export interface EtfPoolOverviewView {
+  total_count: number;
+  core: EtfPoolOverviewItem[];
+  satellite: EtfPoolOverviewItem[];
 }
 
 export interface CatchupExecutedTrade {

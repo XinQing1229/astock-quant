@@ -13,6 +13,7 @@ import { todayCnIso } from "@/lib/format";
 interface TradeEntryTabProps {
   account: AccountType;
   accountSuffix: string;
+  isEtfRotation?: boolean;
   onSuccess: (message: string) => void;
   onError: (err: unknown, fallback: string) => void;
 }
@@ -20,9 +21,12 @@ interface TradeEntryTabProps {
 export const TradeEntryTab: React.FC<TradeEntryTabProps> = ({
   account,
   accountSuffix,
+  isEtfRotation = false,
   onSuccess,
   onError,
 }) => {
+  const unitLabel = isEtfRotation ? "份" : "股";
+  const qtyLabel = isEtfRotation ? "份数" : "股数";
   const [trDate, setTrDate] = useState(() => todayCnIso());
   const [trCode, setTrCode] = useState("");
   const [trSide, setTrSide] = useState<"BUY" | "SELL">("BUY");
@@ -34,12 +38,12 @@ export const TradeEntryTab: React.FC<TradeEntryTabProps> = ({
   const parsedPrice = parseFloat(trPrice);
   const tradeValidationError =
     trShares && (!Number.isFinite(parsedShares) || parsedShares <= 0)
-      ? "股数必须为正整数"
+      ? `${qtyLabel}必须为正整数`
       : trSide === "BUY" &&
           Number.isFinite(parsedShares) &&
           parsedShares > 0 &&
           parsedShares % 100 !== 0
-        ? "买入股数须为 100 股整数倍"
+        ? `买入${qtyLabel}须为 100 ${unitLabel}整数倍`
         : trPrice && (!Number.isFinite(parsedPrice) || parsedPrice <= 0)
           ? "成交价必须大于 0"
           : "";
@@ -68,7 +72,9 @@ export const TradeEntryTab: React.FC<TradeEntryTabProps> = ({
       setTrCode("");
       setTrPrice("");
       setTrNote("");
-      onSuccess(`已记账：${rec.side} ${rec.code} ${rec.shares}股 @ ¥${rec.price.toFixed(2)}`);
+      onSuccess(
+        `已记账：${rec.side} ${rec.code} ${rec.shares}${unitLabel} @ ¥${rec.price.toFixed(2)}`
+      );
     },
     onError: (err) => onError(err, "记账失败"),
   });
@@ -89,7 +95,7 @@ export const TradeEntryTab: React.FC<TradeEntryTabProps> = ({
           <span className="text-slate-600">代码</span>
           <input
             type="text"
-            placeholder="600519"
+            placeholder={isEtfRotation ? "510300" : "600519"}
             value={trCode}
             onChange={(e) => setTrCode(e.target.value)}
             className="w-28 rounded-md border border-slate-200 px-2.5 py-1.5 font-mono focus:border-slate-900 focus:outline-none"
@@ -108,7 +114,7 @@ export const TradeEntryTab: React.FC<TradeEntryTabProps> = ({
           </Select>
         </div>
         <label className="flex flex-col gap-1">
-          <span className="text-slate-600">股数</span>
+          <span className="text-slate-600">{qtyLabel}</span>
           <input
             type="number"
             step={100}

@@ -597,6 +597,22 @@ class LedgerRepoMixin:
                 params=[account],
             )
 
+    def get_account_start_date(self, account: str) -> str:
+        """Return earliest trade_date across nav_history and trades for an account."""
+        with self._read_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT MIN(d) AS start_d FROM (
+                    SELECT MIN(trade_date) AS d FROM nav_history WHERE account = ?
+                    UNION ALL
+                    SELECT MIN(trade_date) AS d FROM trades WHERE account = ?
+                )
+                WHERE d IS NOT NULL AND d != ''
+                """,
+                (account, account),
+            ).fetchone()
+        return str(row["start_d"])[:10] if (row and row["start_d"]) else ""
+
     def get_nav_peak_equity(self, account: str) -> float:
         with self._read_conn() as conn:
             acct_row = conn.execute(

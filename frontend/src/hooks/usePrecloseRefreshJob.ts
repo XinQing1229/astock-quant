@@ -16,6 +16,7 @@ export function usePrecloseRefreshJob(account: AccountType) {
     job: AsyncJobRecord | null;
     error: string;
   }>({ account, job: null, error: "" });
+  const [checkedAccount, setCheckedAccount] = useState<AccountType | null>(null);
   const unsubRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
   const accountRef = useRef<AccountType>(account);
@@ -101,11 +102,16 @@ export function usePrecloseRefreshJob(account: AccountType) {
         staleTime: 2_000,
       })
       .then((runningJob) => {
-        if (cancelled || !runningJob) return;
-        attachJobStream(runningJob, account);
+        if (cancelled) return;
+        if (runningJob) {
+          attachJobStream(runningJob, account);
+        }
+        setCheckedAccount(account);
       })
       .catch(() => {
+        if (cancelled) return;
         // Ignore transient recovery errors; user can still trigger refresh manually
+        setCheckedAccount(account);
       });
 
     return () => {
@@ -174,9 +180,11 @@ export function usePrecloseRefreshJob(account: AccountType) {
 
   const isRefreshing =
     activeJob !== null && (activeJob.status === "queued" || activeJob.status === "running");
+  const activeCheckDone = checkedAccount === account;
 
   return {
     activeJob,
+    activeCheckDone,
     isRefreshing,
     refreshError,
     triggerRefresh,

@@ -526,7 +526,13 @@ def _build_etf_signal_results(
             comp_scores["core_inv_var"] = score_val
             comp_labels["core_inv_var"] = "Core方差倒数定权"
             metrics["core_weight_pct"] = round(cw * 100.0, 2)
+            metrics["core_alloc_pct"] = round(float(decision.core_alloc) * 100.0, 2)
             metrics["vol_60d_pct"] = round(v60 * 100.0, 2)
+            metrics["max_asset_weight_pct"] = round(float(etf_cfg.core.max_asset_weight or 1.0) * 100.0, 1)
+            metrics["max_account_weight_pct"] = round(
+                float(decision.core_alloc) * float(etf_cfg.core.max_asset_weight or 1.0) * 100.0,
+                1,
+            )
             reasons.append(f"Core底仓: 60日年化波动 {v60:.1%}，Core内权重 {cw:.1%}（全账户目标 {tgt_w:.1%}）")
             if cw >= (etf_cfg.core.max_asset_weight or 1.0) - 1e-4:
                 reasons.append(f"触发单资产上限护栏 ({etf_cfg.core.max_asset_weight:.0%})")
@@ -538,7 +544,10 @@ def _build_etf_signal_results(
                 if len(ser_ac) > 22
                 else None
             )
-            ma20 = float(ser_ac.iloc[-etf_cfg.satellite.ma_window :].mean()) if len(ser_ac) >= etf_cfg.satellite.ma_window else 0.0
+            ma_win = int(etf_cfg.satellite.ma_window)
+            ma_val = float(ser_ac.iloc[-ma_win:].mean()) if len(ser_ac) >= ma_win else 0.0
+            below_ma = bool(ma_val > 0 and len(ser_ac) > 0 and float(ser_ac.iloc[-1]) <= ma_val)
+            neg_slope = bool(raw_m is not None and raw_m <= 0)
             vp = volatility_percentile(ser_ac, vol_window=etf_cfg.satellite.vol_window) if len(ser_ac) > 60 else None
             t_ok = sat_trend_ok.get(code, False)
             e_ok = sat_entry_ok.get(code, False)
@@ -557,16 +566,21 @@ def _build_etf_signal_results(
             if vp is not None:
                 metrics["vol_percentile_pct"] = round(float(vp) * 100.0, 1)
             metrics["sat_zscore"] = round(float(z_sc), 3)
+            metrics["sat_trend_ok"] = 1.0 if t_ok else 0.0
+            metrics["sat_ma_window"] = float(ma_win)
+            metrics["sat_top_k"] = float(etf_cfg.satellite.top_k)
+            metrics["sat_below_ma"] = 1.0 if below_ma else 0.0
+            metrics["sat_neg_slope"] = 1.0 if neg_slope else 0.0
 
             if tgt_w > 0:
                 reasons.append(f"Satellite入选 Top {etf_cfg.satellite.top_k} (综合Z={z_sc:+.2f}, 全账户目标 {tgt_w:.1%})")
             else:
                 reasons.append(f"Satellite综合Z={z_sc:+.2f} | 20日斜率×R²={raw_m or 0.0:+.3f}")
             if not t_ok:
-                if raw_m is not None and raw_m <= 0:
+                if neg_slope and raw_m is not None:
                     block_reasons.append(f"20日动量斜率×R² <= 0 ({raw_m:+.3f})")
-                if ma20 > 0 and len(ser_ac) > 0 and float(ser_ac.iloc[-1]) <= ma20:
-                    block_reasons.append("收盘价低于 MA20 趋势线")
+                if below_ma:
+                    block_reasons.append(f"收盘价低于 MA{ma_win} 趋势线")
             elif not e_ok:
                 if vp is not None and etf_cfg.satellite.vol_percentile_cap is not None and vp > etf_cfg.satellite.vol_percentile_cap:
                     block_reasons.append(f"波动率历史分位 {vp:.1%} > {etf_cfg.satellite.vol_percentile_cap:.0%} 过热刹车")
@@ -574,6 +588,7 @@ def _build_etf_signal_results(
                     block_reasons.append(f"20日均额 {adv20/1e8:.2f}亿 < 1.0亿")
             can_buy = e_ok
 
+        metrics["max_premium_rate_pct"] = round(float(etf_cfg.portfolio.max_premium_rate) * 100.0, 2)
         if prem is not None:
             metrics["premium_rate_pct"] = round(prem * 100.0, 2)
             if prem > etf_cfg.portfolio.max_premium_rate:
@@ -1122,3 +1137,124 @@ def generate_etf_rotation_decision(
         len(signals),
     )
     return report
+
+
+def diagnose_etf_rotation_symbol(
+    svc: Any,
+    code: str,
+    *,
+    account: str = "paper",
+) -> SignalResult | None:
+    """Compute read-only ETF dual-engine SignalResult for a single symbol without stock stop-loss triggers."""
+    from astock_quant.data.symbol import normalize_code
+
+    norm_code = normalize_code(code)
+    etf_cfg: EtfStrategyConfig = build_etf_config_from_app_config(
+        svc.config,
+        db_path=str(svc.db.db_path),
+    )
+    now_dt = now_cn()
+    if (now_dt.hour, now_dt.minute) >= (15, 5):
+        completed_end_date = today_cn_str()
+    else:
+        completed_end_date = (now_dt.date() - timedelta(days=1)).isoformat()
+
+    held_positions = svc.db.list_positions(account)
+    held_codes = [p.code for p in held_positions if int(p.total_shares) > 0]
+    all_codes = list(dict.fromkeys([*etf_cfg.all_required_codes(), *held_codes, norm_code]))
+
+    bundle, _, _ = _prepare_etf_market_bundle(
+        svc,
+        etf_cfg,
+        all_codes=all_codes,
+        mode="review",
+        auto_sync=False,
+        auto_sync_stale=False,
+        prefetched_quotes=None,
+        reference_date=None,
+        completed_end_date=completed_end_date,
+        now_dt=now_dt,
+        need_live_quotes=False,
+        quote_executor=None,
+    )
+    if not bundle.dates:
+        return None
+    signal_date = bundle.dates[-1]
+    date_idx = len(bundle.dates) - 1
+    bundle, as_of_date, latest_prices, prev_prices = _resolve_live_quotes_and_prices(
+        svc,
+        bundle,
+        all_codes=all_codes,
+        initial_quote_codes=[],
+        signal_date=signal_date,
+        date_idx=date_idx,
+        quotes={},
+        need_live_quotes=False,
+        record_snapshots=False,
+        quote_executor=None,
+        quote_future=None,
+    )
+    if norm_code not in latest_prices or latest_prices[norm_code] <= 0.0:
+        return None
+
+    summary = svc._compute_in_memory_summary(account, as_of_date, latest_prices)
+    pos_map = {p.code: p for p in summary.positions if int(p.total_shares) > 0}
+    cur_weights: dict[str, float] = {}
+    if summary.total_equity > 0:
+        for c, pos in pos_map.items():
+            px = latest_prices.get(c, float(pos.last_price or pos.avg_cost or 0.0))
+            if px > 0:
+                cur_weights[c] = (int(pos.total_shares) * px) / float(summary.total_equity)
+
+    peak_unit_nav = max(svc.db.get_nav_peak_unit_nav(account), float(summary.unit_nav), 1.0)
+    cur_dd = max(0.0, (peak_unit_nav - float(summary.unit_nav)) / peak_unit_nav) if peak_unit_nav > 0 else 0.0
+
+    combiner = create_warmed_combiner(etf_cfg, bundle, date_idx)
+    decision = combiner.step(
+        bundle,
+        date_idx=date_idx,
+        current_weights=cur_weights,
+        current_drawdown=cur_dd,
+        force=len(pos_map) == 0,
+        live_mode=True,
+        current_equity=float(summary.total_equity),
+    )
+    core_codes = list(etf_cfg.core.active_codes())
+    sat_codes = list(etf_cfg.satellite_pool_codes())
+    core_set = set(core_codes)
+    sat_set = set(sat_codes)
+
+    sat_scores, sat_trend_ok, sat_entry_ok, _ = combiner.sat_engine._evaluate_pool(
+        bundle,
+        date_idx,
+        min_adv20=etf_cfg.satellite.min_adv20_live,
+    )
+    core_vols: dict[str, float] = {}
+    for c in core_codes:
+        if c in bundle.adj_close.columns:
+            v = annualized_volatility(bundle.adj_close[c].iloc[: date_idx + 1], etf_cfg.core.vol_window)
+            if v is not None:
+                core_vols[c] = v
+
+    signals = _build_etf_signal_results(
+        etf_cfg,
+        bundle,
+        decision=decision,
+        display_codes=[norm_code],
+        orders=[],
+        pos_map=pos_map,
+        latest_prices=latest_prices,
+        prev_prices=prev_prices,
+        signal_date=signal_date,
+        as_of_date=as_of_date,
+        date_idx=date_idx,
+        mode="review",
+        is_intraday_preview=False,
+        core_set=core_set,
+        sat_set=sat_set,
+        core_vols=core_vols,
+        sat_scores=sat_scores,
+        sat_trend_ok=sat_trend_ok,
+        sat_entry_ok=sat_entry_ok,
+    )
+    return signals[0] if signals else None

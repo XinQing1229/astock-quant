@@ -7,6 +7,7 @@ import type {
   AutoFillMode,
   CatchupSummary,
   DecisionMode,
+  EtfPoolOverviewView,
   HoldingView,
   TopCandidateView,
 } from "./client";
@@ -19,10 +20,14 @@ export type FrontDecisionDTO = Omit<
   account_type?: "paper";
   account_label?: string;
   auto_fill_mode?: AutoFillMode;
+  start_date?: string;
   actionable_orders?: ActionableOrderView[];
   holdings?: HoldingView[];
   top_candidates?: TopCandidateView[];
+  etf_pool_overview?: EtfPoolOverviewView | null;
   catchup_summary?: CatchupSummary | null;
+  needs_refresh?: boolean;
+  refresh_reason?: string | null;
 };
 
 export type FrontSymbolSearchItemDTO = components["schemas"]["FrontSymbolSearchItemDTO"];

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import math
+import sqlite3
 from collections.abc import Iterable
 from datetime import datetime
 
@@ -14,6 +16,8 @@ from astock_quant.models import (
 )
 from astock_quant.storage.db import QuantDB
 from astock_quant.core.time_utils import now_cn
+
+logger = logging.getLogger(__name__)
 
 # [D2-4] Explicit Data Contract Version & Null/Zero Semantics:
 # - DailyBar: raw_close/adj_close/adj_factor MUST be finite > 0; volume==0 denotes suspended/no-trade
@@ -768,12 +772,12 @@ def audit_database_quality(
     else:
         try:
             effective_tracked_codes.update(it.code for it in db.list_watchlist(enabled_only=True))
-        except Exception:
-            pass
+        except (sqlite3.Error, AttributeError, ValueError) as exc:
+            logger.debug("Could not load watchlist for quality audit tracked codes: %s", exc)
     try:
         effective_tracked_codes.update(db.list_all_held_codes())
-    except Exception:
-        pass
+    except (sqlite3.Error, AttributeError, ValueError) as exc:
+        logger.debug("Could not load held codes for quality audit tracked codes: %s", exc)
     untracked_stale_count = 0
     for row in per_sym_rows:
         sym = str(row["code"])

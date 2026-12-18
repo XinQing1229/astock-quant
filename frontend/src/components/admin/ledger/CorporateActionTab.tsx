@@ -11,6 +11,7 @@ import { todayCnIso } from "@/lib/format";
 interface CorporateActionTabProps {
   account: AccountType;
   accountSuffix: string;
+  isEtfRotation?: boolean;
   pendingCa: CorporateAction[];
   onSuccess: (message: string) => void;
   onError: (err: unknown, fallback: string) => void;
@@ -19,10 +20,12 @@ interface CorporateActionTabProps {
 export const CorporateActionTab: React.FC<CorporateActionTabProps> = ({
   account,
   accountSuffix,
+  isEtfRotation = false,
   pendingCa,
   onSuccess,
   onError,
 }) => {
+  const perUnit = isEtfRotation ? "每份" : "每股";
   const [caCode, setCaCode] = useState("");
   const [caDiv, setCaDiv] = useState("0");
   const [caBonus, setCaBonus] = useState("0");
@@ -62,7 +65,7 @@ export const CorporateActionTab: React.FC<CorporateActionTabProps> = ({
                 className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3 py-2"
               >
                 <span>
-                  <strong className="font-mono">{ca.code}</strong> ({ca.ex_date}) · 每股分红 ¥
+                  <strong className="font-mono">{ca.code}</strong> ({ca.ex_date}) · {perUnit}分红 ¥
                   {ca.cash_dividend_per_share} / 送转 {ca.bonus_shares_ratio}
                 </span>
                 <button
@@ -89,7 +92,7 @@ export const CorporateActionTab: React.FC<CorporateActionTabProps> = ({
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-slate-600">每股派息 (元)</span>
+          <span className="text-slate-600">{perUnit}派息 (元)</span>
           <input
             type="number"
             step="0.001"
@@ -99,7 +102,7 @@ export const CorporateActionTab: React.FC<CorporateActionTabProps> = ({
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-slate-600">每股送转比例</span>
+          <span className="text-slate-600">{perUnit}送转比例</span>
           <input
             type="number"
             step="0.01"

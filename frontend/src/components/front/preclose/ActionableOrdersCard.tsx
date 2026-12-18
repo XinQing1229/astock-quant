@@ -1,5 +1,13 @@
 import React from "react";
-import { ChevronRight, Shield, CheckCircle2, CheckCheck, Lock, RefreshCw } from "lucide-react";
+import {
+  ChevronRight,
+  Shield,
+  CheckCircle2,
+  CheckCheck,
+  Clock,
+  Lock,
+  RefreshCw,
+} from "lucide-react";
 import type { AccountType, ActionableOrderView } from "@/api/client";
 import { formatMoney, formatPrice } from "@/lib/format";
 import { getBatchEligibleOrders } from "@/lib/orders";
@@ -44,108 +52,108 @@ export const ActionableOrdersCard: React.FC<{
     !isCatchupMode && !hasNewerRelease && resolvedBatchCount > 0 && Boolean(onBatchConfirm);
 
   return (
-    <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <h2 className="text-sm font-semibold tracking-tight text-[#111317]">
             {isCatchupMode ? "待下一交易日开盘自动执行" : "今日可执行建议单"}
-            <span className="ml-1.5 font-mono text-xs font-normal text-slate-500">
-              {orders.length} 笔 · 先卖后买
-            </span>
           </h2>
+          <span className="font-mono text-xs text-[#646a73]">{orders.length} 笔</span>
           {hasNewerRelease && (
-            <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+            <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
               <Lock className="h-3 w-3" />
               旧版本快照已锁定
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+
+        <div className="flex flex-wrap items-center gap-2">
           {hasNewerRelease && onRefreshForNewRelease ? (
             <button
               type="button"
               onClick={onRefreshForNewRelease}
               disabled={isAccountSwitching}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RefreshCw className="h-3 w-3" />
               按新版本重算
             </button>
           ) : (
-            <>
-              <span className="text-[11px] text-slate-400">
-                {isCatchupMode
-                  ? "无需手动确认 · 下一交易日收盘后点「刷新行情与信号」自动按真实开盘价 ± 4bps 成交"
-                  : isEtfRotation
-                    ? "红买绿卖 · next_open 次日开盘执行 · 点击查看动量与溢价详情"
-                    : "红买绿卖 · 点击标的查看止损位与推荐理由"}
-              </span>
-              {showPaperBatchBtn && (
-                <button
-                  type="button"
-                  onClick={onBatchConfirm}
-                  disabled={isIntradayPreview || isAccountSwitching || batchPending}
-                  data-testid="batch-confirm-paper-btn"
-                  title={
-                    isAccountSwitching
-                      ? "正在切换模拟盘账号，请稍候"
-                      : isIntradayPreview
-                        ? "盘中实时预览态已锁定，禁止入账"
-                        : "按建议限价/参考价一键入账今日全部待确认建议单（先卖后买）"
-                  }
-                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition ${
-                    isIntradayPreview || isAccountSwitching
-                      ? "cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400"
-                      : "cursor-pointer bg-slate-900 text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  }`}
-                >
-                  {isIntradayPreview || isAccountSwitching ? (
-                    <Lock className="h-3 w-3 opacity-75" />
-                  ) : (
-                    <CheckCheck className="h-3.5 w-3.5" />
-                  )}
-                  {isAccountSwitching
-                    ? "切换账本中..."
-                    : batchPending
-                      ? "入账中..."
-                      : isIntradayPreview
-                        ? "预览锁定"
-                        : `一键全部入账 (${resolvedBatchCount} 笔)`}
-                </button>
-              )}
-            </>
+            showPaperBatchBtn && (
+              <button
+                type="button"
+                onClick={onBatchConfirm}
+                disabled={isIntradayPreview || isAccountSwitching || batchPending}
+                data-testid="batch-confirm-paper-btn"
+                title={
+                  isAccountSwitching
+                    ? "正在切换模拟盘账号，请稍候"
+                    : isIntradayPreview
+                      ? "盘中实时预览态已锁定，禁止入账"
+                      : "按建议限价/参考价一键入账今日全部待确认建议单（先卖后买）"
+                }
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition ${
+                  isIntradayPreview || isAccountSwitching
+                    ? "cursor-not-allowed border border-[#e5e7eb] bg-[#f7f7f8] text-[#646a73]"
+                    : "cursor-pointer bg-[#111317] text-white hover:bg-[#262a33] disabled:cursor-not-allowed disabled:opacity-50"
+                }`}
+              >
+                {isIntradayPreview || isAccountSwitching ? (
+                  <Lock className="h-3 w-3 opacity-75" />
+                ) : (
+                  <CheckCheck className="h-3.5 w-3.5" />
+                )}
+                {isAccountSwitching
+                  ? "切换账本中..."
+                  : batchPending
+                    ? "入账中..."
+                    : isIntradayPreview
+                      ? "预览锁定"
+                      : `一键全部入账 (${resolvedBatchCount} 笔)`}
+              </button>
+            )
           )}
         </div>
       </div>
 
       {orders.length === 0 ? (
-        <div className="px-4 py-5 text-xs text-slate-500">
+        <div className="rounded-lg border border-[#e5e7eb] bg-white px-5 py-4 text-xs text-[#646a73]">
           {isCatchupMode
-            ? "当前持仓已自动追平至最新完整交易日，暂无待开盘执行挂单（Core 月末 / Satellite 周五自动评估调仓）。"
+            ? "当前持仓已自动追平至最新完整交易日，暂无待开盘执行挂单。"
             : isEtfRotation
               ? isRebalanceDay
-                ? "当前持仓已与最新目标权重对齐（差额低于 3,000 元最小交易额），暂无需要执行的调仓单。"
-                : "当前为非调仓观察日（遵循 Core 月末 / Satellite 周五防抖），暂无常规调仓单；已更新净值、排名与 QDII 溢价监控。如需手动对齐仓位可点击右上角「强制重算调仓」。"
+                ? "当前持仓已与最新目标权重对齐，暂无需要执行的调仓单。"
+                : "当前为非调仓观察日，暂无常规调仓单。"
               : "今日暂无需要执行的调仓建议单。"}
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
+        <div className="quant-table-wrap">
+          <table className="quant-table min-w-[1040px] table-fixed">
+            <colgroup>
+              <col style={{ width: "7%" }} />
+              <col style={{ width: "18%" }} />
+              <col style={{ width: "7%" }} />
+              <col style={{ width: "9%" }} />
+              <col style={{ width: "19%" }} />
+              <col style={{ width: "12%" }} />
+              <col style={{ width: "14%" }} />
+              <col style={{ width: "14%" }} />
+            </colgroup>
+            <thead>
               <tr>
-                <th className="w-20 whitespace-nowrap px-4 py-2.5">方向</th>
-                <th className="px-3 py-2.5">标的</th>
-                <th className="px-3 py-2.5 text-right">评分</th>
-                <th className="px-3 py-2.5 text-right">建议限价</th>
-                <th className="px-3 py-2.5 text-right">
+                <th>方向</th>
+                <th>标的</th>
+                <th className="text-right">评分</th>
+                <th className="text-right">建议限价</th>
+                <th className="text-right">
                   {getStrategyCapabilities(isEtfRotation).riskColumnHeader}
                 </th>
-                <th className="px-3 py-2.5 text-right">预估金额</th>
-                <th className="px-3 py-2.5 text-right">剩余 / 建议股数</th>
-                <th className="px-4 py-2.5 text-right">操作</th>
+                <th className="text-right">预估金额</th>
+                <th className="text-right">剩余 / 建议股数</th>
+                <th className="text-right">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody>
               {orders.map((o) => {
                 const isBuy = o.side === "BUY";
                 const done = o.status === "filled" || o.status === "skipped";
@@ -165,64 +173,54 @@ export const ActionableOrdersCard: React.FC<{
                   : isNewPositionBuy
                     ? "建仓激活"
                     : "—";
-                const statusText =
-                  o.status === "filled"
-                    ? "已全部成交"
-                    : o.status === "partial"
-                      ? `部分成交 (${o.confirmed_shares})`
-                      : o.status === "skipped"
-                        ? "已跳过"
-                        : "待确认";
 
                 return (
                   <tr
                     key={`${o.code}-${o.side}`}
                     data-testid={`order-row-${o.code}`}
-                    className={`transition ${
-                      selectedSymbol === o.code ? "bg-slate-100/90" : "hover:bg-slate-50/80"
-                    }`}
+                    className={selectedSymbol === o.code ? "bg-[#eceef1]" : "hover:bg-[#f7f7f8]"}
                   >
-                    <td className="whitespace-nowrap px-4 py-2.5">
+                    <td className="whitespace-nowrap">
                       <span
-                        className={`inline-flex items-center whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-semibold ${
+                        className={`inline-flex min-w-[40px] items-center justify-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
                           isBuy
-                            ? "bg-red-50 text-red-700 ring-1 ring-inset ring-red-200/80"
-                            : "bg-green-50 text-green-700 ring-1 ring-inset ring-green-200/80"
+                            ? "border-red-200/80 bg-red-50 text-red-700"
+                            : "border-green-200/80 bg-green-50 text-green-700"
                         }`}
                       >
                         {isBuy ? "买入" : "卖出"}
                       </span>
                     </td>
 
-                    <td className="px-3 py-2.5">
+                    <td className="truncate">
                       <button
                         type="button"
                         onClick={() => onSelectSymbol(o.code)}
-                        className="group inline-flex cursor-pointer items-center gap-1.5 text-left"
+                        className="group inline-flex max-w-full cursor-pointer items-center gap-1.5 text-left"
                       >
-                        <span className="font-medium text-slate-900 group-hover:text-slate-600">
+                        <span className="truncate font-medium text-[#111317] group-hover:text-[#4b525c]">
                           {o.name}
                         </span>
-                        <span className="font-mono text-[11px] text-slate-400">{o.code}</span>
+                        <span className="shrink-0 font-mono text-[11px] text-[#646a73]">
+                          {o.code}
+                        </span>
                         {o.protected_holding && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
                             <Shield className="h-2.5 w-2.5" />
                             保护态
                           </span>
                         )}
-                        <ChevronRight className="h-3 w-3 text-slate-300 transition group-hover:text-slate-500" />
+                        <ChevronRight className="h-3 w-3 shrink-0 text-[#d1d5db] transition group-hover:translate-x-0.5 group-hover:text-[#4b525c]" />
                       </button>
                     </td>
 
-                    <td className="px-3 py-2.5 text-right font-mono font-medium text-slate-800">
-                      {o.score.toFixed(1)}
-                    </td>
+                    <td className="text-right font-mono text-[#111317]">{o.score.toFixed(1)}</td>
 
-                    <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900">
+                    <td className="text-right font-mono font-semibold text-[#111317]">
                       {formatPrice(o.suggested_limit_price || o.ref_price)}
                     </td>
 
-                    <td className="px-3 py-2.5 text-right font-mono text-[11px] text-slate-500">
+                    <td className="text-right font-mono text-xs text-[#646a73]">
                       {isEtfRotation ? (
                         renderEtfEngineAndPremiumCell(
                           o.engine_type,
@@ -232,12 +230,12 @@ export const ActionableOrdersCard: React.FC<{
                         )
                       ) : (
                         <>
-                          <span className={o.hard_stop_price ? "text-slate-700" : "text-slate-400"}>
+                          <span className={o.hard_stop_price ? "text-[#111317]" : "text-[#646a73]"}>
                             {hardStopText}
                           </span>
-                          <span className="mx-1 text-slate-300">/</span>
+                          <span className="mx-1 text-[#d1d5db]">/</span>
                           <span
-                            className={o.trailing_stop_price ? "text-slate-700" : "text-slate-400"}
+                            className={o.trailing_stop_price ? "text-[#111317]" : "text-[#646a73]"}
                           >
                             {trailingStopText}
                           </span>
@@ -246,29 +244,31 @@ export const ActionableOrdersCard: React.FC<{
                     </td>
 
                     <td
-                      className={`px-3 py-2.5 text-right font-mono font-semibold ${
-                        isBuy ? "text-red-600" : "text-green-700"
+                      className={`text-right font-mono font-semibold ${
+                        isBuy ? "text-red-600" : "text-green-600"
                       }`}
                     >
                       {formatMoney(orderAmount)}
                     </td>
 
-                    <td className="px-3 py-2.5 text-right">
-                      <div className="font-mono font-medium text-slate-900">
-                        {o.remaining_shares} / {o.suggested_shares} 股
-                      </div>
-                      <div className="text-[11px] text-slate-400">{statusText}</div>
+                    <td className="text-right font-mono font-medium text-[#111317]">
+                      {o.remaining_shares.toLocaleString()} / {o.suggested_shares.toLocaleString()}{" "}
+                      股
                     </td>
 
-                    <td className="px-4 py-2.5 text-right">
+                    <td className="text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
                         {isCatchupMode ? (
-                          <span className="inline-flex items-center rounded bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 ring-1 ring-inset ring-sky-200/80">
+                          <span
+                            title="无需手动确认，下一交易日收盘后刷新自动按真实开盘价 ± 4bps 成交"
+                            className="inline-flex items-center gap-1 rounded border border-[#e5e7eb] bg-[#f7f7f8] px-2.5 py-1 text-[11px] font-medium text-[#4b525c]"
+                          >
+                            <Clock className="h-3 w-3 text-[#646a73]" />
                             待开盘自动执行
                           </span>
                         ) : done ? (
-                          <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
-                            <CheckCircle2 className="h-3 w-3" />
+                          <span className="inline-flex items-center gap-1 text-xs text-[#646a73]">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
                             {o.status === "filled" ? "已入账" : "已跳过"}
                           </span>
                         ) : (
@@ -278,14 +278,12 @@ export const ActionableOrdersCard: React.FC<{
                               disabled={isAccountSwitching}
                               onClick={() => onOpenModal(o, "confirm")}
                               data-testid={`confirm-order-btn-${o.code}`}
-                              className={`inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-[11px] font-medium transition ${
+                              className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition ${
                                 isAccountSwitching
-                                  ? "cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400"
+                                  ? "cursor-not-allowed border border-[#e5e7eb] bg-[#f7f7f8] text-[#646a73]"
                                   : orderLocked
-                                    ? "cursor-pointer border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200/70"
-                                    : isBuy
-                                      ? "cursor-pointer bg-red-600 text-white hover:bg-red-700"
-                                      : "cursor-pointer bg-green-600 text-white hover:bg-green-700"
+                                    ? "cursor-pointer border border-[#e5e7eb] bg-[#f7f7f8] text-[#4b525c] hover:bg-[#eceef1]"
+                                    : "cursor-pointer border border-[#e5e7eb] bg-white text-[#111317] hover:border-[#d1d5db] hover:bg-[#f7f7f8]"
                               }`}
                             >
                               {orderLocked && <Lock className="h-3 w-3 opacity-75" />}
@@ -302,7 +300,7 @@ export const ActionableOrdersCard: React.FC<{
                                 type="button"
                                 onClick={() => onOpenModal(o, "skip")}
                                 data-testid={`quick-skip-btn-${o.code}`}
-                                className="cursor-pointer rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                                className="inline-flex h-7 cursor-pointer items-center rounded-md px-2 text-[11px] font-medium text-[#4b525c] transition hover:bg-[#f7f7f8] hover:text-[#111317]"
                               >
                                 跳过
                               </button>

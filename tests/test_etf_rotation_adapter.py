@@ -704,3 +704,41 @@ def test_satellite_block_reasons_periodic_ca_sync_and_helper_edge_cases(
     assert _slice_bundle_up_to(bundle, last_date) is bundle
     unchanged, live_dt = _overlay_live_premiums_on_bundle(bundle, {}, last_date)
     assert unchanged is bundle and live_dt is None
+
+
+def test_etf_diagnostics_and_hard_stops_omit_stock_triggers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ETF diagnostics must return ETF factor scores and never populate stock stop-loss or trigger prices."""
+    db, svc = _setup_etf_service(tmp_path, auto_fill_mode="manual", initial_capital=100000.0)
+    dates = _seed_etf_bars(db, n_days=120)
+    last_date = dates[-1]
+    _freeze_clock(monkeypatch, last_date)
+
+    svc.ledger.record_trade(
+        account="paper",
+        trade_date=dates[80],
+        code="SH510300",
+        name="沪深300ETF",
+        asset_type=AssetType.ETF,
+        side=OrderSide.BUY,
+        shares=5000,
+        price=1.0,
+    )
+    pos_list = svc.db.list_positions("paper")
+    assert svc.compute_positions_hard_stops(pos_list) == {}
+
+    df, sig, pos = svc.diagnose_symbol("SH510300", account="paper")
+    assert not df.empty
+    assert pos is not None and pos.code == "SH510300"
+    assert sig is not None
+    assert sig.scoring_mode == "etf_rotation"
+    assert sig.risk.hard_stop_price is None
+    assert sig.risk.trailing_stop_price is None
+    assert sig.next_buy_trigger_price is None
+    assert sig.next_sell_trigger_price is None
+    assert any(
+        k in sig.breakdown.component_scores
+        for k in ("core_inv_var", "momentum_slope_r2", "volume_price", "vol_brake")
+    )

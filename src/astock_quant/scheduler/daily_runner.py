@@ -4,6 +4,7 @@ import fcntl
 import json
 import logging
 import os
+import sqlite3
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime
@@ -590,8 +591,8 @@ def run_premarket_check(
             q_count = len(q_rows)
             if q_rows:
                 warnings.append(f"数据隔离表存在 {len(q_rows)} 条未处理异常记录")
-        except Exception:
-            pass
+        except (sqlite3.Error, AttributeError, RuntimeError) as exc:
+            logger.warning("Failed to query quarantined records during premarket check: %s", exc)
 
     ledger_integrity: dict[str, Any] = {}
     ledger_failures: list[str] = []
@@ -610,8 +611,8 @@ def run_premarket_check(
                 if not rep.ok:
                     ledger_failures.extend(rep.issues)
                     warnings.extend(rep.issues)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Ledger integrity verification failed during premarket check: %s", exc)
 
     health_report = evaluate_system_health(
         run_date=eff_date,

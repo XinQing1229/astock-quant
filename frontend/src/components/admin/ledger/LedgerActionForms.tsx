@@ -10,6 +10,7 @@ type ActionTab = "trade" | "import" | "cash" | "ca" | "fees";
 
 export interface LedgerActionFormsProps {
   account: AccountType;
+  isEtfRotation?: boolean;
   fees?: FeeConfig;
   pendingCa: CorporateAction[];
   resetPending: boolean;
@@ -19,7 +20,16 @@ export interface LedgerActionFormsProps {
 }
 
 export const LedgerActionForms: React.FC<LedgerActionFormsProps> = React.memo(
-  ({ account, fees, pendingCa, resetPending, onSuccess, onError, onRequestReset }) => {
+  ({
+    account,
+    isEtfRotation = false,
+    fees,
+    pendingCa,
+    resetPending,
+    onSuccess,
+    onError,
+    onRequestReset,
+  }) => {
     const [tab, setTab] = useState<ActionTab>("trade");
     const accountSuffix = "";
 
@@ -63,6 +73,7 @@ export const LedgerActionForms: React.FC<LedgerActionFormsProps> = React.memo(
           <TradeEntryTab
             account={account}
             accountSuffix={accountSuffix}
+            isEtfRotation={isEtfRotation}
             onSuccess={onSuccess}
             onError={onError}
           />
@@ -72,6 +83,7 @@ export const LedgerActionForms: React.FC<LedgerActionFormsProps> = React.memo(
           <ImportPositionTab
             account={account}
             accountSuffix={accountSuffix}
+            isEtfRotation={isEtfRotation}
             onSuccess={onSuccess}
             onError={onError}
           />
@@ -92,6 +104,7 @@ export const LedgerActionForms: React.FC<LedgerActionFormsProps> = React.memo(
           <CorporateActionTab
             account={account}
             accountSuffix={accountSuffix}
+            isEtfRotation={isEtfRotation}
             pendingCa={pendingCa}
             onSuccess={onSuccess}
             onError={onError}
@@ -102,6 +115,7 @@ export const LedgerActionForms: React.FC<LedgerActionFormsProps> = React.memo(
           <FeesConfigTab
             account={account}
             accountSuffix={accountSuffix}
+            isEtfRotation={isEtfRotation}
             fees={fees}
             onSuccess={onSuccess}
             onError={onError}

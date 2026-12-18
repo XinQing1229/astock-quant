@@ -49,7 +49,7 @@ def setup_logging(
             pkg_logger.removeHandler(h)
             try:
                 h.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     pkg_logger.setLevel(eff_level)

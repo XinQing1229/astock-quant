@@ -139,21 +139,17 @@ export const OpsJobsPage: React.FC = () => {
       />
 
       {/* Database Health & Quick Actions */}
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">SQLite 健康状态与运维操作</h2>
-            <p className="text-xs text-slate-500">
-              所有耗时同步、清理与压缩均通过独立 ops.db
-              异步队列执行，避免阻塞前台实时决策与信号刷新。
-            </p>
-          </div>
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e7eb] pb-4">
+          <h1 className="text-lg font-semibold tracking-tight text-[#111317]">
+            SQLite 健康状态与运维操作
+          </h1>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               disabled={submitJobMut.isPending}
               onClick={() => submitJobMut.mutate({ job_type: "sync_market" })}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              className="h-8 rounded-md bg-[#111317] px-3 text-xs font-medium text-white transition hover:bg-[#262a33] disabled:opacity-50"
             >
               同步行情日线
             </button>
@@ -161,7 +157,7 @@ export const OpsJobsPage: React.FC = () => {
               type="button"
               disabled={backupMut.isPending}
               onClick={() => backupMut.mutate()}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="h-8 rounded-md border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#111317] transition hover:border-[#d1d5db] hover:bg-[#f7f7f8] disabled:opacity-50"
             >
               {backupMut.isPending ? "备份中..." : "立即创建备份"}
             </button>
@@ -174,7 +170,7 @@ export const OpsJobsPage: React.FC = () => {
                   payload: { keep_signal_days: 90, keep_intraday_days: 30 },
                 })
               }
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="h-8 rounded-md border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#111317] transition hover:border-[#d1d5db] hover:bg-[#f7f7f8] disabled:opacity-50"
             >
               清理过期快照 (Prune)
             </button>
@@ -182,59 +178,63 @@ export const OpsJobsPage: React.FC = () => {
               type="button"
               disabled={submitJobMut.isPending}
               onClick={() => submitJobMut.mutate({ job_type: "data_vacuum" })}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="h-8 rounded-md border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#111317] transition hover:border-[#d1d5db] hover:bg-[#f7f7f8] disabled:opacity-50"
             >
               空间压缩 (VACUUM)
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-          <div className="bg-slate-50/50 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">quick_check</div>
+        <div className="grid grid-cols-4 overflow-hidden rounded-lg border border-[#e5e7eb] bg-white sm:grid-cols-8 lg:grid-cols-12">
+          <div className="col-span-2 flex flex-col gap-1 px-5 py-4 sm:col-span-4 lg:col-span-3">
+            <div className="text-[11px] font-medium text-[#646a73]">quick_check</div>
             <div
-              className={`mt-1 text-sm font-bold ${
-                dh?.quick_check_ok ? "text-emerald-700" : "text-red-600"
+              className={`font-mono text-base font-semibold ${
+                dh?.quick_check_ok ? "text-green-600" : "text-red-600"
               }`}
             >
-              {dh ? (dh.quick_check_ok ? "OK" : dh.quick_check) : "-"}
+              {dh ? (dh.quick_check_ok ? "OK" : dh.quick_check) : "—"}
             </div>
           </div>
-          <div className="bg-slate-50/50 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">Schema 版本</div>
-            <div className="mt-1 font-mono text-sm font-bold text-slate-900">
-              v{dh?.schema_version ?? "-"}
+          <div className="col-span-2 flex flex-col gap-1 border-l border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3">
+            <div className="text-[11px] font-medium text-[#646a73]">Schema 版本</div>
+            <div className="font-mono text-base font-semibold text-[#111317]">
+              v{dh?.schema_version ?? "—"}
             </div>
           </div>
-          <div className="bg-slate-50/50 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">主库 / WAL 大小</div>
-            <div className="mt-1 font-mono text-sm font-bold text-slate-900">
-              {dh ? `${formatBytes(dh.db_size_bytes)} / ${formatBytes(dh.wal_size_bytes)}` : "-"}
+          <div className="col-span-2 flex flex-col gap-1 border-t border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3 lg:border-l lg:border-t-0">
+            <div className="text-[11px] font-medium text-[#646a73]">主库 / WAL 大小</div>
+            <div className="font-mono text-base font-semibold text-[#111317]">
+              {dh ? `${formatBytes(dh.db_size_bytes)} / ${formatBytes(dh.wal_size_bytes)}` : "—"}
             </div>
           </div>
-          <div className="bg-slate-50/50 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">最新交易日历</div>
-            <div className="mt-1 font-mono text-sm font-bold text-slate-900">
-              {dh?.latest_trading_date || "-"}
+          <div className="col-span-2 flex flex-col gap-1 border-l border-t border-[#e5e7eb] px-5 py-4 sm:col-span-4 lg:col-span-3 lg:border-t-0">
+            <div className="text-[11px] font-medium text-[#646a73]">最新交易日历</div>
+            <div className="font-mono text-base font-semibold text-[#111317]">
+              {dh?.latest_trading_date || "—"}
             </div>
           </div>
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <DataAuditCard
-          auditMode={auditMode}
-          onAuditModeChange={setAuditMode}
-          audit={auditQuery.data}
-        />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-6">
+          <DataAuditCard
+            auditMode={auditMode}
+            onAuditModeChange={setAuditMode}
+            audit={auditQuery.data}
+          />
+        </div>
 
-        <BackupsAndRestoreCard
-          backups={backups}
-          customRestorePath={customRestorePath}
-          onCustomRestorePathChange={setCustomRestorePath}
-          restorePending={restoreMut.isPending}
-          onRequestRestore={handleRequestRestore}
-        />
+        <div className="lg:col-span-6">
+          <BackupsAndRestoreCard
+            backups={backups}
+            customRestorePath={customRestorePath}
+            onCustomRestorePathChange={setCustomRestorePath}
+            restorePending={restoreMut.isPending}
+            onRequestRestore={handleRequestRestore}
+          />
+        </div>
       </div>
 
       <OpsJobMonitorCard jobs={jobs} onCancelJob={handleCancelJob} />

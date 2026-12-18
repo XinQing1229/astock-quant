@@ -300,12 +300,19 @@ describe("P3 Diagnostics & Research Lab smoke tests", () => {
     renderRoute("/admin/diagnostics");
     expect(await screen.findByText("个股 / ETF 交互诊断工作台")).toBeInTheDocument();
     expect(await screen.findByText("请选择要诊断的标的")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "120D" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "250D" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "全部" })).not.toBeInTheDocument();
     expect(screen.queryByText(/正在计算 SH600519/)).not.toBeInTheDocument();
 
     const quickBtn = await screen.findByRole("button", { name: /SH600519/ });
     await user.click(quickBtn);
 
     expect(await screen.findByText(/贵州茅台 \(SH600519\)/)).toBeInTheDocument();
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      expect.stringContaining("/api/admin/diagnostics/SH600519?range=all"),
+      expect.anything()
+    );
     expect(await screen.findByTestId("candlestick-chart")).toBeInTheDocument();
     expect(screen.getByTestId("diag-macd-rsi-chart")).toBeInTheDocument();
     expect(screen.getByTestId("diag-factor-chart")).toBeInTheDocument();

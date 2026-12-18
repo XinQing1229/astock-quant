@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from astock_quant.config import load_infra_config
+from astock_quant.core.process_utils import terminate_process_group
 from astock_quant.jobs.handlers import execute_job
 from astock_quant.jobs.queue import JobQueue
 from astock_quant.jobs.registry import JobType, resolve_job_spec
@@ -20,6 +21,7 @@ from astock_quant.models import AsyncJobRecord, JobLockClass
 from astock_quant.storage.maintenance import (
     acquire_maintenance_lock,
     pid_is_alive,
+    resolve_trusted_backup_dir,
     validate_backup_file,
 )
 
@@ -160,45 +162,7 @@ class ProcessSupervisor:
 
     @staticmethod
     def _terminate_proc_group(proc: subprocess.Popen[Any] | None, timeout_sec: float = 10.0) -> None:
-        if proc is None or proc.poll() is not None:
-            return
-        try:
-            pgid = os.getpgid(proc.pid)
-        except OSError:
-            pgid = None
-
-        if pgid is not None:
-            try:
-                os.killpg(pgid, signal.SIGTERM)
-            except OSError:
-                pass
-        else:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-
-        deadline = time.monotonic() + max(0.5, float(timeout_sec))
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                return
-            time.sleep(0.1)
-
-        if proc.poll() is None:
-            if pgid is not None:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except OSError:
-                    pass
-            else:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            try:
-                proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                pass
+        terminate_process_group(proc, timeout_sec=timeout_sec)
 
     def _check_clock_jump(
         self,
@@ -243,7 +207,12 @@ class ProcessSupervisor:
                 queue.fail_job(job.job_id, f"{job.job_type} 作业缺少 backup_path 参数")
                 return queue.get_job(job.job_id) or job
             try:
-                validate_backup_file(backup_path, require_schema_compatible=True)
+                allowed_dir = resolve_trusted_backup_dir(self.db_path, self.infra_config)
+                validate_backup_file(
+                    backup_path,
+                    require_schema_compatible=True,
+                    allowed_dir=allowed_dir,
+                )
             except (FileNotFoundError, ValueError, OSError) as exc:
                 queue.fail_job(job.job_id, str(exc))
                 return queue.get_job(job.job_id) or job

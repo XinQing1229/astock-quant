@@ -683,3 +683,131 @@ def test_front_decision_reflects_live_holdings_immediately_after_confirm(front_e
     assert float(after["account_summary"]["position_ratio"]) > 0.0
     assert all(c["code"] != "SH601318" for c in after["top_candidates"])
 
+
+def test_front_decision_etf_rotation_endpoint(front_env) -> None:
+    """GET /api/front/decision works end-to-end for an etf_rotation bound account."""
+    from astock_quant.config import FeeConfig
+    from astock_quant.models import (
+        AccountSummary,
+        FactorBreakdown,
+        MarketRegime,
+        RegimeStatus,
+        RiskEvaluation,
+        SignalAction,
+        SignalResult,
+    )
+
+    client: TestClient = front_env["client"]
+    db: QuantDB = front_env["db"]
+    repo: ReleaseRepository = front_env["repo"]
+
+    rel = repo.ensure_strategy_line("etf_rotation")
+    db.create_paper_account(
+        account="etf_paper",
+        label="ETF轮动模拟盘",
+        initial_capital=100000.0,
+        fees=FeeConfig(),
+        strategy_key="etf_rotation",
+        release_id=rel.release_id,
+    )
+
+    report = DecisionReport(
+        account="etf_paper",
+        mode="preclose",
+        release_id=rel.release_id,
+        version_tag=rel.version_tag,
+        content_hash=rel.content_hash,
+        as_of_date="2026-12-08",
+        generated_at="2026-12-08T14:55:00+08:00",
+        is_intraday_preview=True,
+        strategy_key="etf_rotation",
+        regime=RegimeStatus(
+            trade_date="2026-12-08",
+            benchmark_code="SH000300",
+            regime=MarketRegime.NEUTRAL,
+            close=3800.0,
+            ma20=3780.0,
+            ma60=3700.0,
+            ret_10d=0.01,
+            ret_20d=0.02,
+            max_total_exposure=0.8,
+            buy_threshold=60.0,
+            summary="neutral",
+        ),
+        summary=AccountSummary(
+            account="etf_paper",
+            label="ETF轮动模拟盘",
+            initial_capital=100000.0,
+            cash=100000.0,
+            market_value=0.0,
+            total_equity=100000.0,
+            total_pnl=0.0,
+            total_pnl_pct=0.0,
+            position_ratio=0.0,
+            strategy_key="etf_rotation",
+            release_id=rel.release_id,
+        ),
+        signals=[
+            SignalResult(
+                code="SH510300",
+                name="沪深300ETF",
+                asset_type=AssetType.ETF,
+                trade_date="2026-12-08",
+                mode="preclose",
+                price=4.0,
+                prev_close=3.98,
+                change_pct=0.5,
+                score=55.0,
+                action=SignalAction.HOLD,
+                atr_raw=0.05,
+                risk=RiskEvaluation(can_buy_today=True),
+                breakdown=FactorBreakdown(
+                    total_score=55.0,
+                    component_scores={"core_inv_var": 0.5},
+                    metrics={"engine_code": 1.0, "core_weight_pct": 40.0},
+                    reasons=["Core 底仓"],
+                ),
+                scoring_mode="etf_rotation",
+            ),
+            SignalResult(
+                code="SH512480",
+                name="半导体ETF",
+                asset_type=AssetType.ETF,
+                trade_date="2026-12-08",
+                mode="preclose",
+                price=1.2,
+                prev_close=1.18,
+                change_pct=1.8,
+                score=82.0,
+                action=SignalAction.BUY,
+                atr_raw=0.03,
+                risk=RiskEvaluation(can_buy_today=True),
+                breakdown=FactorBreakdown(
+                    total_score=82.0,
+                    component_scores={"momentum_slope_r2": 1.4},
+                    metrics={"engine_code": 2.0, "sat_zscore": 1.65},
+                    reasons=["Satellite 动量"],
+                ),
+                scoring_mode="etf_rotation",
+            ),
+        ],
+        orders=[],
+    )
+    db.save_signal_report(
+        account="etf_paper",
+        trade_date="2026-12-08",
+        mode="preclose",
+        payload=report.model_dump(mode="json"),
+        release_id=rel.release_id,
+    )
+
+    resp = client.get("/api/front/decision", params={"account": "etf_paper", "mode": "preclose"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["strategy_key"] == "etf_rotation"
+    assert len(body["top_candidates"]) == 2
+    assert body["top_candidates"][0]["code"] == "SH512480"
+    assert body["top_candidates"][0]["etf_engine_type"] == "satellite"
+    assert body["top_candidates"][1]["code"] == "SH510300"
+    assert body["top_candidates"][1]["etf_engine_type"] == "core"
+

@@ -21,7 +21,9 @@ export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({
   return (
     <div className="space-y-4 lg:col-span-4">
       <section className="rounded-lg border border-slate-200 bg-white p-4">
-        <h2 className="text-sm font-bold text-slate-900">多维因子拆解</h2>
+        <h2 className="text-sm font-bold text-slate-900">
+          {isEtfRotation ? "ETF 信号拆解" : "多维因子拆解"}
+        </h2>
         {data.signal ? (
           <>
             <div className="mt-2">
@@ -94,8 +96,13 @@ export const DiagnosticsSidePanels: React.FC<DiagnosticsSidePanelsProps> = ({
             <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs">
               <div className="font-semibold text-slate-800">当前账本持仓 ({account})</div>
               <div className="mt-1 grid grid-cols-2 gap-1 text-slate-600">
-                <span>持股：{data.position.total_shares} 股</span>
-                <span>可卖：{data.position.available_shares} 股</span>
+                <span>
+                  {isEtfRotation ? "持仓" : "持股"}：{data.position.total_shares}{" "}
+                  {isEtfRotation ? "份" : "股"}
+                </span>
+                <span>
+                  可卖：{data.position.available_shares} {isEtfRotation ? "份" : "股"}
+                </span>
                 <span>成本：¥{fmtDiagPrice(data.position.avg_cost)}</span>
                 <span
                   className={data.position.unrealized_pnl >= 0 ? "text-red-600" : "text-green-600"}

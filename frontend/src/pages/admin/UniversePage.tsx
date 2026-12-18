@@ -63,28 +63,34 @@ const UniverseVirtualTable: React.FC<UniverseVirtualTableProps> = ({
     virtualRows.length > 0 ? Math.max(0, totalSize - virtualRows[virtualRows.length - 1].end) : 0;
 
   return (
-    <div ref={scrollContainerRef} className="max-h-[460px] overflow-auto">
-      <table className="w-full text-left text-xs">
-        <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-slate-600">
+    <div ref={scrollContainerRef} className="quant-table-wrap max-h-[460px] overflow-auto">
+      <table className="quant-table">
+        <thead className="sticky top-0 z-10">
           <tr>
-            <th className="px-3 py-2">代码</th>
-            <th className="px-3 py-2">名称</th>
-            <th className="px-3 py-2">类型</th>
-            <th className="px-3 py-2">涨跌停</th>
-            {!isReadOnlyEtf && <th className="px-3 py-2">大盘择时</th>}
-            {!isReadOnlyEtf && <th className="px-3 py-2 text-right">操作</th>}
+            <th>代码</th>
+            <th>名称</th>
+            <th>类型</th>
+            <th className="text-right">涨跌停</th>
+            {!isReadOnlyEtf && <th className="text-right">大盘择时</th>}
+            {!isReadOnlyEtf && <th className="text-right">操作</th>}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
+        <tbody>
           {isLoading && items.length === 0 ? (
             <tr>
-              <td colSpan={isReadOnlyEtf ? 4 : 6} className="px-3 py-8 text-center text-slate-400">
+              <td
+                colSpan={isReadOnlyEtf ? 4 : 6}
+                className="py-8 text-center text-xs text-[#646a73]"
+              >
                 {isReadOnlyEtf ? "正在加载 ETF 标的池..." : "正在加载草稿股票池..."}
               </td>
             </tr>
           ) : items.length === 0 ? (
             <tr>
-              <td colSpan={isReadOnlyEtf ? 4 : 6} className="px-3 py-6 text-center text-slate-400">
+              <td
+                colSpan={isReadOnlyEtf ? 4 : 6}
+                className="py-6 text-center text-xs text-[#646a73]"
+              >
                 暂无匹配的标的
               </td>
             </tr>
@@ -106,26 +112,24 @@ const UniverseVirtualTable: React.FC<UniverseVirtualTableProps> = ({
                     key={it.code}
                     data-index={virtualRow.index}
                     ref={rowVirtualizer.measureElement}
-                    className="hover:bg-slate-50/70"
+                    className="hover:bg-[#f7f7f8]"
                   >
-                    <td className="px-3 py-1.5 font-mono font-semibold text-slate-900">
-                      {it.code}
-                    </td>
-                    <td className="px-3 py-1.5 text-slate-700">{it.name || "-"}</td>
-                    <td className="px-3 py-1.5 font-mono text-slate-500">{it.asset_type || "-"}</td>
-                    <td className="px-3 py-1.5 font-mono">
+                    <td className="font-mono font-semibold text-[#111317]">{it.code}</td>
+                    <td className="text-[#111317]">{it.name || "-"}</td>
+                    <td className="font-mono text-[#646a73]">{it.asset_type || "-"}</td>
+                    <td className="text-right font-mono text-[#111317]">
                       {it.limit_pct ? `${(it.limit_pct * 100).toFixed(0)}%` : "-"}
                     </td>
                     {!isReadOnlyEtf && (
-                      <td className="px-3 py-1.5">
+                      <td className="text-right">
                         <button
                           type="button"
                           disabled={togglePending}
                           onClick={() => onToggleRegime(it.code, !it.use_market_regime)}
-                          className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                          className={`rounded border px-2 py-0.5 text-[11px] font-medium transition ${
                             it.use_market_regime
-                              ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200/80"
-                              : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                              ? "border-green-200 bg-green-50 text-green-700 hover:bg-green-100"
+                              : "border-[#e5e7eb] bg-[#f7f7f8] text-[#4b525c] hover:bg-[#eceef1]"
                           }`}
                         >
                           {it.use_market_regime ? "已开启" : "已关闭"}
@@ -133,7 +137,7 @@ const UniverseVirtualTable: React.FC<UniverseVirtualTableProps> = ({
                       </td>
                     )}
                     {!isReadOnlyEtf && (
-                      <td className="px-3 py-1.5 text-right">
+                      <td className="text-right">
                         <button
                           type="button"
                           disabled={removePending}
@@ -372,7 +376,7 @@ export const UniversePage: React.FC = () => {
                 : "每个策略独立维护自己的草稿标的池，增删改仅作用于当前选中策略草稿，绝不影响其他策略。"}
             </p>
           </div>
-          {strategies.length > 0 && (
+          {strategies.length > 1 && (
             <div className="flex flex-wrap items-center gap-1.5">
               {strategies.map((s) => {
                 const selected = s.strategy_key === effectiveStrategyKey;

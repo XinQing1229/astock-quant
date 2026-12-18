@@ -8,44 +8,59 @@ export const TopCandidatesCard: React.FC<{
   onSelectSymbol: (code: string) => void;
 }> = ({ candidates, selectedSymbol, onSelectSymbol }) => {
   if (candidates.length === 0) return null;
+
   return (
-    <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <div className="border-b border-slate-200 px-4 py-3">
-        <h2 className="text-sm font-semibold text-slate-900">Top {candidates.length} 观察候选</h2>
+    <section className="space-y-3">
+      <div className="flex items-baseline gap-2">
+        <h2 className="text-sm font-semibold tracking-tight text-[#111317]">
+          Top {candidates.length} 观察候选
+        </h2>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
+      <div className="quant-table-wrap">
+        <table className="quant-table min-w-[860px] table-fixed">
+          <colgroup>
+            <col style={{ width: "20%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "17%" }} />
+            <col style={{ width: "54%" }} />
+          </colgroup>
+          <thead>
             <tr>
-              <th className="px-4 py-2.5">标的</th>
-              <th className="px-4 py-2.5 text-right">评分</th>
-              <th className="px-4 py-2.5 text-right">现价 / 涨跌</th>
-              <th className="px-4 py-2.5">核心理由</th>
+              <th>标的</th>
+              <th className="text-right">评分</th>
+              <th className="text-right">现价 / 涨跌</th>
+              <th className="!pl-8">核心理由</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
             {candidates.map((c) => (
               <tr
                 key={c.code}
                 onClick={() => onSelectSymbol(c.code)}
-                className={`cursor-pointer transition ${
-                  selectedSymbol === c.code ? "bg-slate-100/90" : "hover:bg-slate-50/80"
+                className={`cursor-pointer ${
+                  selectedSymbol === c.code ? "bg-[#eceef1]" : "hover:bg-[#f7f7f8]"
                 }`}
               >
-                <td className="px-4 py-2.5 font-medium text-slate-900">
-                  {c.name} <span className="font-mono text-[11px] text-slate-400">{c.code}</span>
+                <td className="truncate font-medium text-[#111317]">
+                  {c.name}{" "}
+                  <span className="font-mono text-[11px] font-normal text-[#646a73]">
+                    {c.code}
+                  </span>
                 </td>
-                <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900">
+                <td className="text-right font-mono font-semibold text-[#111317]">
                   {c.score.toFixed(1)}
                 </td>
                 <td
-                  className={`px-4 py-2.5 text-right font-mono ${
+                  className={`text-right font-mono ${
                     c.change_pct >= 0 ? "text-red-600" : "text-green-600"
                   }`}
                 >
-                  {formatPrice(c.price)} ({formatPct(c.change_pct, true)})
+                  <span className="pnl-pair">
+                    <span>{formatPrice(c.price)}</span>
+                    <span className="pnl-pct">({formatPct(c.change_pct, true)})</span>
+                  </span>
                 </td>
-                <td className="px-4 py-2.5 text-slate-600">
+                <td className="!pl-8 text-[#4b525c]">
                   {c.reasons?.slice(0, 2).join("；") || "-"}
                 </td>
               </tr>

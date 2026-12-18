@@ -178,7 +178,7 @@ export const ResearchParameterPanel: React.FC<ResearchParameterPanelProps> = ({
             value={params.scoringMode}
             onValueChange={(scoringMode) => onParamsChange({ scoringMode })}
           >
-            <SelectTrigger aria-label="Alpha 模型">
+            <SelectTrigger aria-label={strategyCaps.researchModelFieldLabel}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

@@ -37,14 +37,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       testId="confirm-dialog"
       ariaLabelledBy={titleId}
     >
-      <div
-        className={`flex items-center justify-between px-5 py-3.5 text-white ${
-          isDanger ? "bg-red-600" : "bg-slate-800"
-        }`}
-      >
+      <div className="flex items-center justify-between border-b border-[#e5e7eb] bg-white px-5 py-4 text-[#111317]">
         <div className="flex items-center gap-2">
-          {isDanger && <AlertTriangle className="h-4 w-4 shrink-0" />}
-          <h3 id={titleId} className="text-sm font-bold">
+          {isDanger && <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />}
+          <h3 id={titleId} className="text-sm font-semibold tracking-tight">
             {title}
           </h3>
         </div>
@@ -52,7 +48,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           type="button"
           onClick={onCancel}
           disabled={pending}
-          className="cursor-pointer rounded-lg p-1 hover:bg-white/15 disabled:opacity-50"
+          className="cursor-pointer rounded-md p-1 text-[#646a73] transition hover:bg-[#f7f7f8] hover:text-[#111317] disabled:opacity-50"
           aria-label="关闭确认弹窗"
         >
           <X className="h-4 w-4" />
@@ -60,14 +56,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       </div>
 
       <div className="space-y-4 p-5">
-        <p className="whitespace-pre-line text-xs leading-relaxed text-slate-700">{description}</p>
+        <p className="whitespace-pre-line text-xs leading-relaxed text-[#4b525c]">{description}</p>
         <div className="flex items-center justify-end gap-2 pt-1">
-          <Button variant="ghost" size="md" onClick={onCancel} disabled={pending}>
+          <Button variant="outline" size="sm" onClick={onCancel} disabled={pending}>
             {cancelLabel}
           </Button>
           <Button
             variant={isDanger ? "danger" : "primary"}
-            size="md"
+            size="sm"
             onClick={onConfirm}
             disabled={pending}
             data-testid="confirm-dialog-submit"

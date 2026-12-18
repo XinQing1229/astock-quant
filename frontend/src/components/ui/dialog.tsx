@@ -32,7 +32,7 @@ export const Dialog: React.FC<DialogProps> = ({
   const content = (
     <div data-testid={testId} className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="fixed inset-0 bg-slate-900/50 transition-opacity"
+        className="fixed inset-0 bg-[#111317]/30 transition-opacity"
         onClick={() => {
           if (!closeDisabled) onClose();
         }}
@@ -46,7 +46,7 @@ export const Dialog: React.FC<DialogProps> = ({
         aria-labelledby={ariaLabelledBy}
         tabIndex={-1}
         className={cn(
-          "relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl focus:outline-none",
+          "relative z-10 w-full max-w-md overflow-hidden rounded-lg border border-[#e5e7eb] bg-white shadow-[0_18px_44px_-14px_rgba(17,19,23,0.16)] focus:outline-none",
           contentClassName
         )}
       >

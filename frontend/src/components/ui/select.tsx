@@ -29,14 +29,14 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        "group flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white text-left text-slate-800 shadow-xs transition-[color,border-color,box-shadow] outline-none",
-        "hover:border-slate-300 hover:bg-slate-50/40",
-        "focus-visible:border-slate-900 focus-visible:ring-2 focus-visible:ring-slate-900/10",
-        "data-[state=open]:border-slate-900 data-[state=open]:ring-2 data-[state=open]:ring-slate-900/10",
+        "group flex w-full items-center justify-between gap-2 rounded-md border border-[#e5e7eb] bg-white text-left text-[#111317] transition-[color,border-color,background-color] outline-none",
+        "hover:border-[#d1d5db] hover:bg-[#f7f7f8]/60",
+        "focus-visible:border-[#111317] focus-visible:ring-2 focus-visible:ring-[#111317]/10",
+        "data-[state=open]:border-[#111317] data-[state=open]:ring-2 data-[state=open]:ring-[#111317]/10",
         "disabled:cursor-not-allowed disabled:opacity-50",
-        "data-[placeholder]:text-slate-400",
+        "data-[placeholder]:text-[#727882]",
         "*:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1 *:data-[slot=select-value]:truncate *:data-[slot=select-value]:text-left",
-        size === "sm" ? "h-7 px-2.5 text-xs" : "h-8.5 px-3 text-xs",
+        size === "sm" ? "h-7.5 px-2.5 text-xs" : "h-8.5 px-3 text-xs",
         className
       )}
       {...props}
@@ -100,7 +100,7 @@ function SelectContent({
         align={align}
         sideOffset={4}
         className={cn(
-          "relative z-50 max-h-72 min-w-[8rem] overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-lg ring-1 ring-slate-900/5",
+          "relative z-50 max-h-72 min-w-[8rem] overflow-hidden rounded-lg border border-[#e5e7eb] bg-white text-[#111317] shadow-[0_10px_28px_-8px_rgba(17,19,23,0.12)]",
           position === "popper" &&
             "w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(90vw,24rem)]",
           className

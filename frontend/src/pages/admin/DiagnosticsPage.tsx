@@ -76,7 +76,7 @@ export const DiagnosticsPage: React.FC = () => {
     return draftQuery.data?.strategy_key === "etf_rotation";
   }, [accountOptions, account, draftQuery.data?.strategy_key]);
 
-  const [range, setRange] = useState<"120d" | "250d" | "all">("120d");
+  const range = "all" as const;
   const [source, setSource] = useState<"release" | "draft">("release");
   const [showMA, setShowMA] = useState<boolean>(true);
   const [showBoll, setShowBoll] = useState<boolean>(false);
@@ -123,28 +123,23 @@ export const DiagnosticsPage: React.FC = () => {
   const allBars = data?.bars ?? [];
 
   return (
-    <div className="space-y-4">
-      {/* Control Bar */}
-      <section className="rounded-lg border border-slate-200 bg-white p-4">
+    <div className="space-y-6">
+      {/* Header & Controls — directly on canvas */}
+      <section className="space-y-3 border-b border-[#e5e7eb] pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-base font-bold text-slate-900">
-              {isEtfRotation ? "ETF 交互诊断工作台" : "个股 / ETF 交互诊断工作台"}
-            </h1>
-            <p className="text-xs text-slate-500">
-              TradingView 日K线与 ECharts MACD/RSI 联动，支持生产版本与草稿配置对比诊断。
-            </p>
-          </div>
+          <h1 className="text-lg font-semibold tracking-tight text-[#111317]">
+            {isEtfRotation ? "ETF 交互诊断工作台" : "个股 / ETF 交互诊断工作台"}
+          </h1>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+            <div className="inline-flex rounded-md border border-[#eff0f3] bg-[#f7f7f8] p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setSource("release")}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                className={`rounded px-2.5 py-1 transition ${
                   source === "release"
-                    ? "bg-white text-slate-900"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-white font-semibold text-[#111317] shadow-[0_1px_2px_rgba(17,19,23,0.06)]"
+                    : "font-medium text-[#4b525c] hover:text-[#111317]"
                 }`}
               >
                 生产版本
@@ -152,17 +147,17 @@ export const DiagnosticsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSource("draft")}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                className={`rounded px-2.5 py-1 transition ${
                   source === "draft"
-                    ? "bg-amber-500 text-white"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-white font-semibold text-[#111317] shadow-[0_1px_2px_rgba(17,19,23,0.06)]"
+                    : "font-medium text-[#4b525c] hover:text-[#111317]"
                 }`}
               >
                 未发布草稿
               </button>
             </div>
 
-            <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+            <div className="inline-flex flex-wrap rounded-md border border-[#eff0f3] bg-[#f7f7f8] p-0.5 text-xs">
               {accountOptions.map((item) => {
                 const acct = item.account;
                 return (
@@ -174,10 +169,10 @@ export const DiagnosticsPage: React.FC = () => {
                         effectiveCode ? { code: effectiveCode, account: acct } : { account: acct }
                       );
                     }}
-                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    className={`rounded px-2.5 py-1 transition ${
                       account === acct
-                        ? "bg-white text-slate-900"
-                        : "text-slate-600 hover:text-slate-900"
+                        ? "bg-white font-semibold text-[#111317] shadow-[0_1px_2px_rgba(17,19,23,0.06)]"
+                        : "font-medium text-[#4b525c] hover:text-[#111317]"
                     }`}
                   >
                     {acct === "paper" ? "模拟盘" : item.label}
@@ -188,44 +183,29 @@ export const DiagnosticsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+        <div className="flex flex-wrap items-center gap-3 pt-1">
           <DiagnosticsSymbolCombobox
             options={universeOptions}
             selectedCode={effectiveCode}
             onSelect={selectSymbol}
           />
 
-          <div className="ml-auto flex flex-wrap items-center gap-2 text-xs">
-            <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5">
-              {(["120d", "250d", "all"] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setRange(r)}
-                  className={`rounded px-2 py-1 font-medium transition ${
-                    range === r ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {r === "all" ? "全部" : r.toUpperCase()}
-                </button>
-              ))}
-            </div>
-
-            <label className="inline-flex cursor-pointer items-center gap-1 text-slate-700">
+          <div className="ml-auto flex flex-wrap items-center gap-4 text-xs text-[#4b525c]">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
                 checked={showMA}
                 onChange={(e) => setShowMA(e.target.checked)}
-                className="accent-slate-900"
+                className="accent-[#111317]"
               />
               MA 均线
             </label>
-            <label className="inline-flex cursor-pointer items-center gap-1 text-slate-700">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
                 checked={showBoll}
                 onChange={(e) => setShowBoll(e.target.checked)}
-                className="accent-slate-900"
+                className="accent-[#111317]"
               />
               BOLL 布林带
             </label>
@@ -236,6 +216,7 @@ export const DiagnosticsPage: React.FC = () => {
       {!effectiveCode && (
         <DiagnosticsEmptyState
           account={account}
+          isEtfRotation={isEtfRotation}
           holdingOptions={holdingOptions}
           quickUniverseOptions={quickUniverseOptions}
           isLoadingOptions={draftQuery.isLoading}
@@ -244,59 +225,59 @@ export const DiagnosticsPage: React.FC = () => {
       )}
 
       {effectiveCode && diagQuery.isLoading && (
-        <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+        <div className="rounded-lg border border-[#e5e7eb] bg-white p-8 text-center text-xs text-[#646a73]">
           正在计算 {effectiveCode} 技术指标与信号拆解...
         </div>
       )}
 
       {effectiveCode && diagQuery.isError && (
-        <div className="rounded-lg border border-red-200 border-l-2 border-l-red-600 bg-red-50/80 p-4 text-xs text-red-700">
+        <div className="rounded-lg border border-red-200 bg-red-50/70 p-4 text-xs text-red-700">
           诊断加载失败：{(diagQuery.error as Error).message}
         </div>
       )}
 
       {effectiveCode && data && (
         <div
-          className={`grid grid-cols-1 gap-4 transition-opacity lg:grid-cols-12 ${
+          className={`grid grid-cols-1 gap-6 transition-opacity lg:grid-cols-12 ${
             diagQuery.isPlaceholderData ? "opacity-60" : "opacity-100"
           }`}
         >
           <div className="space-y-4 lg:col-span-8">
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <section className="rounded-lg border border-[#e5e7eb] bg-white p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-base font-bold text-slate-900">
+                  <span className="text-base font-semibold tracking-tight text-[#111317]">
                     {data.name} ({data.code})
                   </span>
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                  <span className="rounded border border-[#e5e7eb] bg-[#f7f7f8] px-1.5 py-0.5 text-[11px] font-medium text-[#4b525c]">
                     {data.asset_type}
                   </span>
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
-                    上下文：{data.version_tag || data.source}
+                  <span className="font-mono text-[11px] text-[#646a73]">
+                    {data.version_tag || data.source}
                   </span>
                 </div>
                 {data.signal && (
                   <div className="flex items-center gap-3 text-xs">
-                    <span className="font-mono text-sm font-bold text-slate-900">
+                    <span className="font-mono text-sm font-semibold text-[#111317]">
                       ¥{fmtDiagPrice(data.signal.price)}
                     </span>
                     <span
-                      className={`font-semibold ${
+                      className={`font-mono font-semibold ${
                         data.signal.change_pct >= 0 ? "text-red-600" : "text-green-600"
                       }`}
                     >
                       {fmtDiagPct(data.signal.change_pct)}
                     </span>
                     <span
-                      className={`rounded-full px-2 py-0.5 font-semibold ${
+                      className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
                         data.signal.action === "BUY"
-                          ? "bg-red-100 text-red-700"
+                          ? "border-red-200/80 bg-red-50 text-red-700"
                           : data.signal.action === "SELL"
-                            ? "bg-green-100 text-green-700"
-                            : "bg-slate-100 text-slate-700"
+                            ? "border-green-200/80 bg-green-50 text-green-700"
+                            : "border-[#e5e7eb] bg-[#f7f7f8] text-[#4b525c]"
                       }`}
                     >
-                      {data.signal.action} · {data.signal.score.toFixed(1)} 分
+                      {data.signal.action} · {data.signal.score.toFixed(1)}
                     </span>
                   </div>
                 )}
@@ -313,6 +294,7 @@ export const DiagnosticsPage: React.FC = () => {
                   bars={allBars}
                   totalBars={data.total_bars}
                   signal={data.signal}
+                  isEtfRotation={isEtfRotation}
                   showMA={showMA}
                   showBoll={showBoll}
                 />

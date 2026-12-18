@@ -12,6 +12,7 @@ interface DiagnosticsHoldingOption {
 
 interface DiagnosticsEmptyStateProps {
   account: AccountType;
+  isEtfRotation?: boolean;
   holdingOptions: DiagnosticsHoldingOption[];
   quickUniverseOptions: DiagnosticsSymbolOption[];
   isLoadingOptions: boolean;
@@ -19,6 +20,7 @@ interface DiagnosticsEmptyStateProps {
 }
 
 export const DiagnosticsEmptyState: React.FC<DiagnosticsEmptyStateProps> = ({
+  isEtfRotation = false,
   holdingOptions,
   quickUniverseOptions,
   isLoadingOptions,
@@ -69,7 +71,9 @@ export const DiagnosticsEmptyState: React.FC<DiagnosticsEmptyStateProps> = ({
 
     {quickUniverseOptions.length > 0 && (
       <div className="space-y-2">
-        <div className="text-[11px] font-medium text-slate-500">股票池快捷入口</div>
+        <div className="text-[11px] font-medium text-slate-500">
+          {isEtfRotation ? "ETF 标的池快捷入口" : "股票池快捷入口"}
+        </div>
         <div className="flex flex-wrap gap-2">
           {quickUniverseOptions.map((opt) => (
             <button

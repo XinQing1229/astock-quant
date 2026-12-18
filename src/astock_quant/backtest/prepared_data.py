@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import math
 import multiprocessing
 import os
 import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,6 +37,8 @@ from astock_quant.models import (
 )
 from astock_quant.strategy.indicators import compute_indicators
 from astock_quant.strategy.risk_rules import evaluate_limit_tradability
+
+logger = logging.getLogger(__name__)
 
 
 _LIMIT_TOLERANCE = 0.002
@@ -80,8 +84,8 @@ def _run_parallel_backtests(
             with ProcessPoolExecutor(max_workers=eff_workers, mp_context=ctx) as pool:
                 futs = [pool.submit(_fork_dispatch, i) for i in range(len(tasks))]
                 return [f.result() for f in futs]
-        except Exception:
-            pass
+        except (OSError, RuntimeError, ValueError, BrokenProcessPool) as exc:
+            logger.debug("Fork pool execution fell back to serial mode: %s", exc)
         finally:
             _FORK_RUNNER = None
             _FORK_TASKS = None

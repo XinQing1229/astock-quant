@@ -382,4 +382,81 @@ describe("Front-Desk Core Workflows", () => {
     expect(counts).toEqual({ accounts: 1, decision: 1, active: 1 });
     expect(abortedCount).toBe(0);
   });
+
+  it("auto-triggers refresh once on load when needs_refresh=true and does not loop on failure", async () => {
+    let refreshPostCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/front/decision/refresh/active")) {
+        return jsonResp(null);
+      }
+      if (url.includes("/api/front/decision/refresh") && init?.method === "POST") {
+        refreshPostCount += 1;
+        return jsonResp({ detail: "数据源暂不可用" }, 503);
+      }
+      if (url.includes("/api/front/decision?")) {
+        return jsonResp({
+          ...makePrecloseDecision("paper"),
+          needs_refresh: true,
+          refresh_reason: "intraday_update",
+        });
+      }
+      return jsonResp({});
+    });
+
+    renderApp("/front?account=paper");
+
+    await screen.findByTestId("refresh-error-banner");
+    expect(refreshPostCount).toBe(1);
+  });
+
+  it("does not duplicate auto-refresh when an active refresh job is already running", async () => {
+    let refreshPostCount = 0;
+    const origES = globalThis.EventSource;
+    class StubEventSource {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      addEventListener() {}
+      close() {}
+    }
+    vi.stubGlobal("EventSource", StubEventSource);
+
+    try {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/front/decision/refresh/active")) {
+          return jsonResp({
+            job_id: "job-running-1",
+            job_type: "preclose_refresh",
+            lock_class: "DATA_WRITE",
+            status: "running",
+            progress_pct: 40,
+            stage: "syncing_market",
+            error_message: "",
+            created_at: "2026-12-17T14:35:00+08:00",
+          });
+        }
+        if (url.includes("/api/front/decision/refresh") && init?.method === "POST") {
+          refreshPostCount += 1;
+          return jsonResp({ job_id: "job-dup", status: "queued", reused: false });
+        }
+        if (url.includes("/api/front/decision?")) {
+          return jsonResp({
+            ...makePrecloseDecision("paper"),
+            needs_refresh: true,
+            refresh_reason: "stale_trade_date",
+          });
+        }
+        return jsonResp({});
+      });
+
+      renderApp("/front?account=paper");
+
+      await screen.findByTestId("refresh-progress-bar");
+      expect(refreshPostCount).toBe(0);
+    } finally {
+      vi.stubGlobal("EventSource", origES);
+    }
+  });
 });

@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -16,12 +17,13 @@ from astock_quant.jobs.queue import JobQueue
 from astock_quant.models import AsyncJobRecord, JobStatus
 from astock_quant.service import QuantService
 from astock_quant.storage.db import QuantDB
-from astock_quant.storage.maintenance import validate_backup_file
+from astock_quant.storage.maintenance import resolve_trusted_backup_dir, validate_backup_file
 from astock_quant.storage.releases import MissingActiveReleaseError
 
 TERMINAL_JOB_STATUSES = {JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}
 VALID_ACCOUNTS = {"paper"}
 logger = logging.getLogger(__name__)
+_APP_DB_LOCK = threading.Lock()
 _T = TypeVar("_T")
 
 # Recommended layered timeout gradient (outer > inner by 3-5s buffer):
@@ -61,13 +63,23 @@ def open_db(request: Request) -> QuantDB:
     existing = getattr(request.app.state, "db", None)
     if isinstance(existing, QuantDB) and existing.db_path == target_path:
         return existing
-    infra = request.app.state.infra_config
-    db = QuantDB(
-        target_path,
-        busy_timeout_ms=infra.database.busy_timeout_ms,
-        synchronous=infra.database.synchronous,
-    )
-    request.app.state.db = db
+    with _APP_DB_LOCK:
+        existing = getattr(request.app.state, "db", None)
+        if isinstance(existing, QuantDB) and existing.db_path == target_path:
+            return existing
+        infra = request.app.state.infra_config
+        db = QuantDB(
+            target_path,
+            busy_timeout_ms=infra.database.busy_timeout_ms,
+            synchronous=infra.database.synchronous,
+            pool_read_conns=True,
+        )
+        request.app.state.db = db
+    if existing is not None and hasattr(existing, "close"):
+        try:
+            existing.close()
+        except sqlite3.Error as exc:
+            logger.warning("Failed to close previous QuantDB instance on path switch: %s", exc)
     return db
 
 
@@ -151,11 +163,7 @@ def validate_account(account: str, db: QuantDB | None = None) -> str:
 
 
 def resolve_backup_dir(request: Request) -> Path:
-    db_path = Path(request.app.state.db_path)
-    infra = request.app.state.infra_config
-    if db_path.resolve() == infra.resolve_db_path().resolve():
-        return infra.resolve_backup_dir()
-    return db_path.parent / "backups"
+    return resolve_trusted_backup_dir(request.app.state.db_path, request.app.state.infra_config)
 
 
 def prevalidate_backup_file(

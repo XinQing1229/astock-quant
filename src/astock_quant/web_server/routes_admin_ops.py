@@ -8,7 +8,10 @@ from sse_starlette.sse import EventSourceResponse
 
 from astock_quant.jobs.registry import JobType, resolve_job_spec
 from astock_quant.models import AsyncJobRecord, DataQualityReport, JobStatus
-from astock_quant.storage.maintenance import restore_database_from_backup
+from astock_quant.storage.maintenance import (
+    restore_database_from_backup,
+    validate_backup_dest_path,
+)
 from astock_quant.core.time_utils import CN_TZ
 from astock_quant.web_server.common import (
     get_job_or_404,
@@ -114,6 +117,7 @@ def restore_admin_database(
             backup_path,
             safety_backup_dir=backup_dir,
             require_schema_compatible=True,
+            allowed_dir=backup_dir,
         )
         return DataRestoreResponse(**res, mode="inline")
     except (ValueError, FileNotFoundError) as exc:
@@ -152,6 +156,13 @@ def submit_admin_job(
         if not backup_path:
             raise HTTPException(status_code=400, detail="恢复任务缺少 backup_path 参数")
         prevalidate_backup_file(backup_path, allowed_dir=resolve_backup_dir(request))
+    elif spec.canonical_type == JobType.DATA_BACKUP:
+        dest_raw = (body.payload or {}).get("dest_path")
+        if dest_raw is not None and str(dest_raw).strip():
+            try:
+                validate_backup_dest_path(str(dest_raw), allowed_dir=resolve_backup_dir(request))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     queue = open_queue(request)
     job, created = queue.enqueue(

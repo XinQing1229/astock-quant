@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 from pathlib import Path
 
 import pandas as pd
 
 from astock_quant.core.time_utils import now_cn, now_cn_iso
+
+logger = logging.getLogger(__name__)
 
 LEDGER_BACKUP_TABLES: tuple[str, ...] = (
     "accounts",
@@ -276,8 +279,8 @@ class OpsBackupRepoMixin:
             for writer in pq_writers.values():
                 try:
                     writer.close()  # type: ignore[union-attr]
-                except Exception:
-                    pass
+                except (OSError, ValueError, RuntimeError) as exc:
+                    logger.warning("Failed to close Parquet writer cleanly: %s", exc)
 
         if total_rows == 0 and not per_symbol:
             empty_df = pd.DataFrame(columns=list(self._ALL_BAR_COLUMNS))

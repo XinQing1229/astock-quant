@@ -425,7 +425,7 @@ def test_supervisor_cold_maintenance_clock_jump_and_job_registry(admin_client, t
     assert get_default_lock_class("run_backtest") == JobLockClass.CPU_READONLY
 
     # 2. Managed worker must skip MAINTENANCE_EXCLUSIVE jobs
-    bk_file = svc.backup_database(dest_path=tmp_path / "sup_bk.db")
+    bk_file = svc.backup_database(dest_path=tmp_path / "backups" / "sup_bk.db")
     j_bad, _ = queue.enqueue("data_restore", payload={"backup_path": str(tmp_path / "missing.db")})
     managed_worker = JobWorker(
         ops_db_path=ops_db_path,

@@ -49,6 +49,9 @@ def create_app(
             db_inst = getattr(application.state, "db", None)
             if db_inst is not None and hasattr(db_inst, "close"):
                 db_inst.close()
+            jq_inst = getattr(application.state, "job_queue", None)
+            if jq_inst is not None and hasattr(jq_inst, "close"):
+                jq_inst.close()
 
     app = FastAPI(
         title="AStock Quant Local API",
@@ -69,6 +72,7 @@ def create_app(
     app.state.job_queue = JobQueue(
         eff_ops_path,
         busy_timeout_ms=cfg.database.busy_timeout_ms,
+        pool_read_conns=True,
     )
 
     # Strict local-only CORS for Vite dev server
@@ -126,7 +130,14 @@ def create_app(
         _ = full_path
         index_file = app.state.frontend_dist_dir / "index.html"
         if index_file.exists():
-            return FileResponse(str(index_file))
+            return FileResponse(
+                str(index_file),
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            )
         return HTMLResponse(
             status_code=200,
             content=(

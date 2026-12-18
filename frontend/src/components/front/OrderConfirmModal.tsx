@@ -179,12 +179,12 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
       testId="order-confirm-modal"
       ariaLabelledBy={titleId}
     >
-      <div className="flex items-center justify-between bg-slate-800 px-5 py-4 text-white">
+      <div className="flex items-center justify-between border-b border-[#e5e7eb] bg-white px-5 py-4 text-[#111317]">
         <div>
-          <div className="text-xs font-bold uppercase tracking-wider opacity-90">
+          <div className="font-mono text-[11px] text-[#646a73]">
             PAPER 模拟盘账本 · {versionTag}
           </div>
-          <h3 id={titleId} className="mt-0.5 text-lg font-bold">
+          <h3 id={titleId} className="mt-0.5 text-base font-semibold tracking-tight">
             {isSkipMode
               ? `跳过${isBuy ? "买入" : "卖出"}建议`
               : isBuy
@@ -196,15 +196,15 @@ const OrderConfirmModalInner: React.FC<OrderConfirmModalInnerProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="cursor-pointer rounded-lg p-1 hover:bg-white/15"
+          className="cursor-pointer rounded-md p-1 text-[#646a73] transition hover:bg-[#f7f7f8] hover:text-[#111317]"
           aria-label="关闭弹窗"
         >
-          <X className="h-5 w-5" />
+          <X className="h-4 w-4" />
         </button>
       </div>
 
       <div className="space-y-4 p-5">
-        <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-xs">
+        <div className="grid grid-cols-3 gap-2 rounded-md border border-[#e5e7eb] bg-[#f7f7f8] p-3 text-xs">
           <div>
             <div className="text-slate-500">建议总股数</div>
             <div className="mt-0.5 font-semibold text-slate-900">{order.suggested_shares} 股</div>

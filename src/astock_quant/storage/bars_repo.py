@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -18,6 +19,8 @@ from astock_quant.models import (
     IntradaySnapshot,
     WatchlistItem,
 )
+
+logger = logging.getLogger(__name__)
 
 _SIDECAR_BUILD_LOCK = threading.Lock()
 _SIDECAR_MIN_DB_BYTES = 5_000_000
@@ -716,8 +719,8 @@ class MarketBarsRepoMixin:
         def _bg_build() -> None:
             try:
                 self._ensure_bars_sidecar(rev)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Background bars sidecar build failed (rev=%s): %s", rev, exc)
 
         threading.Thread(target=_bg_build, name="bars-sidecar-warm", daemon=True).start()
         return True

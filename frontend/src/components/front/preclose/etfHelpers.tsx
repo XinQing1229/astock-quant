@@ -17,32 +17,30 @@ export function renderEtfEngineAndPremiumCell(
   const isSat = resolvedType === "satellite";
   const engine = engineLabel || "ETF";
   const badgeClass = isCore
-    ? "bg-indigo-50 text-indigo-700 ring-indigo-200/80"
-    : isSat
-      ? "bg-sky-50 text-sky-700 ring-sky-200/80"
-      : "bg-slate-100 text-slate-600 ring-slate-200";
+    ? "border-[#d1d5db] bg-[#f3f4f6] text-[#111317]"
+    : "border-[#e5e7eb] bg-[#f7f7f8] text-[#4b525c]";
   const weightText = targetWeight !== undefined ? formatPct(targetWeight) : "—";
   const hasPrem = typeof premiumRate === "number" && Number.isFinite(premiumRate);
   const premText = hasPrem ? formatPct(premiumRate, true) : "—";
   const premClass = !hasPrem
-    ? "text-slate-400"
+    ? "text-[#646a73]"
     : premiumRate > 0.08
       ? "font-semibold text-red-600"
       : premiumRate > 0.03
         ? "font-semibold text-amber-600"
-        : "text-slate-700";
+        : "text-[#111317]";
 
   return (
-    <div className="inline-flex items-center justify-end gap-1.5 font-mono text-[11px]">
+    <div className="engine-cell font-mono">
       <span
-        className={`inline-flex items-center rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ring-1 ring-inset ${badgeClass}`}
+        className={`engine-slot-tag rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold tracking-[0.01em] ${badgeClass}`}
       >
         {isCore ? "Core" : isSat ? "Sat" : engine}
       </span>
-      <span className="text-slate-700">{weightText}</span>
-      <span className="text-slate-300">/</span>
+      <span className="engine-slot-weight text-[#111317]">{weightText}</span>
+      <span className="text-[#d1d5db]">/</span>
       <span
-        className={premClass}
+        className={`engine-slot-prem ${premClass}`}
         title={hasPrem ? `QDII 实时溢价率 ${premText}` : "非 QDII 或暂无溢价数据"}
       >
         {premText}

@@ -5,7 +5,7 @@ interface AppHeaderProps {
   testId?: string;
   workspace: "front" | "admin";
   frontTo?: string;
-  badge: React.ReactNode;
+  badge?: React.ReactNode;
   versionSlot?: React.ReactNode;
   centerSlot?: React.ReactNode;
   rightSlot?: React.ReactNode;
@@ -22,28 +22,43 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   rightSlot,
   subNav,
 }) => {
-  const bgClass = "bg-slate-800 text-slate-100";
-
   return (
-    <header data-testid={testId} className={`sticky top-0 z-30 shadow-sm ${bgClass}`}>
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
+    <header
+      data-testid={testId}
+      className="sticky top-0 z-40 border-b border-[#e5e7eb] bg-white/95 text-[#111317] backdrop-blur-xs"
+    >
+      <div className="mx-auto flex min-h-[52px] max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-2">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="inline-flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="inline-flex h-5 w-5 items-center justify-center rounded bg-[#111317] font-mono text-[11px] font-semibold text-white"
+            >
+              A
+            </span>
+            <span className="text-sm font-semibold tracking-tight text-[#111317]">
+              AStock Quant
+            </span>
+          </div>
+
+          <span className="hidden h-4 w-px bg-[#e5e7eb] sm:inline-block" aria-hidden="true" />
+
+          {centerSlot}
           {badge}
-          <span className="text-base font-semibold tracking-tight text-white">AStock Quant</span>
           {versionSlot}
         </div>
 
-        {centerSlot}
-
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {rightSlot}
-          <WorkspaceSwitcher current={workspace} variant="dark" frontTo={frontTo} />
+          <WorkspaceSwitcher current={workspace} variant="light" frontTo={frontTo} />
         </div>
       </div>
 
       {subNav && (
-        <nav className="border-t border-white/10 bg-slate-900/50">
-          <div className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-4 py-1.5">{subNav}</div>
+        <nav className="border-t border-[#eff0f3] bg-[#f7f7f8]">
+          <div className="mx-auto flex max-w-7xl items-center gap-1 overflow-x-auto px-6 py-1.5">
+            {subNav}
+          </div>
         </nav>
       )}
     </header>

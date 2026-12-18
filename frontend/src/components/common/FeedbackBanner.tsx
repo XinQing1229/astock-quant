@@ -27,10 +27,10 @@ export const FeedbackBanner: React.FC<FeedbackBannerProps> = ({ feedback, onDism
     <div
       role="status"
       aria-live={isOk ? "polite" : "assertive"}
-      className={`fixed right-4 top-16 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-4 py-3 text-xs shadow-lg backdrop-blur-xs ${
+      className={`fixed right-5 top-16 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-4 py-3 text-xs shadow-[0_10px_28px_-8px_rgba(17,19,23,0.12)] backdrop-blur-xs ${
         isOk
-          ? "border-emerald-200 border-l-2 border-l-emerald-600 bg-white/95 text-emerald-900"
-          : "border-red-200 border-l-2 border-l-red-600 bg-red-50/95 text-red-900"
+          ? "border-[#e5e7eb] bg-white/95 text-[#111317]"
+          : "border-red-200 bg-red-50/95 text-red-900"
       }`}
     >
       {isOk ? (

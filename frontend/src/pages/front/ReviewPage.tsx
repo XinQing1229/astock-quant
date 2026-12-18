@@ -62,7 +62,7 @@ export const ReviewPage: React.FC = () => {
     (isBehindPreclose || isGeneratedOnLaterDay) && data?.as_of_date ? (
       <section
         data-testid="review-stale-date-banner"
-        className="flex items-start gap-2 rounded-md border border-amber-200/90 border-l-2 border-l-amber-500 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900"
+        className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900"
       >
         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
         <div>
@@ -92,38 +92,18 @@ export const ReviewPage: React.FC = () => {
       topNotice={staleNotice}
     >
       {/* Page Header — directly on canvas */}
-      <section className="border-b border-slate-200/90 pb-4">
-        <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-          盘后复盘（15:35+）· 盈亏归因与次日观察价
-        </h1>
-        <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
-          <span>
-            复盘行情截至{" "}
-            <strong className="font-mono font-medium text-slate-800">
-              {data?.as_of_date || "-"}
-            </strong>
+      <section className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e7eb] pb-4">
+        <div className="flex flex-wrap items-baseline gap-3">
+          <h1 className="text-lg font-semibold tracking-tight text-[#111317]">盘后复盘</h1>
+          <span className="font-mono text-xs text-[#646a73]">
+            {data?.as_of_date || "-"}
+            {delta?.prev_report_date ? ` vs ${delta.prev_report_date}` : ""}
           </span>
-          <span className="text-slate-300">/</span>
-          <span>
-            对比上日{" "}
-            <span className="font-mono text-slate-700">{delta?.prev_report_date || "-"}</span>
-          </span>
-          {data?.generated_at && (
-            <>
-              <span className="text-slate-300">/</span>
-              <span>
-                报告生成于{" "}
-                <span className="font-mono text-slate-700">
-                  {data.generated_at.slice(0, 19).replace("T", " ")}
-                </span>
-              </span>
-            </>
-          )}
-        </p>
+        </div>
       </section>
 
       {ddGuard && ddGuard.active_level && ddGuard.active_level !== "NORMAL" && (
-        <section className="rounded-md border border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+        <section className="rounded-md border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
           <strong>回撤风控护栏 ({String(ddGuard.active_level)})：</strong>
           {String(ddGuard.message || "")}
         </section>
@@ -143,7 +123,7 @@ export const ReviewPage: React.FC = () => {
 
       {data && (
         <div
-          className={`space-y-4 transition-opacity ${
+          className={`space-y-7 transition-opacity ${
             isPlaceholderData ? "opacity-65" : "opacity-100"
           }`}
         >

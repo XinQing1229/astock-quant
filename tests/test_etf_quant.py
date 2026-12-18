@@ -639,3 +639,87 @@ def test_real_db_v17_passes_all_gates_and_beats_v16() -> None:
     assert gate17.passed, f"v1.7 failed gates: {gate17.checks}"
     assert res17.full_metrics.sharpe > res16.full_metrics.sharpe
     assert res17.full_metrics.max_drawdown < res16.full_metrics.max_drawdown
+
+
+def test_v18_satvol_no_lookahead_and_vol_scaling_bounds() -> None:
+    from etf_quant.engines import create_etf_combiner, list_etf_engine_versions
+
+    versions = list_etf_engine_versions()
+    assert "v1.8-satvol" in versions and "v1.7" in versions
+
+    cfg, bundle = _make_synthetic_bundle(n_days=220, seed=29)
+    cfg.meta.engine_version = "v1.8-satvol"
+    comb = create_etf_combiner(cfg)
+    assert comb.__class__.__name__ == "EwmaYzSatVolDualEngineCombiner"
+
+    check_idx = 160
+    dec_orig = comb.step(bundle, check_idx, force=True)
+    # Scaling never leverages above 1.0
+    assert sum(dec_orig.satellite_decision.weights.values()) <= 1.0 + 1e-9
+    for sc in dec_orig.satellite_decision.diagnostics.get("sat_vol_scales", {}).values():
+        assert 0.0 < float(sc) <= 1.0
+
+    # Strict no-lookahead check
+    mod_close = bundle.adj_close.copy()
+    mod_high = bundle.adj_high.copy()
+    mod_low = bundle.adj_low.copy()
+    mod_close.iloc[check_idx + 1 :] *= 2.5
+    mod_high.iloc[check_idx + 1 :] *= 2.8
+    mod_low.iloc[check_idx + 1 :] *= 0.4
+    mod_bundle = MarketDataBundle(
+        adj_close=mod_close,
+        adj_high=mod_high,
+        adj_low=mod_low,
+        raw_open=bundle.raw_open,
+        raw_close=bundle.raw_close,
+        amount=bundle.amount,
+        is_suspended=bundle.is_suspended,
+    )
+    comb.reset()
+    dec_mod = comb.step(mod_bundle, check_idx, force=True)
+    assert dec_orig.target_weights == pytest.approx(dec_mod.target_weights, abs=1e-12)
+
+
+@pytest.mark.skipif(not Path("data/quant.db").exists(), reason="Local quant.db not present")
+def test_real_db_v18_satvol_passes_all_gates_and_beats_v17() -> None:
+    from copy import deepcopy
+
+    cfg_v17 = load_etf_config()
+    data = load_etf_data_from_sqlite(
+        cfg_v17.meta.db_path,
+        codes=cfg_v17.all_required_codes(),
+        start_date=cfg_v17.meta.start_date,
+    )
+    cfg_v18 = deepcopy(cfg_v17)
+    cfg_v18.meta.engine_version = "v1.8-satvol"
+
+    res17 = run_backtest(cfg_v17, data)
+    res18 = run_backtest(cfg_v18, data)
+    cfg_v18_stress = deepcopy(cfg_v18)
+    cfg_v18_stress.execution.slippage_rate = 0.0010
+    res18_stress = run_backtest(cfg_v18_stress, data)
+
+    gate18 = evaluate_gates(res18, stress_result=res18_stress)
+    assert gate18.passed, f"v1.8-satvol failed gates: {gate18.checks}"
+    assert res18.full_metrics.sharpe > res17.full_metrics.sharpe
+    assert res18.full_metrics.max_drawdown < res17.full_metrics.max_drawdown
+    assert res18.oos_metrics is not None and res17.oos_metrics is not None
+    assert res18.oos_metrics.sharpe > res17.oos_metrics.sharpe
+
+
+def test_v18_satvol_repeat_same_day_hold_does_not_double_scale() -> None:
+    from etf_quant.engines import create_etf_combiner
+
+    cfg, bundle = _make_synthetic_bundle(n_days=220, seed=29)
+    cfg.meta.engine_version = "v1.8-satvol"
+    cfg.satellite.rebalance_freq = "every_2d"
+    comb = create_etf_combiner(cfg)
+
+    check_idx = 160
+    dec1 = comb.sat_engine.compute_target_weights(bundle, check_idx, force=False)
+    assert dec1.weights
+    # Calling again on the exact same date_idx hits hold_every_2d short-circuit; must NOT double-scale
+    dec2 = comb.sat_engine.compute_target_weights(bundle, check_idx, force=False)
+    assert dec2.reason == "hold_every_2d"
+    assert dec2.rebalanced is False
+    assert dec2.weights == pytest.approx(dec1.weights, abs=1e-12)

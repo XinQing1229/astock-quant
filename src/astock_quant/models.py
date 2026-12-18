@@ -1379,10 +1379,13 @@ class FrontDecisionDTO(BaseModel):
     version_tag: str = ""
     content_hash: str = ""
     has_newer_release: bool = False
+    start_date: str = ""
     as_of_date: str = ""
     generated_at: str = ""
     age_seconds: int = 0
     is_intraday_preview: bool = False
+    needs_refresh: bool = False
+    refresh_reason: str | None = None
     account_summary: dict[str, Any] = Field(default_factory=dict)
     market_regime: dict[str, Any] = Field(default_factory=dict)
     dd_guard: dict[str, Any] | None = None
@@ -1390,6 +1393,7 @@ class FrontDecisionDTO(BaseModel):
     actionable_orders: list[dict[str, Any]] = Field(default_factory=list)
     holdings: list[dict[str, Any]] = Field(default_factory=list)
     top_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    etf_pool_overview: dict[str, Any] | None = None
     review_delta: dict[str, Any] | None = None
     daily_pnl_breakdown: dict[str, Any] | None = None
     conditional_orders: list[ConditionalOrderSpec] = Field(default_factory=list)

@@ -39,6 +39,35 @@ _pid_is_alive = pid_is_alive
 _REQUIRED_QUANT_TABLES = {"instruments", "daily_bars"}
 
 
+def resolve_trusted_backup_dir(db_path: Path | str, infra_config: Any) -> Path:
+    """Return the canonical trusted backup directory for `db_path`."""
+    if Path(db_path).resolve() == infra_config.resolve_db_path().resolve():
+        return infra_config.resolve_backup_dir()
+    return Path(db_path).parent / "backups"
+
+
+def validate_backup_dest_path(
+    dest_path: Path | str,
+    *,
+    allowed_dir: Path | str,
+) -> Path:
+    """Validate that a backup destination is a file path strictly inside `allowed_dir`."""
+    raw = str(dest_path or "").strip()
+    if not raw:
+        raise ValueError("备份目标路径不能为空")
+    allowed = Path(allowed_dir).resolve()
+    resolved_dest = Path(raw).resolve()
+    if not resolved_dest.is_relative_to(allowed):
+        raise ValueError(
+            f"安全限制：备份目标路径必须位于受信任的备份目录内 ({allowed})，拒绝路径: {raw}"
+        )
+    if resolved_dest == allowed or resolved_dest.is_dir():
+        raise ValueError(
+            f"安全限制：备份目标路径必须指向具体文件而非目录，拒绝路径: {raw}"
+        )
+    return resolved_dest
+
+
 def validate_backup_file(
     backup_path: Path | str,
     *,
@@ -91,22 +120,15 @@ def validate_backup_file(
     return resolved_backup
 
 
-def _is_stale_lock_payload(lock_path: Path, default_ttl_sec: int) -> bool:
+def _read_lock_holder_summary(lock_path: Path) -> str:
     try:
         raw = lock_path.read_text(encoding="utf-8").strip()
         if not raw:
-            return False
+            return ""
         data = json.loads(raw)
-        pid = int(data.get("pid", 0))
-        acquired_at = float(data.get("acquired_at", 0.0))
-        ttl_sec = int(data.get("ttl_sec", default_ttl_sec))
-        if pid > 0 and not _pid_is_alive(pid):
-            return True
-        if acquired_at > 0 and (time.time() - acquired_at) > max(30, ttl_sec):
-            return True
-    except Exception:
-        return False
-    return False
+        return f"pid={data.get('pid')}, acquired_at={data.get('acquired_at')}"
+    except (OSError, ValueError, TypeError):
+        return ""
 
 
 @contextmanager
@@ -160,17 +182,11 @@ def acquire_maintenance_lock(
                 acquired = True
                 break
             except BlockingIOError:
-                if exclusive and _is_stale_lock_payload(lock_path, ttl_sec):
-                    try:
-                        lock_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    fh.close()
-                    fh = lock_path.open("a+", encoding="utf-8")
-                    continue
                 if time.monotonic() >= deadline:
+                    holder = _read_lock_holder_summary(lock_path)
+                    suffix = f" ({holder})" if holder else ""
                     raise TimeoutError(
-                        f"无法在 {timeout_sec:.1f}s 内获取维护锁 ({'EX' if exclusive else 'SH'}): {lock_path}"
+                        f"无法在 {timeout_sec:.1f}s 内获取维护锁 ({'EX' if exclusive else 'SH'}): {lock_path}{suffix}"
                     )
                 time.sleep(0.05)
 
@@ -253,6 +269,7 @@ def restore_database_from_backup(
     *,
     safety_backup_dir: Path | str | None = None,
     require_schema_compatible: bool = True,
+    allowed_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Verify backup integrity & schema, save WAL-safe pre-restore copy, and restore via SQLite backup API."""
     from astock_quant.storage.db import clear_verified_schema_cache
@@ -261,6 +278,7 @@ def restore_database_from_backup(
     backup = validate_backup_file(
         backup_path,
         require_schema_compatible=require_schema_compatible,
+        allowed_dir=allowed_dir,
     )
 
     with acquire_maintenance_lock(target, exclusive=True):

@@ -138,20 +138,13 @@ export const SymbolLookupPage: React.FC = () => {
       pendingCorporateActions={headerMeta?.pending_corporate_actions}
     >
       {/* Compact Header & Search Toolbar — directly on canvas */}
-      <section className="space-y-3 border-b border-slate-200/90 pb-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-              {isEtfRotation ? "ETF 诊断" : "个股查询"}
-            </h1>
-            <span className="text-xs text-slate-500">
-              {isEtfRotation
-                ? "评分、参考限价、目标仓位与多维因子拆解"
-                : "评分、建议限价、风控止损位与多维因子拆解"}
-            </span>
-          </div>
+      <section className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5e7eb] pb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-lg font-semibold tracking-tight text-[#111317]">
+            {isEtfRotation ? "ETF 诊断" : "个股查询"}
+          </h1>
           {!isEtfRotation && (
-            <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs font-medium">
+            <div className="inline-flex rounded-md border border-[#eff0f3] bg-[#f7f7f8] p-0.5 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => {
@@ -160,8 +153,8 @@ export const SymbolLookupPage: React.FC = () => {
                 }}
                 className={`cursor-pointer rounded px-2.5 py-1 transition ${
                   mode === "preclose"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-white font-semibold text-[#111317] shadow-[0_1px_2px_rgba(17,19,23,0.06)]"
+                    : "text-[#4b525c] hover:text-[#111317]"
                 }`}
               >
                 14:30 尾盘口径
@@ -174,8 +167,8 @@ export const SymbolLookupPage: React.FC = () => {
                 }}
                 className={`cursor-pointer rounded px-2.5 py-1 transition ${
                   mode === "review"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-white font-semibold text-[#111317] shadow-[0_1px_2px_rgba(17,19,23,0.06)]"
+                    : "text-[#4b525c] hover:text-[#111317]"
                 }`}
               >
                 盘后复盘口径
@@ -184,26 +177,22 @@ export const SymbolLookupPage: React.FC = () => {
           )}
         </div>
 
-        <form onSubmit={handleSubmitSearch} className="flex flex-wrap gap-2">
-          <div className="relative min-w-[240px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+        <form onSubmit={handleSubmitSearch} className="flex w-full max-w-md items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#646a73]" />
             <input
               type="text"
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
-              placeholder={
-                isEtfRotation
-                  ? "输入 ETF 代码或名称（例如：510880 / 红利ETF / 标普500）"
-                  : "输入代码、名称或行业（例如：601595 / 上海电影 / 银行）"
-              }
+              placeholder={isEtfRotation ? "搜索 ETF 代码或名称" : "搜索股票代码、名称或行业"}
               data-testid="symbol-lookup-input"
-              className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+              className="h-8.5 w-full rounded-md border border-[#e5e7eb] bg-white pl-9 pr-3 text-xs text-[#111317] placeholder:text-[#727882] transition hover:border-[#d1d5db] focus:border-[#111317] focus:outline-none"
             />
           </div>
           <button
             type="submit"
             data-testid="symbol-lookup-submit"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-slate-800"
+            className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[#111317] px-3.5 text-xs font-medium text-white transition hover:bg-[#262a33]"
           >
             <Search className="h-3.5 w-3.5" />
             {isEtfRotation ? "查询 ETF" : "查询个股"}
@@ -211,7 +200,7 @@ export const SymbolLookupPage: React.FC = () => {
         </form>
       </section>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <SymbolSearchList
           queryInput={queryInput}
           candidates={candidates}
@@ -249,7 +238,7 @@ export const SymbolLookupPage: React.FC = () => {
           {selectedCode && detailQuery.error && (
             <div
               data-testid="lookup-error"
-              className="flex items-start gap-2.5 rounded-lg border border-red-200 border-l-2 border-l-red-600 bg-red-50/80 p-4 text-xs text-red-800"
+              className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50/70 p-4 text-xs text-red-800"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
               <div>

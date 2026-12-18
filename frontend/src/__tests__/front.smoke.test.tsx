@@ -86,7 +86,7 @@ describe("Front-Desk P1 Smoke Tests", () => {
     );
 
     expect(screen.getByTestId("account-badge")).toHaveTextContent("PAPER 模拟盘");
-    expect(screen.getByTestId("front-header").className).toContain("bg-slate-800");
+    expect(screen.getByTestId("front-header").className).toContain("bg-white/95");
     expect(screen.getByTestId("pending-ca-banner")).toBeInTheDocument();
 
     rerender(
@@ -97,7 +97,7 @@ describe("Front-Desk P1 Smoke Tests", () => {
       )
     );
     expect(screen.getByTestId("account-badge")).toHaveTextContent("PAPER 模拟盘");
-    expect(screen.getByTestId("front-header").className).toContain("bg-slate-800");
+    expect(screen.getByTestId("front-header").className).toContain("bg-white/95");
     expect(screen.getByTestId("release-version-badge")).toHaveTextContent("v2");
   });
 

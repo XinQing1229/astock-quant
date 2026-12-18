@@ -41,7 +41,7 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
   const drawerContent = (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
-        className="fixed inset-0 bg-slate-900/25 transition-opacity"
+        className="fixed inset-0 bg-[#111317]/28 transition-opacity"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -52,20 +52,22 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={data?.name ? `${data.name} 标的诊断详情` : "标的诊断详情"}
-        className="relative z-10 h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col focus:outline-none"
+        className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-[#e5e7eb] bg-white shadow-[0_18px_44px_-14px_rgba(17,19,23,0.16)] focus:outline-none"
       >
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div className="flex items-center justify-between border-b border-[#e5e7eb] bg-white px-5 py-4">
           <div>
-            <div className="text-xs text-slate-500 font-mono">{code}</div>
-            <h3 className="text-base font-bold text-slate-900">{data?.name || "标的诊断详情"}</h3>
+            <div className="font-mono text-[11px] text-[#646a73]">{code}</div>
+            <h3 className="mt-0.5 text-base font-semibold tracking-tight text-[#111317]">
+              {data?.name || "标的诊断详情"}
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-600 cursor-pointer"
+            className="cursor-pointer rounded-md p-1.5 text-[#646a73] transition hover:bg-[#f7f7f8] hover:text-[#111317]"
             aria-label="关闭详情"
           >
-            <X className="w-5 h-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
@@ -117,22 +119,21 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
               </div>
 
               {data.suggested_limit_price != null && (
-                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-1.5">
+                <div className="space-y-1.5 border-y border-[#e5e7eb] py-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-sky-900">建议限价</span>
-                    <span className="text-lg font-bold font-mono text-sky-900">
+                    <span className="text-xs text-[#646a73]">建议限价</span>
+                    <span className="font-mono text-base font-semibold text-[#111317]">
                       ¥{formatPrice(data.suggested_limit_price)}
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-800">
-                    <span>{data.limit_price_note || "参考最新价估算"}</span>
-                    {(data.buy_limit_price != null || data.sell_limit_price != null) && (
-                      <span className="font-mono">
-                        买 {formatPrice(data.buy_limit_price)} / 卖{" "}
-                        {formatPrice(data.sell_limit_price)}
+                  {(data.buy_limit_price != null || data.sell_limit_price != null) && (
+                    <div className="flex items-center justify-between text-xs text-[#646a73]">
+                      <span>买 / 卖限价</span>
+                      <span className="font-mono text-[#111317]">
+                        {formatPrice(data.buy_limit_price)} / {formatPrice(data.sell_limit_price)}
                       </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -217,23 +218,26 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
               )}
 
               {data.component_scores && Object.keys(data.component_scores).length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="font-semibold text-slate-800">
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-semibold text-[#111317]">
                     {Object.keys(data.component_scores).length} 维因子贡献分
                   </h4>
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     {Object.entries(data.component_scores).map(([k, v]) => (
-                      <div key={k} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="text-slate-600">{FACTOR_LABELS[k] || k}</span>
-                          <span className="font-mono font-semibold">{Number(v).toFixed(1)}</span>
-                        </div>
-                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        key={k}
+                        className="grid grid-cols-[96px_1fr_40px] items-center gap-3 text-xs"
+                      >
+                        <span className="truncate text-[#4b525c]">{FACTOR_LABELS[k] || k}</span>
+                        <div className="h-[5px] overflow-hidden rounded-full bg-[#eceef1]">
                           <div
-                            className="h-full rounded-full bg-slate-700"
+                            className="h-full rounded-full bg-[#111317]"
                             style={{ width: `${Math.max(0, Math.min(100, Number(v)))}%` }}
                           />
                         </div>
+                        <span className="text-right font-mono font-semibold text-[#111317]">
+                          {Number(v).toFixed(1)}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -268,14 +272,14 @@ export const SymbolDetailDrawer: React.FC<SymbolDetailDrawerProps> = ({
           )}
         </div>
 
-        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+        <div className="flex items-center justify-between border-t border-[#e5e7eb] bg-white px-5 py-3.5">
           <Link
             to={`/admin/diagnostics?code=${encodeURIComponent(code)}&account=${account}`}
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-900 transition"
+            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-[#111317] px-3 text-xs font-medium text-white transition hover:bg-[#262a33]"
           >
-            <LineChart className="w-4 h-4" />
-            前往诊断工作台查看完整 K 线与技术指标 →
+            <LineChart className="h-3.5 w-3.5" />
+            前往诊断工作台查看完整 K 线 →
           </Link>
         </div>
       </div>

@@ -508,8 +508,8 @@ def export_config_json_schema() -> dict[str, Any]:
 
             if "etf_engine_version" in props:
                 props["etf_engine_version"]["enum"] = list_etf_engine_versions()
-        except Exception:
-            pass
+        except (ImportError, AttributeError, ValueError, TypeError) as exc:
+            logger.debug("Skipped dynamic etf_engine_version schema enum enrichment: %s", exc)
         try:
             from etf_quant.config import load_etf_config
 

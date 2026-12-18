@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
@@ -21,6 +22,8 @@ from astock_quant.storage.signal_repo import (
     _decode_signal_payload,
     _encode_signal_payload,
 )
+
+logger = logging.getLogger(__name__)
 
 _VALID_SYNCHRONOUS = {"OFF", "NORMAL", "FULL", "EXTRA"}
 _SCHEMA_CACHE_LOCK = threading.Lock()
@@ -82,14 +85,21 @@ class QuantDB(
         self._read_local = threading.local()
         self._pooled_conns_lock = threading.Lock()
         self._pooled_conns: set[sqlite3.Connection] = set()
+        self._pool_epoch = 0
         self._init_schema()
 
-    def _open_raw_connection(self, isolation_level: str | None = "") -> sqlite3.Connection:
+    def _open_raw_connection(
+        self,
+        isolation_level: str | None = "",
+        *,
+        check_same_thread: bool = True,
+    ) -> sqlite3.Connection:
         timeout_sec = max(5.0, self.busy_timeout_ms / 1000.0)
         conn = sqlite3.connect(
             self.db_path,
             timeout=timeout_sec,
             isolation_level=isolation_level,
+            check_same_thread=check_same_thread,
         )
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms};")
@@ -112,22 +122,23 @@ class QuantDB(
                 self._pooled_conns.discard(conn)
             try:
                 conn.close()
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as exc:
+                logger.debug("Failed to close thread quant.db read connection: %s", exc)
             self._read_local.conn = None
-            self._read_local.epoch = -1
+            self._read_local.epoch = (-1, -1)
 
     def close(self) -> None:
         """Close all pooled read-only connections opened by this QuantDB instance."""
         self.close_thread_read_conn()
         with self._pooled_conns_lock:
+            self._pool_epoch += 1
             conns = list(self._pooled_conns)
             self._pooled_conns.clear()
         for conn in conns:
             try:
                 conn.close()
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as exc:
+                logger.debug("Failed to close pooled quant.db read connection: %s", exc)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -196,9 +207,11 @@ class QuantDB(
                 conn.close()
             return
 
-        cur_epoch = _get_read_conn_epoch(self._resolved_path)
+        with self._pooled_conns_lock:
+            local_epoch = self._pool_epoch
+        cur_epoch = (_get_read_conn_epoch(self._resolved_path), local_epoch)
         conn: sqlite3.Connection | None = getattr(self._read_local, "conn", None)
-        cached_epoch: int = getattr(self._read_local, "epoch", -1)
+        cached_epoch = getattr(self._read_local, "epoch", (-1, -1))
         if conn is None or cached_epoch != cur_epoch:
             if conn is not None:
                 with self._pooled_conns_lock:
@@ -207,12 +220,15 @@ class QuantDB(
                     conn.close()
                 except sqlite3.Error:
                     pass
-            conn = self._open_raw_connection(isolation_level=None)
+            # Pooled connections are confined to one thread via threading.local() during
+            # active use; check_same_thread=False allows close() to reclaim them on teardown.
+            conn = self._open_raw_connection(isolation_level=None, check_same_thread=False)
             conn.execute("PRAGMA query_only=ON;")
             with self._pooled_conns_lock:
+                local_epoch = self._pool_epoch
                 self._pooled_conns.add(conn)
             self._read_local.conn = conn
-            self._read_local.epoch = cur_epoch
+            self._read_local.epoch = (_get_read_conn_epoch(self._resolved_path), local_epoch)
 
         try:
             yield conn

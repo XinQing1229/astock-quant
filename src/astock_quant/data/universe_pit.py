@@ -246,8 +246,8 @@ def backfill_universe_snapshots_to_db(
         if shared_bs is not None:
             try:
                 shared_bs.logout()
-            except Exception:
-                pass
+            except (OSError, RuntimeError, AttributeError) as exc:
+                logger.debug("BaoStock logout cleanup failed: %s", exc)
 
     return {
         "universe_name": uni_label,

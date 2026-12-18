@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ from astock_quant.models import (
     StrategyLineSummary,
     WatchlistItem,
 )
+
+logger = logging.getLogger(__name__)
 
 _VERSION_NUM_RE = re.compile(r"^v(\d+)$")
 
@@ -604,8 +607,8 @@ class ReleaseRepository:
             items = json.loads(raw)
             if isinstance(items, list):
                 return {str(x).strip() for x in items if str(x).strip()}
-        except Exception:
-            pass
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            logger.warning("Ignoring malformed deleted_strategy_keys meta: %s", exc)
         return set()
 
     def delete_strategy_line(self, strategy_key: str) -> dict[str, int]:

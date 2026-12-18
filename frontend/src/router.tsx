@@ -1,36 +1,37 @@
-import React, { Suspense, lazy } from "react";
+import React, { Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { PreclosePage } from "./pages/front/PreclosePage";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
+import { lazyWithRetry } from "./lib/lazyRetry";
 
-const ReviewPage = lazy(() =>
+const ReviewPage = lazyWithRetry(() =>
   import("./pages/front/ReviewPage").then((m) => ({ default: m.ReviewPage }))
 );
-const SymbolLookupPage = lazy(() =>
+const SymbolLookupPage = lazyWithRetry(() =>
   import("./pages/front/SymbolLookupPage").then((m) => ({
     default: m.SymbolLookupPage,
   }))
 );
 
-const AdminLayout = lazy(() =>
+const AdminLayout = lazyWithRetry(() =>
   import("./components/admin/AdminLayout").then((m) => ({ default: m.AdminLayout }))
 );
-const ReleaseCenterPage = lazy(() =>
+const ReleaseCenterPage = lazyWithRetry(() =>
   import("./pages/admin/ReleaseCenterPage").then((m) => ({ default: m.ReleaseCenterPage }))
 );
-const UniversePage = lazy(() =>
+const UniversePage = lazyWithRetry(() =>
   import("./pages/admin/UniversePage").then((m) => ({ default: m.UniversePage }))
 );
-const OpsJobsPage = lazy(() =>
+const OpsJobsPage = lazyWithRetry(() =>
   import("./pages/admin/OpsJobsPage").then((m) => ({ default: m.OpsJobsPage }))
 );
-const LedgerPage = lazy(() =>
+const LedgerPage = lazyWithRetry(() =>
   import("./pages/admin/LedgerPage").then((m) => ({ default: m.LedgerPage }))
 );
-const DiagnosticsPage = lazy(() =>
+const DiagnosticsPage = lazyWithRetry(() =>
   import("./pages/admin/DiagnosticsPage").then((m) => ({ default: m.DiagnosticsPage }))
 );
-const ResearchLabPage = lazy(() =>
+const ResearchLabPage = lazyWithRetry(() =>
   import("./pages/admin/ResearchLabPage").then((m) => ({ default: m.ResearchLabPage }))
 );
 

@@ -353,3 +353,294 @@ def test_ml_alpha_dual_horizon_concurrent_determinism() -> None:
     assert out_a.retrain_dates == out_b.retrain_dates
     assert len(out_a.retrain_dates) >= 1
     assert "dual_h=5+10" in out_a.backend
+
+
+def test_job_registry_matches_handlers_and_runs_bias_audit(tmp_path: Path) -> None:
+    from astock_quant.jobs.handlers import JOB_HANDLERS, execute_job
+    from astock_quant.jobs.registry import JOB_SPECS, JobType
+    from astock_quant.models import AsyncJobRecord, WatchlistItem
+
+    assert set(JobType) == set(JOB_HANDLERS.keys())
+    assert {spec.canonical_type for spec in JOB_SPECS} == set(JOB_HANDLERS.keys())
+
+    db_path = tmp_path / "bias.db"
+    ops_db_path = tmp_path / "ops.db"
+    db = QuantDB(db_path)
+    try:
+        db.upsert_watchlist(
+            WatchlistItem(code="600519.SH", name="贵州茅台", asset_type=AssetType.STOCK, limit_pct=0.10)
+        )
+        db.upsert_bars(_make_daily_bars("600519.SH", n_days=80, start_price=100.0), source="test")
+        ReleaseRepository(db).bootstrap_initial_release()
+    finally:
+        db.close()
+
+    job = AsyncJobRecord(
+        job_id="j_bias_1",
+        job_type="bias_audit",
+        payload={"warmup_windows": [20, 40], "max_symbols": None, "atol": None, "rtol_warn": None},
+    )
+    res = execute_job(job, db_path=db_path, ops_db_path=ops_db_path, infra_config=AppConfig())
+    assert res["kind"] == "bias_audit"
+    assert res["lookahead"]["passed"] is True
+    assert res["warmup_symbol"] == "600519.SH"
+
+
+def test_maintenance_lock_does_not_unlink_held_inode(tmp_path: Path) -> None:
+    from astock_quant.storage.maintenance import acquire_maintenance_lock
+
+    db_path = tmp_path / "lock_test.db"
+    lock_path = db_path.parent / ".maintenance.lock"
+    # Spawn a subprocess that acquires LOCK_EX and writes an already-expired TTL payload
+    holder_code = (
+        "import fcntl, json, os, sys, time; "
+        f"fh = open({str(lock_path)!r}, 'a+'); "
+        "fcntl.flock(fh.fileno(), fcntl.LOCK_EX); "
+        "fh.seek(0); fh.truncate(); "
+        "fh.write(json.dumps({'pid': os.getpid(), 'acquired_at': time.time() - 9999, 'ttl_sec': 30})); "
+        "fh.flush(); "
+        "print('LOCKED', flush=True); "
+        "time.sleep(5)"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        line = holder.stdout.readline().strip()
+        assert line == "LOCKED"
+        orig_ino = lock_path.stat().st_ino
+        try:
+            with acquire_maintenance_lock(db_path, exclusive=True, ttl_sec=30, timeout_sec=0.35):
+                raise AssertionError("Should not acquire exclusive lock while holder is alive")
+        except TimeoutError as exc:
+            assert str(holder.pid) in str(exc)
+        # Lock file inode must remain intact (never unlinked while held)
+        assert lock_path.stat().st_ino == orig_ino
+    finally:
+        holder.terminate()
+        holder.wait(timeout=3.0)
+
+
+def test_backup_and_restore_enforce_trusted_directory_boundary(tmp_path: Path) -> None:
+    import pytest
+    from astock_quant.jobs.handlers import execute_job
+    from astock_quant.models import AsyncJobRecord
+    from astock_quant.web_server.supervisor import ProcessSupervisor
+
+    db_path = tmp_path / "quant.db"
+    ops_db_path = tmp_path / "ops.db"
+    cfg = AppConfig()
+    db = QuantDB(db_path)
+    ReleaseRepository(db).bootstrap_initial_release()
+    outside_backup = tmp_path / "outside_backup.db"
+    db.backup_to(outside_backup)
+    db.close()
+
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(db_path=db_path, ops_db_path=ops_db_path, infra_config=cfg)
+    with TestClient(app) as client:
+        # 1. HTTP POST /api/admin/jobs rejects data_backup outside trusted backup dir or pointing to dir itself
+        r_bad_bk = client.post(
+            "/api/admin/jobs",
+            json={"job_type": "data_backup", "payload": {"dest_path": str(tmp_path / "evil.db")}},
+        )
+        assert r_bad_bk.status_code == 400
+        r_dir_bk = client.post(
+            "/api/admin/jobs",
+            json={"job_type": "data_backup", "payload": {"dest_path": str(backup_dir)}},
+        )
+        assert r_dir_bk.status_code == 400
+
+    # 2. execute_job rejects data_backup (outside or directory itself) and data_restore outside trusted backup dir
+    with pytest.raises(ValueError, match="安全限制"):
+        execute_job(
+            AsyncJobRecord(
+                job_id="j_bk_bad",
+                job_type="data_backup",
+                payload={"dest_path": str(tmp_path / "evil.db")},
+            ),
+            db_path=db_path,
+            ops_db_path=ops_db_path,
+            infra_config=cfg,
+        )
+
+    with pytest.raises(ValueError, match="安全限制"):
+        execute_job(
+            AsyncJobRecord(
+                job_id="j_bk_dir",
+                job_type="data_backup",
+                payload={"dest_path": str(backup_dir)},
+            ),
+            db_path=db_path,
+            ops_db_path=ops_db_path,
+            infra_config=cfg,
+        )
+
+    with pytest.raises(ValueError, match="安全限制"):
+        execute_job(
+            AsyncJobRecord(
+                job_id="j_rs_bad",
+                job_type="data_restore",
+                payload={"backup_path": str(outside_backup)},
+            ),
+            db_path=db_path,
+            ops_db_path=ops_db_path,
+            infra_config=cfg,
+        )
+
+    # 3. ProcessSupervisor also blocks data_restore outside trusted backup dir
+    q = JobQueue(ops_db_path)
+    j_sup, _ = q.enqueue("data_restore", payload={"backup_path": str(outside_backup)})
+    sup = ProcessSupervisor(db_path=db_path, ops_db_path=ops_db_path)
+    sup_res = sup.orchestrate_pending_maintenance(q)
+    assert sup_res is not None and sup_res.job_id == j_sup.job_id
+    assert sup_res.status == JobStatus.FAILED
+    assert "安全限制" in sup_res.error_message
+
+
+def test_job_queue_pooled_read_conn_refreshes_on_inode_replace(tmp_path: Path) -> None:
+    ops_db = tmp_path / "ops.db"
+    q = JobQueue(ops_db, pool_read_conns=True)
+    try:
+        q.set_maintenance_mode(True, reason="before_replace")
+        assert q.get_maintenance_state()["in_maintenance"] is True
+        assert len(q._pooled_conns) == 1
+
+        # Simulate external replacement of ops.db with a fresh file (new inode)
+        replacement = tmp_path / "ops_fresh.db"
+        q_fresh = JobQueue(replacement)
+        q_fresh.set_maintenance_mode(False, reason="after_replace")
+        replacement.replace(ops_db)
+
+        state = q.get_maintenance_state()
+        assert state["in_maintenance"] is False
+        assert state["reason"] == "after_replace"
+    finally:
+        q.close()
+        assert len(q._pooled_conns) == 0
+
+
+def test_worker_cpu_subprocess_sigkill_escalation_and_timeout(tmp_path: Path) -> None:
+    ops_db = tmp_path / "ops.db"
+    quant_db = tmp_path / "quant.db"
+    QuantDB(quant_db).close()
+    q = JobQueue(ops_db)
+
+    job, _ = q.enqueue(
+        "run_backtest",
+        lock_class=JobLockClass.CPU_READONLY,
+        payload={},
+        dedupe_key="cpu_timeout_sigkill",
+    )
+    claimed = q.claim_next_job(worker_pid=12345)
+    assert claimed is not None
+
+    worker = JobWorker(
+        ops_db_path=ops_db,
+        db_path=quant_db,
+        cpu_job_timeout_sec=0.4,
+    )
+    # Child ignores SIGTERM so SIGKILL escalation is required to terminate it
+    stubborn_code = (
+        "import signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "time.sleep(30)"
+    )
+    real_popen = subprocess.Popen
+
+    def _stubborn_popen(*args, **kwargs):
+        return real_popen(
+            [sys.executable, "-c", stubborn_code],
+            start_new_session=kwargs.get("start_new_session", True),
+        )
+
+    with patch("astock_quant.jobs.worker.subprocess.Popen", side_effect=_stubborn_popen):
+        worker._run_cpu_in_subprocess(claimed)
+
+    updated = q.get_job(claimed.job_id)
+    assert updated is not None
+    assert updated.status == JobStatus.FAILED
+    assert "超时" in updated.error_message
+
+
+def test_open_db_closes_replaced_instance_and_pools_reads(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from astock_quant.web_server.common import open_db
+
+    db1_path = tmp_path / "db1.db"
+    db2_path = tmp_path / "db2.db"
+    old_db = QuantDB(db1_path, pool_read_conns=True)
+    with old_db._read_conn():
+        pass
+    assert len(old_db._pooled_conns) == 1
+
+    fake_req = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                db_path=db2_path,
+                db=old_db,
+                infra_config=AppConfig(),
+            )
+        )
+    )
+    new_db = open_db(fake_req)  # type: ignore[arg-type]
+    try:
+        assert new_db is not old_db
+        assert new_db._pool_read_conns is True
+        assert len(old_db._pooled_conns) == 0
+    finally:
+        new_db.close()
+
+
+def test_pooled_read_conns_closed_across_threads(tmp_path: Path) -> None:
+    import sqlite3
+    import threading
+    import pytest
+
+    quant_db = QuantDB(tmp_path / "quant.db", pool_read_conns=True)
+    job_queue = JobQueue(tmp_path / "ops.db", pool_read_conns=True)
+    captured: list[sqlite3.Connection] = []
+
+    def _worker() -> None:
+        with quant_db._read_conn() as c1:
+            c1.execute("SELECT 1").fetchone()
+            captured.append(c1)
+        with job_queue._read_conn() as c2:
+            c2.execute("SELECT 1").fetchone()
+            captured.append(c2)
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    t.join()
+    assert len(captured) == 2
+
+    quant_db.close()
+    job_queue.close()
+    assert len(quant_db._pooled_conns) == 0
+    assert len(job_queue._pooled_conns) == 0
+
+    for conn in captured:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            conn.execute("SELECT 1")
+
+    # Subsequent reads on another thread after close() must reopen fresh connections via _pool_epoch
+    reopened_ok: list[int] = []
+
+    def _reuse_worker() -> None:
+        with quant_db._read_conn() as c1:
+            reopened_ok.append(int(c1.execute("SELECT 1").fetchone()[0]))
+        with job_queue._read_conn() as c2:
+            reopened_ok.append(int(c2.execute("SELECT 1").fetchone()[0]))
+
+    t2 = threading.Thread(target=_reuse_worker)
+    t2.start()
+    t2.join()
+    assert reopened_ok == [1, 1]
+    quant_db.close()
+    job_queue.close()
+

@@ -1247,3 +1247,97 @@ class EwmaYzIvDualEngineCombiner(DualEngineCombiner):
         self.core_engine = EwmaYzIvCoreRiskParityEngine(
             cfg, fast_halflife=15.0, slow_halflife=60.0, iv_blend_weight=0.50
         )
+
+
+class EwmaYzSatVolMomentumEngine(SatelliteMomentumEngine):
+    """Satellite engine upgrade with weekly EWMA Yang-Zhang continuous volatility scaling.
+
+    On each Satellite evaluation/rebalance day, scales selected risk weights by
+    ``min(1.0, target_vol / ewma_yz_vol(HL))`` (excess stays in cash; never leverages > 1.0).
+    Falls back cleanly to close-to-close realized volatility when OHLC history is unavailable.
+    """
+
+    def __init__(
+        self,
+        cfg: EtfStrategyConfig,
+        *,
+        vol_halflife: float = 15.0,
+        target_vol: float = 0.22,
+        min_window: int = 20,
+    ) -> None:
+        super().__init__(cfg)
+        self.vol_halflife = float(vol_halflife)
+        self.target_vol = float(target_vol)
+        self.min_window = int(min_window)
+
+    def _estimate_sat_vol(self, data: MarketDataBundle, date_idx: int, code: str) -> float | None:
+        ohlc = data.get_clean_ohlc_prefix(date_idx, code)
+        if ohlc is not None:
+            v = ewma_yang_zhang_volatility_arr(
+                *ohlc, halflife=self.vol_halflife, min_window=self.min_window
+            )
+            if v is not None and math.isfinite(v) and v > 0.0:
+                return v
+        clean_c = data.get_clean_close_prefix(date_idx, code)
+        if clean_c is None:
+            return None
+        return annualized_volatility_arr(clean_c, self.min_window)
+
+    def compute_target_weights(
+        self,
+        data: MarketDataBundle,
+        date_idx: int,
+        force: bool = False,
+        min_adv20: float | None = None,
+    ) -> EngineDecision:
+        prev_w = dict(self.state.last_weights)
+        dec = super().compute_target_weights(
+            data, date_idx, force=force, min_adv20=min_adv20
+        )
+        # Recompute volatility scaling on evaluation/rebalance days (zero mid-week churn for periodic modes)
+        evaluated = (
+            dec.reason != "satellite_disabled"
+            and not dec.reason.startswith("hold_")
+            and (
+                dec.rebalanced
+                or force
+                or self.state.last_rebalance_idx == date_idx
+                or self.sat_cfg.rebalance_freq == "daily_trigger"
+            )
+        )
+        if evaluated and dec.weights:
+            bond_code = self.sat_cfg.bond_etf_code
+            new_w: dict[str, float] = {}
+            scales: dict[str, float] = {}
+            for code, w in dec.weights.items():
+                if self.sat_cfg.defensive_mode == "bond_trend" and code == bond_code:
+                    if w > 1e-6:
+                        new_w[code] = w
+                    continue
+                v = self._estimate_sat_vol(data, date_idx, code)
+                sc = min(1.0, self.target_vol / v) if (v is not None and v > 1e-6) else 1.0
+                scales[code] = sc
+                if w * sc > 1e-6:
+                    new_w[code] = w * sc
+            all_keys = set(prev_w.keys()) | set(new_w.keys())
+            changed = any(abs(new_w.get(k, 0.0) - prev_w.get(k, 0.0)) > 1e-6 for k in all_keys)
+            self.state.last_weights = dict(new_w)
+            dec.weights = dict(new_w)
+            dec.rebalanced = changed
+            dec.diagnostics["sat_vol_scales"] = scales
+            dec.diagnostics["sat_target_vol"] = self.target_vol
+        return dec
+
+
+@register_etf_engine("v1.8-satvol")
+class EwmaYzSatVolDualEngineCombiner(EwmaYzDualEngineCombiner):
+    """Experimental candidate engine `v1.8-satvol`: v1.7 Core + weekly EWMA-YZ vol-scaled Satellite.
+
+    Strictly isolated from frozen `v1.6` and production `v1.7` via `ETF_ENGINE_REGISTRY`.
+    """
+
+    def __init__(self, cfg: EtfStrategyConfig) -> None:
+        super().__init__(cfg)
+        self.sat_engine = EwmaYzSatVolMomentumEngine(
+            cfg, vol_halflife=15.0, target_vol=0.22, min_window=20
+        )

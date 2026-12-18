@@ -12,42 +12,49 @@ export const CurrentHoldingsCard: React.FC<{
 }> = ({ holdings, selectedSymbol, isEtfRotation = false, onSelectSymbol }) => {
   if (holdings.length === 0) {
     return (
-      <section className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-4 py-3">
-        <h2 className="text-sm font-semibold text-slate-900">
-          当前持仓
-          <span className="ml-1.5 font-mono text-xs font-normal text-slate-500">0 只</span>
-        </h2>
-        <span className="text-xs text-slate-400">当前空仓</span>
+      <section className="space-y-3">
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-sm font-semibold tracking-tight text-[#111317]">当前持仓</h2>
+          <span className="font-mono text-xs text-[#646a73]">0 只</span>
+        </div>
+        <div className="rounded-lg border border-[#e5e7eb] bg-white px-5 py-4 text-xs text-[#646a73]">
+          当前空仓
+        </div>
       </section>
     );
   }
 
   return (
-    <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <div className="border-b border-slate-200 px-4 py-3">
-        <h2 className="text-sm font-semibold text-slate-900">
-          当前持仓
-          <span className="ml-1.5 font-mono text-xs font-normal text-slate-500">
-            {holdings.length} 只
-          </span>
-        </h2>
+    <section className="space-y-3">
+      <div className="flex items-baseline gap-2">
+        <h2 className="text-sm font-semibold tracking-tight text-[#111317]">当前持仓</h2>
+        <span className="font-mono text-xs text-[#646a73]">{holdings.length} 只</span>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
+      <div className="quant-table-wrap">
+        <table className="quant-table min-w-[1040px] table-fixed">
+          <colgroup>
+            <col style={{ width: "17%" }} />
+            <col style={{ width: "12%" }} />
+            <col style={{ width: "12%" }} />
+            <col style={{ width: "10%" }} />
+            <col style={{ width: "16%" }} />
+            <col style={{ width: "16%" }} />
+            <col style={{ width: "17%" }} />
+          </colgroup>
+          <thead>
             <tr>
-              <th className="px-4 py-2.5">标的</th>
-              <th className="px-4 py-2.5 text-right">总股 / 可卖</th>
-              <th className="px-4 py-2.5 text-right">成本 / 现价</th>
-              <th className="px-4 py-2.5 text-right">持有金额</th>
-              <th className="px-4 py-2.5 text-right">今日盈亏</th>
-              <th className="px-4 py-2.5 text-right">浮盈亏</th>
-              <th className="px-4 py-2.5 text-right">
+              <th>标的</th>
+              <th className="text-right">总股 / 可卖</th>
+              <th className="text-right">成本 / 现价</th>
+              <th className="text-right">持有金额</th>
+              <th className="text-right">今日盈亏</th>
+              <th className="text-right">浮盈亏</th>
+              <th className="text-right">
                 {getStrategyCapabilities(isEtfRotation).riskColumnHeader}
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
             {holdings.map((h) => {
               const holdingAmount =
                 typeof h.market_value === "number" && Number.isFinite(h.market_value)
@@ -63,48 +70,59 @@ export const CurrentHoldingsCard: React.FC<{
                 <tr
                   key={h.code}
                   onClick={() => onSelectSymbol(h.code)}
-                  className={`cursor-pointer transition ${
-                    selectedSymbol === h.code ? "bg-slate-100/90" : "hover:bg-slate-50/80"
+                  className={`cursor-pointer ${
+                    selectedSymbol === h.code ? "bg-[#eceef1]" : "hover:bg-[#f7f7f8]"
                   }`}
                 >
-                  <td className="px-4 py-2.5 font-medium text-slate-900">
-                    {h.name} <span className="font-mono text-[11px] text-slate-400">{h.code}</span>
+                  <td className="truncate font-medium text-[#111317]">
+                    {h.name}{" "}
+                    <span className="font-mono text-[11px] font-normal text-[#646a73]">
+                      {h.code}
+                    </span>
                     {h.protected_holding && (
-                      <span className="ml-1.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                      <span className="ml-1.5 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
                         保护态
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                    {h.total_shares} / {h.available_shares}
+                  <td className="text-right font-mono text-[#111317]">
+                    {h.total_shares.toLocaleString()} / {h.available_shares.toLocaleString()}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono text-slate-700">
+                  <td className="text-right font-mono text-[#111317]">
                     {formatPrice(h.avg_cost)} / {formatPrice(h.last_price)}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono font-medium text-slate-900">
+                  <td className="text-right font-mono font-medium text-[#111317]">
                     {formatMoney(holdingAmount)}
                   </td>
                   <td
-                    className={`px-4 py-2.5 text-right font-mono font-semibold ${
+                    className={`text-right font-mono font-semibold ${
                       !hasDailyPnl
-                        ? "text-slate-400"
+                        ? "text-[#646a73]"
                         : dailyPnlVal >= 0
                           ? "text-red-600"
                           : "text-green-600"
                     }`}
                   >
-                    {hasDailyPnl
-                      ? `${formatMoney(dailyPnlVal, true)} (${formatPct(dailyPnlPctVal, true)})`
-                      : "—"}
+                    {hasDailyPnl ? (
+                      <span className="pnl-pair">
+                        <span>{formatMoney(dailyPnlVal, true)}</span>
+                        <span className="pnl-pct">({formatPct(dailyPnlPctVal, true)})</span>
+                      </span>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td
-                    className={`px-4 py-2.5 text-right font-mono font-semibold ${
+                    className={`text-right font-mono font-semibold ${
                       h.unrealized_pnl >= 0 ? "text-red-600" : "text-green-600"
                     }`}
                   >
-                    {formatMoney(h.unrealized_pnl, true)} ({formatPct(h.unrealized_pnl_pct, true)})
+                    <span className="pnl-pair">
+                      <span>{formatMoney(h.unrealized_pnl, true)}</span>
+                      <span className="pnl-pct">({formatPct(h.unrealized_pnl_pct, true)})</span>
+                    </span>
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono text-slate-700">
+                  <td className="text-right font-mono text-[#111317]">
                     {isEtfRotation
                       ? renderEtfEngineAndPremiumCell(
                           h.engine_type,
