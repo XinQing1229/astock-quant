@@ -40,13 +40,16 @@ def _seed_fullstack_db(db_path: Path) -> None:
     infra = load_infra_config()
     db = QuantDB(db_path)
 
-    start = date(2025, 4, 1)
+    # Seed 160 recent weekdays ending at the latest weekday <= today so the
+    # front-desk freshness check treats the snapshot as up-to-date and never
+    # triggers live external network preclose_refresh jobs during offline E2E.
     trading_days: list[str] = []
-    cur = start
+    cur = date.today()
     while len(trading_days) < 160:
         if cur.weekday() < 5:
             trading_days.append(cur.isoformat())
-        cur += timedelta(days=1)
+        cur -= timedelta(days=1)
+    trading_days.reverse()
     db.upsert_trading_calendar(trading_days)
     last_date = trading_days[-1]
 

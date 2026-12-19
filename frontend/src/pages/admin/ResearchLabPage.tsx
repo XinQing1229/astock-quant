@@ -11,6 +11,11 @@ import {
   type ResearchParamsState,
 } from "@/components/admin/research/ResearchParameterPanel";
 import { TAB_DEFS, type LabTab } from "@/components/admin/research/researchFormatters";
+import {
+  ETF_ROTATION_STRATEGY_KEY,
+  getStrategyCapabilities,
+  isEtfRotationStrategy,
+} from "@/constants/strategyCapabilities";
 
 const ResearchResultPanels = lazy(() =>
   import("@/components/admin/research/ResearchResultPanels").then((m) => ({
@@ -23,7 +28,7 @@ const DEFAULT_PARAMS: ResearchParamsState = {
   startDate: "2016-01-01",
   endDate: "",
   useLatestEnd: true,
-  scoringMode: "etf_rotation",
+  scoringMode: ETF_ROTATION_STRATEGY_KEY,
   profileName: "aggressive",
   fillMode: "next_open",
   usePit: true,
@@ -57,7 +62,7 @@ function buildDefaultExpTag(activeTab: LabTab, params: ResearchParamsState): str
   const src = params.source === "release" ? "rel" : "draft";
   const model = params.scoringMode || "alpha";
   const fill = params.fillMode;
-  if (model === "etf_rotation") {
+  if (isEtfRotationStrategy(model)) {
     const parts = [prefix, src, "etf"];
     if (params.etfUseCustomOverrides) {
       if (params.etfAllocationMode === "inv_vol") {
@@ -135,7 +140,7 @@ export const ResearchLabPage: React.FC = () => {
     () =>
       alphaModelsQuery.data?.models ?? [
         {
-          name: "etf_rotation",
+          name: ETF_ROTATION_STRATEGY_KEY,
           label: "ETF轮动大类配置 (etf_rotation)",
           factor_lab_supported: false,
         },
@@ -151,7 +156,9 @@ export const ResearchLabPage: React.FC = () => {
   }, [alphaModels, params.scoringMode]);
 
   const effectiveActiveTab: LabTab =
-    effectiveScoringMode === "etf_rotation" && activeTab === "factor_lab" ? "backtest" : activeTab;
+    !getStrategyCapabilities(effectiveScoringMode).showFactorLabTab && activeTab === "factor_lab"
+      ? "backtest"
+      : activeTab;
 
   const effectiveParams = useMemo(
     () =>
@@ -215,7 +222,7 @@ export const ResearchLabPage: React.FC = () => {
   const handleSubmit = () => {
     const tabDef = TAB_DEFS.find((t) => t.id === effectiveActiveTab)!;
     const resolvedExpTag = effectiveExpTag.trim() || defaultExpTag;
-    const isEtf = effectiveParams.scoringMode === "etf_rotation";
+    const isEtf = isEtfRotationStrategy(effectiveParams.scoringMode);
     const payload: Record<string, unknown> = {
       source: effectiveParams.source,
       start_date: effectiveParams.startDate || null,
@@ -299,7 +306,7 @@ export const ResearchLabPage: React.FC = () => {
             activeTab={effectiveActiveTab}
             resultsByTab={resultsByKind}
             onApplyEtfOverrides={
-              effectiveParams.scoringMode === "etf_rotation" ? handleApplyEtfOverrides : undefined
+              isEtfRotationStrategy(effectiveParams.scoringMode) ? handleApplyEtfOverrides : undefined
             }
           />
         </Suspense>

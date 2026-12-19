@@ -16,6 +16,7 @@ import {
   SENTINEL_LATEST,
   type CreatePaperAccountPayload,
 } from "./paperAccountConstants";
+import { getStrategyCapabilities } from "@/constants/strategyCapabilities";
 
 interface PaperAccountCreateFormProps {
   strategies: StrategyLineSummary[];
@@ -45,7 +46,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
     [strategies]
   );
   const effectiveStrategyKey = newStrategyKey || activeGlobalStrategyKey;
-  const isEtfStrategy = effectiveStrategyKey === "etf_rotation";
+  const { showRiskProfileField } = getStrategyCapabilities(effectiveStrategyKey);
   const availableReleases = useMemo(
     () => (effectiveStrategyKey ? (releasesByStrategy.get(effectiveStrategyKey) ?? []) : []),
     [effectiveStrategyKey, releasesByStrategy]
@@ -62,7 +63,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
         initial_capital: parseFloat(newCapital) || 100000,
         strategy_key: newStrategyKey || (parsedReleaseId ? effectiveStrategyKey || null : null),
         release_id: parsedReleaseId,
-        profile_name: isEtfStrategy ? null : newProfileName || null,
+        profile_name: showRiskProfileField ? newProfileName || null : null,
         auto_fill_mode: newAutoFillMode,
       });
       setNewAccountId("");
@@ -170,7 +171,7 @@ export const PaperAccountCreateForm: React.FC<PaperAccountCreateFormProps> = ({
           </Select>
         </div>
 
-        {!isEtfStrategy && (
+        {showRiskProfileField && (
           <div className="space-y-1 text-xs">
             <span className="block font-medium text-slate-700">风险档位</span>
             <Select

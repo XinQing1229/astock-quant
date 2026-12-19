@@ -1,11 +1,9 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_PAPER_ACCOUNT_ID,
   PAPER_ACCOUNT_TYPE,
   type AccountMeta,
-  type AccountType,
   fetchAdminAccountCashflows,
   fetchAdminAccountPendingCA,
   fetchAdminAccounts,
@@ -15,13 +13,14 @@ import {
   resetAdminAccount,
 } from "@/api/client";
 import { invalidateAccountQueries, queryKeys } from "@/api/queryKeys";
-import { normalizeAccountParam } from "@/lib/format";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { FeedbackBanner } from "@/components/common/FeedbackBanner";
 import { LedgerHistoryTables, LedgerPositionsTable } from "@/components/admin/LedgerTables";
 import { LedgerActionForms } from "@/components/admin/ledger/LedgerActionForms";
 import { PaperAccountsManager } from "@/components/admin/ledger/PaperAccountsManager";
 import { useFeedback } from "@/hooks/useFeedback";
+import { useAccountParam } from "@/hooks/useAccountParam";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 const EMPTY_HARD_STOPS: Record<string, number | null | undefined> = {};
 
@@ -40,14 +39,7 @@ const DEFAULT_ACCOUNTS: AccountMeta[] = [
 
 export const LedgerPage: React.FC = () => {
   const qc = useQueryClient();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
-  const setAccount = useCallback(
-    (next: AccountType) => {
-      setSearchParams({ account: next }, { replace: true });
-    },
-    [setSearchParams]
-  );
+  const { account, setAccount } = useAccountParam();
   const { feedback, showSuccess, showError, clearFeedback } = useFeedback();
   const [pendingResetCap, setPendingResetCap] = useState<string | null>(null);
 
@@ -77,8 +69,8 @@ export const LedgerPage: React.FC = () => {
   });
   const healthStrategyKey = healthQuery.data?.active_strategy_key ?? "";
   const isEtfRotation = currentMeta?.resolved_strategy_key
-    ? currentMeta.resolved_strategy_key === "etf_rotation"
-    : healthStrategyKey === "etf_rotation";
+    ? isEtfRotationStrategy(currentMeta.resolved_strategy_key)
+    : isEtfRotationStrategy(healthStrategyKey);
 
   const summaryQuery = useQuery({
     queryKey: queryKeys.admin.accountSummary(account),

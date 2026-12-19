@@ -30,27 +30,19 @@ export const ETF_SWEEP_PRESETS: Array<{ id: string; label: string }> = [
   { id: "E-12", label: "E-12 交易成本与执行方式压测" },
 ];
 
+import { formatDateTime, formatNumber, formatPct } from "@/lib/format";
+
 export function fmtPct(v: unknown, signed = false): string {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return "-";
-  const sign = signed && n > 0 ? "+" : "";
-  return `${sign}${(n * 100).toFixed(2)}%`;
+  if (v == null || v === "") return "-";
+  return formatPct(Number(v), signed);
 }
 
 export function fmtNum(v: unknown, digits = 2): string {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return "-";
-  return n.toFixed(digits);
+  return formatNumber(v, digits);
 }
 
 export function formatRunAt(raw?: string | null): string {
-  if (!raw) return "-";
-  const dt = new Date(raw);
-  if (!Number.isNaN(dt.getTime())) {
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-  }
-  return raw.replace("T", " ").slice(0, 16);
+  return formatDateTime(raw);
 }
 
 export interface DateRangeFields {

@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { formatAgeSeconds, formatMoney, normalizeAccountParam } from "@/lib/format";
-import { useSearchParams } from "react-router-dom";
+import { formatAgeSeconds, formatMoney } from "@/lib/format";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, AlertCircle, CheckCircle2, ChevronDown, ChevronUp } from "lucide-react";
 import {
@@ -25,6 +24,8 @@ import { getBatchEligibleOrders } from "@/lib/orders";
 import { useFeedback } from "@/hooks/useFeedback";
 import { usePrecloseRefreshJob } from "@/hooks/usePrecloseRefreshJob";
 import { formatJobStageLabel } from "@/constants/labels";
+import { useAccountParam } from "@/hooks/useAccountParam";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 const OrderConfirmModal = lazy(() =>
   import("@/components/front/OrderConfirmModal").then((m) => ({ default: m.OrderConfirmModal }))
@@ -36,8 +37,7 @@ const SymbolDetailDrawer = lazy(() =>
 const EMPTY_SUMMARY: Record<string, number | string> = {};
 
 export const PreclosePage: React.FC = () => {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
+  const { account, setAccount } = useAccountParam();
 
   const queryClient = useQueryClient();
   const [prevAccount, setPrevAccount] = useState<AccountType>(account);
@@ -63,6 +63,21 @@ export const PreclosePage: React.FC = () => {
   const { activeJob, activeCheckDone, isRefreshing, refreshError, triggerRefresh } =
     usePrecloseRefreshJob(account);
   const autoTriggeredKeysRef = useRef<Set<string>>(new Set());
+  const retryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const mountedRef = useRef(true);
+  const [autoRetryTick, setAutoRetryTick] = useState(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const timers = retryTimersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const { data, isLoading, isPlaceholderData, error } = useQuery({
     queryKey: queryKeys.front.decision(account, "preclose"),
@@ -80,10 +95,23 @@ export const PreclosePage: React.FC = () => {
       return;
     }
     autoTriggeredKeysRef.current.add(autoKey);
-    void triggerRefresh();
+    void triggerRefresh().then((ok) => {
+      if (ok || !mountedRef.current || retryTimersRef.current.has(autoKey)) {
+        return;
+      }
+      const timer = setTimeout(() => {
+        retryTimersRef.current.delete(autoKey);
+        autoTriggeredKeysRef.current.delete(autoKey);
+        if (mountedRef.current) {
+          setAutoRetryTick((t) => t + 1);
+        }
+      }, 60_000);
+      retryTimersRef.current.set(autoKey, timer);
+    });
   }, [
     account,
     activeCheckDone,
+    autoRetryTick,
     data?.as_of_date,
     data?.needs_refresh,
     data?.refresh_reason,
@@ -99,7 +127,7 @@ export const PreclosePage: React.FC = () => {
     number | string | boolean
   >;
   const ddGuard = (data?.dd_guard ?? null) as Record<string, string | number> | null;
-  const isEtfRotation = data ? data.strategy_key === "etf_rotation" : true;
+  const isEtfRotation = data ? isEtfRotationStrategy(data.strategy_key) : true;
   const isCatchupMode = isEtfRotation && data?.auto_fill_mode === "next_open_catchup";
   const catchupSummary = data?.catchup_summary ?? null;
   const isRebalanceDay = Boolean(regime.is_rebalance_day);
@@ -191,9 +219,7 @@ export const PreclosePage: React.FC = () => {
   return (
     <FrontLayout
       account={account}
-      onAccountChange={(next) => {
-        setSearchParams({ account: next });
-      }}
+      onAccountChange={setAccount}
       accountLabel={data?.account_label}
       autoFillMode={data?.auto_fill_mode}
       versionTag={data?.version_tag}

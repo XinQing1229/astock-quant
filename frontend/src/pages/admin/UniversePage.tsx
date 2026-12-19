@@ -16,6 +16,7 @@ import { invalidateDraftUniverseQueries, queryKeys } from "@/api/queryKeys";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { FeedbackBanner } from "@/components/common/FeedbackBanner";
 import { useFeedback } from "@/hooks/useFeedback";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 const safeObserveElementRect: typeof observeElementRect = (instance, cb) =>
   observeElementRect(instance, (rect) => {
@@ -198,7 +199,7 @@ export const UniversePage: React.FC = () => {
 
   const effectiveStrategyKey =
     selectedStrategyKey || activeStrategyKey || strategies[0]?.strategy_key || undefined;
-  const isEtfRotation = effectiveStrategyKey === "etf_rotation";
+  const isEtfRotation = isEtfRotationStrategy(effectiveStrategyKey);
   const strategyReady = Boolean(effectiveStrategyKey) || strategiesQuery.isFetched;
 
   const draftQuery = useQuery({

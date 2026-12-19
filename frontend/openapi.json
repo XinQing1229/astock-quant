@@ -5463,6 +5463,124 @@
         ],
         "title": "DraftUpdateRequest"
       },
+      "EtfPoolOverviewDTO": {
+        "properties": {
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "default": 0
+          },
+          "core": {
+            "items": {
+              "$ref": "#/components/schemas/EtfPoolOverviewItemDTO"
+            },
+            "type": "array",
+            "title": "Core"
+          },
+          "satellite": {
+            "items": {
+              "$ref": "#/components/schemas/EtfPoolOverviewItemDTO"
+            },
+            "type": "array",
+            "title": "Satellite"
+          }
+        },
+        "type": "object",
+        "title": "EtfPoolOverviewDTO"
+      },
+      "EtfPoolOverviewItemDTO": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "engine_type": {
+            "type": "string",
+            "enum": [
+              "core",
+              "satellite"
+            ],
+            "title": "Engine Type"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "buy",
+              "sell",
+              "hold",
+              "watch",
+              "warn",
+              "muted"
+            ],
+            "title": "Status"
+          },
+          "status_label": {
+            "type": "string",
+            "title": "Status Label"
+          },
+          "target_weight_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Weight Pct"
+          },
+          "sat_zscore": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sat Zscore"
+          },
+          "premium_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Premium Rate"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "change_pct": {
+            "type": "number",
+            "title": "Change Pct"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "engine_type",
+          "status",
+          "status_label",
+          "price",
+          "change_pct",
+          "reason"
+        ],
+        "title": "EtfPoolOverviewItemDTO"
+      },
       "ExperimentDatasetGroupDTO": {
         "properties": {
           "dataset_hash": {
@@ -5891,14 +6009,12 @@
           "etf_pool_overview": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/EtfPoolOverviewDTO"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Etf Pool Overview"
+            ]
           },
           "review_delta": {
             "anyOf": [

@@ -1996,6 +1996,49 @@ export interface components {
                 [key: string]: unknown;
             }[] | null;
         };
+        /** EtfPoolOverviewDTO */
+        EtfPoolOverviewDTO: {
+            /**
+             * Total Count
+             * @default 0
+             */
+            total_count: number;
+            /** Core */
+            core?: components["schemas"]["EtfPoolOverviewItemDTO"][];
+            /** Satellite */
+            satellite?: components["schemas"]["EtfPoolOverviewItemDTO"][];
+        };
+        /** EtfPoolOverviewItemDTO */
+        EtfPoolOverviewItemDTO: {
+            /** Code */
+            code: string;
+            /** Name */
+            name: string;
+            /**
+             * Engine Type
+             * @enum {string}
+             */
+            engine_type: "core" | "satellite";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "buy" | "sell" | "hold" | "watch" | "warn" | "muted";
+            /** Status Label */
+            status_label: string;
+            /** Target Weight Pct */
+            target_weight_pct?: number | null;
+            /** Sat Zscore */
+            sat_zscore?: number | null;
+            /** Premium Rate */
+            premium_rate?: number | null;
+            /** Price */
+            price: number;
+            /** Change Pct */
+            change_pct: number;
+            /** Reason */
+            reason: string;
+        };
         /** ExperimentDatasetGroupDTO */
         ExperimentDatasetGroupDTO: {
             /** Dataset Hash */
@@ -2271,10 +2314,7 @@ export interface components {
             top_candidates?: {
                 [key: string]: unknown;
             }[];
-            /** Etf Pool Overview */
-            etf_pool_overview?: {
-                [key: string]: unknown;
-            } | null;
+            etf_pool_overview?: components["schemas"]["EtfPoolOverviewDTO"] | null;
             /** Review Delta */
             review_delta?: {
                 [key: string]: unknown;

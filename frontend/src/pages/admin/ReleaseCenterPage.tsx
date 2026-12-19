@@ -7,6 +7,7 @@ import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { FeedbackBanner } from "@/components/common/FeedbackBanner";
 import { useFeedback } from "@/hooks/useFeedback";
 import { useReleaseDraftWorkspace } from "@/hooks/useReleaseDraftWorkspace";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 type ConfigTab = "strategy" | "profiles" | "universe";
 
@@ -33,7 +34,7 @@ export const ReleaseCenterPage: React.FC = () => {
     setConfirmAction({ kind: "rollback", releaseId, versionTag, note });
   };
 
-  const isEtfRotation = ws.selectedStrategyKey === "etf_rotation";
+  const isEtfRotation = isEtfRotationStrategy(ws.selectedStrategyKey);
   const effectiveTab: ConfigTab = isEtfRotation ? "strategy" : activeTab;
 
   const strategyGroups =

@@ -1,5 +1,4 @@
 import React, { useState } from "react";
-import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertCircle, Search } from "lucide-react";
 import {
@@ -10,15 +9,15 @@ import {
   type DecisionMode,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
-import { normalizeAccountParam } from "@/lib/format";
 import { FrontLayout } from "@/components/front/FrontLayout";
 import { SymbolDetailPanel } from "@/components/front/lookup/SymbolDetailPanel";
 import { SymbolSearchList } from "@/components/front/lookup/SymbolSearchList";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { useAccountParam } from "@/hooks/useAccountParam";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 export const SymbolLookupPage: React.FC = () => {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
+  const { account, searchParams, setSearchParams } = useAccountParam();
   const urlCode = (searchParams.get("code") || "").trim();
 
   const [queryInput, setQueryInput] = useState("");
@@ -52,7 +51,7 @@ export const SymbolLookupPage: React.FC = () => {
     retry: 1,
   });
   const headerMeta = decisionQuery.data;
-  const isEtfRotation = headerMeta ? headerMeta.strategy_key === "etf_rotation" : true;
+  const isEtfRotation = headerMeta ? isEtfRotationStrategy(headerMeta.strategy_key) : true;
 
   const searchQuery = useQuery({
     queryKey: queryKeys.front.symbolSearch(debouncedQuery, account, mode),

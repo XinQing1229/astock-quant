@@ -1,5 +1,4 @@
 import React, { Suspense, lazy, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   DEFAULT_PAPER_ACCOUNT_ID,
@@ -8,14 +7,14 @@ import {
   fetchAdminAccountSummary,
   fetchAdminDiagnostics,
   fetchAdminDraft,
-  type AccountType,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
-import { normalizeAccountParam } from "@/lib/format";
 import { fmtDiagPct, fmtDiagPrice } from "@/components/admin/diagnostics/diagnosticsChartOptions";
 import { DiagnosticsEmptyState } from "@/components/admin/diagnostics/DiagnosticsEmptyState";
 import { DiagnosticsSidePanels } from "@/components/admin/diagnostics/DiagnosticsSidePanels";
 import { DiagnosticsSymbolCombobox } from "@/components/admin/diagnostics/DiagnosticsSymbolCombobox";
+import { useAccountParam } from "@/hooks/useAccountParam";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 const DiagnosticsChartPanel = lazy(() =>
   import("@/components/admin/diagnostics/DiagnosticsChartPanel").then((m) => ({
@@ -40,9 +39,8 @@ export const DiagnosticsPage: React.FC = () => {
       .filter((x) => x.code.length > 0);
   }, [draftQuery.data]);
 
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { account, searchParams, setSearchParams } = useAccountParam();
   const effectiveCode = searchParams.get("code")?.trim().toUpperCase() || "";
-  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
 
   const accountsQuery = useQuery({
     queryKey: queryKeys.admin.accounts,
@@ -71,9 +69,9 @@ export const DiagnosticsPage: React.FC = () => {
       "resolved_strategy_key" in currentAcct &&
       currentAcct.resolved_strategy_key
     ) {
-      return currentAcct.resolved_strategy_key === "etf_rotation";
+      return isEtfRotationStrategy(currentAcct.resolved_strategy_key);
     }
-    return draftQuery.data?.strategy_key === "etf_rotation";
+    return isEtfRotationStrategy(draftQuery.data?.strategy_key);
   }, [accountOptions, account, draftQuery.data?.strategy_key]);
 
   const range = "all" as const;

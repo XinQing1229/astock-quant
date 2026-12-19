@@ -246,27 +246,9 @@ export interface TopCandidateView {
   block_reasons?: string[];
 }
 
-export type EtfPoolStatus = "buy" | "sell" | "hold" | "watch" | "warn" | "muted";
-
-export interface EtfPoolOverviewItem {
-  code: string;
-  name: string;
-  engine_type: "core" | "satellite";
-  status: EtfPoolStatus;
-  status_label: string;
-  target_weight_pct?: number | null;
-  sat_zscore?: number | null;
-  premium_rate?: number | null;
-  price: number;
-  change_pct: number;
-  reason: string;
-}
-
-export interface EtfPoolOverviewView {
-  total_count: number;
-  core: EtfPoolOverviewItem[];
-  satellite: EtfPoolOverviewItem[];
-}
+export type EtfPoolOverviewItem = components["schemas"]["EtfPoolOverviewItemDTO"];
+export type EtfPoolStatus = EtfPoolOverviewItem["status"];
+export type EtfPoolOverviewView = components["schemas"]["EtfPoolOverviewDTO"];
 
 export interface CatchupExecutedTrade {
   trade_date: string;

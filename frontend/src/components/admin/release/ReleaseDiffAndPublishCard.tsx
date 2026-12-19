@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { DraftDiffResponse } from "@/api/client";
 import { DIFF_CHANGE_LABELS } from "@/constants/labels";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 export interface ReleaseDiffAndPublishCardProps {
   strategyKey?: string;
@@ -60,7 +61,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
             <strong>脱池持仓保护提醒：</strong>当前持仓标的{" "}
             <span className="font-mono">{(diff.protected_holdings_warning ?? []).join(", ")}</span>{" "}
             不在新草稿标的池中。发布后它们将自动进入「保护态」（
-            {strategyKey === "etf_rotation"
+            {isEtfRotationStrategy(strategyKey)
               ? "仅允许按策略退出，禁止新开仓或加仓"
               : "仅监控硬止损/移动止盈与退出，禁止开仓或加仓"}
             ）。
@@ -125,7 +126,7 @@ export const ReleaseDiffAndPublishCard: React.FC<ReleaseDiffAndPublishCardProps>
             type="text"
             aria-label="发布变更说明"
             placeholder={
-              strategyKey === "etf_rotation"
+              isEtfRotationStrategy(strategyKey)
                 ? "必填：填写本次发布变更说明（例如：调整 Core/Satellite 配比至 75/25，收紧单标上限至 50%）"
                 : "必填：填写本次发布变更说明（例如：调整因子权重或风控参数）"
             }

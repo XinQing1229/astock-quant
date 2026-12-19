@@ -1,8 +1,13 @@
-export type StrategyLine = "etf_rotation" | "stock";
+export const ETF_ROTATION_STRATEGY_KEY = "etf_rotation" as const;
+
+export type StrategyLine = typeof ETF_ROTATION_STRATEGY_KEY | "stock";
 
 export interface StrategyUiCapabilities {
   line: StrategyLine;
   isEtfRotation: boolean;
+  showFactorLabTab: boolean;
+  showStockFees: boolean;
+  showRiskProfileField: boolean;
   poolInLabel: string;
   poolOutLabel: string;
   refreshQuoteLabel: string;
@@ -14,8 +19,11 @@ export interface StrategyUiCapabilities {
 }
 
 const ETF_ROTATION_CAPABILITIES: StrategyUiCapabilities = {
-  line: "etf_rotation",
+  line: ETF_ROTATION_STRATEGY_KEY,
   isEtfRotation: true,
+  showFactorLabTab: false,
+  showStockFees: false,
+  showRiskProfileField: false,
   poolInLabel: "观察池内 ETF",
   poolOutLabel: "观察池外标的",
   refreshQuoteLabel: "刷新实时行情与限价",
@@ -30,6 +38,9 @@ const ETF_ROTATION_CAPABILITIES: StrategyUiCapabilities = {
 const STOCK_CAPABILITIES: StrategyUiCapabilities = {
   line: "stock",
   isEtfRotation: false,
+  showFactorLabTab: true,
+  showStockFees: true,
+  showRiskProfileField: true,
   poolInLabel: "生产股池内",
   poolOutLabel: "股池外标的",
   refreshQuoteLabel: "刷新实时盘口限价",
@@ -42,7 +53,7 @@ const STOCK_CAPABILITIES: StrategyUiCapabilities = {
 };
 
 export function isEtfRotationStrategy(strategyKeyOrMode?: string | null): boolean {
-  return strategyKeyOrMode === "etf_rotation";
+  return strategyKeyOrMode === ETF_ROTATION_STRATEGY_KEY;
 }
 
 export function getStrategyCapabilities(

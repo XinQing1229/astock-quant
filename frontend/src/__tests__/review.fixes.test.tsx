@@ -220,4 +220,36 @@ describe("Code Review Fixes & Regression Guards", () => {
     expect(reloadOnceForChunkError()).toBe(false);
     spy.mockRestore();
   });
+
+  it("formats FastAPI 422 array validation details cleanly instead of [object Object]", async () => {
+    const { requestJson, ApiError } = await import("@/api/http");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail: [
+            { loc: ["body", "shares"], msg: "Input should be greater than 0" },
+            { loc: ["body", "price"], msg: "Field required" },
+          ],
+        }),
+        { status: 422, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    try {
+      await expect(requestJson("/api/test")).rejects.toThrow(ApiError);
+      const fetchSpy2 = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            detail: [{ loc: ["body", "shares"], msg: "Input should be greater than 0" }],
+          }),
+          { status: 422, headers: { "Content-Type": "application/json" } }
+        )
+      );
+      await expect(requestJson("/api/test")).rejects.toThrow(
+        "shares: Input should be greater than 0"
+      );
+      fetchSpy2.mockRestore();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

@@ -28,6 +28,23 @@ export function formatPrice(value: number | null | undefined): string {
   return value < 10 ? value.toFixed(3) : value.toFixed(2);
 }
 
+export function formatNumber(value: unknown, digits = 2): string {
+  if (value == null || value === "") return "-";
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "-";
+  return n.toFixed(digits);
+}
+
+export function formatDateTime(raw?: string | null): string {
+  if (!raw) return "-";
+  const dt = new Date(raw);
+  if (!Number.isNaN(dt.getTime())) {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  }
+  return raw.replace("T", " ").slice(0, 16);
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;

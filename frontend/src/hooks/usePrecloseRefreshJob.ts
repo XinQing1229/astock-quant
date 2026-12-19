@@ -122,7 +122,7 @@ export function usePrecloseRefreshJob(account: AccountType) {
   }, [account, attachJobStream, queryClient]);
 
   const triggerRefresh = useCallback(
-    async (options?: { forceRebalance?: boolean }) => {
+    async (options?: { forceRebalance?: boolean }): Promise<boolean> => {
       const targetAccount = account;
       const seq = (requestSeqRef.current += 1);
       queryClient.removeQueries({
@@ -142,7 +142,7 @@ export function usePrecloseRefreshJob(account: AccountType) {
           accountRef.current !== targetAccount ||
           requestSeqRef.current !== seq
         ) {
-          return;
+          return false;
         }
         attachJobStream(
           {
@@ -157,19 +157,21 @@ export function usePrecloseRefreshJob(account: AccountType) {
           },
           targetAccount
         );
+        return true;
       } catch (err) {
         if (
           !mountedRef.current ||
           accountRef.current !== targetAccount ||
           requestSeqRef.current !== seq
         ) {
-          return;
+          return false;
         }
         setJobState((prev) => ({
           account: targetAccount,
           job: prev.account === targetAccount ? prev.job : null,
           error: err instanceof Error ? err.message : "提交刷新任务失败",
         }));
+        return false;
       }
     },
     [account, attachJobStream, queryClient]

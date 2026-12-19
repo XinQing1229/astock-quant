@@ -2,6 +2,7 @@ import React from "react";
 import type { ExperimentRecord } from "@/api/client";
 import { fmtNum, fmtPct } from "./researchFormatters";
 import { fmtCount, fmtDays } from "./experimentUtils";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 interface ExperimentDetailRowProps {
   exp: ExperimentRecord;
@@ -85,7 +86,7 @@ export const ExperimentDetailRow: React.FC<ExperimentDetailRowProps> = ({ exp, m
             </div>
           </div>
         </div>
-        {exp.scoring_mode === "etf_rotation" && params && typeof params === "object" && (
+        {isEtfRotationStrategy(exp.scoring_mode) && params && typeof params === "object" && (
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-2 font-mono text-[11px] text-slate-600">
             <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-800">
               配比{" "}

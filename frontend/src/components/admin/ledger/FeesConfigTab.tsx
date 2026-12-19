@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { type AccountType, type FeeConfig, updateAdminAccountFees } from "@/api/client";
+import { getStrategyCapabilities } from "@/constants/strategyCapabilities";
 
 const DEFAULT_FEES: FeeConfig = {
   stock_commission_rate: 0.00025,
@@ -37,12 +38,15 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
   const feesForm = draft.sourceFees === fees ? draft.form : (fees ?? DEFAULT_FEES);
   const updateForm = (next: FeeConfig) => setDraft({ sourceFees: fees, form: next });
 
+  const defaultShowStockFees = getStrategyCapabilities(isEtfRotation).showStockFees;
   const [stockFeesToggle, setStockFeesToggle] = useState<{
-    isEtf: boolean;
+    defaultOpen: boolean;
     open: boolean;
-  }>({ isEtf: isEtfRotation, open: !isEtfRotation });
+  }>({ defaultOpen: defaultShowStockFees, open: defaultShowStockFees });
   const stockFeesOpen =
-    stockFeesToggle.isEtf === isEtfRotation ? stockFeesToggle.open : !isEtfRotation;
+    stockFeesToggle.defaultOpen === defaultShowStockFees
+      ? stockFeesToggle.open
+      : defaultShowStockFees;
 
   const feesMut = useMutation({
     mutationFn: () => updateAdminAccountFees(account, feesForm),
@@ -101,7 +105,7 @@ export const FeesConfigTab: React.FC<FeesConfigTabProps> = ({
       <details
         open={stockFeesOpen}
         onToggle={(e) =>
-          setStockFeesToggle({ isEtf: isEtfRotation, open: e.currentTarget.open })
+          setStockFeesToggle({ defaultOpen: defaultShowStockFees, open: e.currentTarget.open })
         }
         className="rounded-md border border-slate-200/80 bg-slate-50/60 px-3 py-2"
       >

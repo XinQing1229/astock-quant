@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchAdminDraftDiff, fetchAdminHealth } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
 import { AppHeader } from "@/components/common/AppHeader";
+import { isEtfRotationStrategy } from "@/constants/strategyCapabilities";
 
 const buildNavItems = (isEtfActive: boolean) => [
   {
@@ -112,7 +113,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
             <span>草稿未发布变更：{totalChanges} 项</span>
           </Link>
         }
-        subNav={buildNavItems(!activeStrategyKey || activeStrategyKey === "etf_rotation").map(
+        subNav={buildNavItems(!activeStrategyKey || isEtfRotationStrategy(activeStrategyKey)).map(
           (item) => (
             <NavLink
               key={item.to}

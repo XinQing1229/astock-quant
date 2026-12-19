@@ -16,6 +16,44 @@ export interface RequestOptions<T = unknown> extends RequestInit {
   validate?: (data: unknown) => T;
 }
 
+function formatApiErrorDetail(parsed: unknown, status: number): string {
+  if (typeof parsed !== "object" || parsed === null || !("detail" in parsed)) {
+    return `HTTP ${status}`;
+  }
+  const raw = (parsed as { detail: unknown }).detail;
+  if (typeof raw === "string") {
+    return raw || `HTTP ${status}`;
+  }
+  if (Array.isArray(raw)) {
+    const parts = raw
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (typeof item === "object" && item !== null) {
+          const rec = item as { loc?: unknown; msg?: unknown };
+          const loc = Array.isArray(rec.loc)
+            ? rec.loc
+                .filter((seg) => seg !== "body" && seg !== "query" && seg !== "path")
+                .map(String)
+                .join(".")
+            : "";
+          const msg = typeof rec.msg === "string" ? rec.msg : JSON.stringify(item);
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join("；") : `HTTP ${status}`;
+  }
+  if (typeof raw === "object" && raw !== null) {
+    try {
+      return JSON.stringify(raw);
+    } catch {
+      return `HTTP ${status}`;
+    }
+  }
+  return String(raw);
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 export async function requestJson<T>(url: string, init?: RequestOptions<T>): Promise<T> {
@@ -67,10 +105,7 @@ export async function requestJson<T>(url: string, init?: RequestOptions<T>): Pro
       }
     }
     if (!resp.ok) {
-      const detail =
-        typeof parsed === "object" && parsed !== null && "detail" in parsed
-          ? String((parsed as { detail: unknown }).detail)
-          : `HTTP ${resp.status}`;
+      const detail = formatApiErrorDetail(parsed, resp.status);
       const code = resp.headers.get("X-Error-Code") ?? undefined;
       throw new ApiError(resp.status, detail, code);
     }

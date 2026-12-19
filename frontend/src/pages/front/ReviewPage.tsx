@@ -1,15 +1,12 @@
 import React, { Suspense, lazy, useState } from "react";
-import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import {
   fetchFrontDecision,
-  type AccountType,
   type ConditionalOrderSpec,
   type HoldingView,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
-import { normalizeAccountParam } from "@/lib/format";
 import { FrontLayout } from "@/components/front/FrontLayout";
 import {
   ReviewPnlSection,
@@ -20,14 +17,14 @@ import {
   type ReviewDeltaView,
 } from "@/components/front/review/ReviewSignalDeltaSection";
 import { ReviewWatchlistSections } from "@/components/front/review/ReviewWatchlistSections";
+import { useAccountParam } from "@/hooks/useAccountParam";
 
 const SymbolDetailDrawer = lazy(() =>
   import("@/components/front/SymbolDetailDrawer").then((m) => ({ default: m.SymbolDetailDrawer }))
 );
 
 export const ReviewPage: React.FC = () => {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const account: AccountType = normalizeAccountParam(searchParams.get("account"));
+  const { account, setAccount } = useAccountParam();
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
@@ -79,7 +76,7 @@ export const ReviewPage: React.FC = () => {
   return (
     <FrontLayout
       account={account}
-      onAccountChange={(next) => setSearchParams({ account: next })}
+      onAccountChange={setAccount}
       accountLabel={data?.account_label}
       autoFillMode={data?.auto_fill_mode}
       versionTag={data?.version_tag}
