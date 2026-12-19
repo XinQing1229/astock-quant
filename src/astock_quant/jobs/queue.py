@@ -330,6 +330,7 @@ class JobQueue:
         self,
         *,
         status: JobStatus | str | None = None,
+        statuses: tuple[JobStatus | str, ...] | list[JobStatus | str] | None = None,
         job_type: str | None = None,
         limit: int = 50,
     ) -> list[AsyncJobRecord]:
@@ -339,6 +340,13 @@ class JobQueue:
             st_val = status.value if isinstance(status, JobStatus) else str(status)
             clauses.append("status = ?")
             params.append(st_val)
+        if statuses is not None:
+            st_vals = [s.value if isinstance(s, JobStatus) else str(s) for s in statuses]
+            if not st_vals:
+                return []
+            placeholders = ", ".join("?" for _ in st_vals)
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(st_vals)
         if job_type is not None:
             clauses.append("job_type = ?")
             params.append(str(job_type))

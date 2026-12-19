@@ -644,3 +644,59 @@ def test_pooled_read_conns_closed_across_threads(tmp_path: Path) -> None:
     quant_db.close()
     job_queue.close()
 
+
+def test_job_queue_statuses_filter_finds_active_beyond_20_completed(tmp_path: Path) -> None:
+    from astock_quant.jobs.queue import JobQueue
+    from astock_quant.models import JobStatus
+
+    q = JobQueue(tmp_path / "ops.db", pool_read_conns=True)
+    try:
+        active_job, _ = q.enqueue(
+            "preclose_refresh",
+            payload={"account": "paper", "mode": "preclose"},
+            dedupe_key="active-1",
+            cooldown_sec=0.0,
+        )
+        claimed = q.claim_next_job(worker_pid=1001)
+        assert claimed is not None and claimed.job_id == active_job.job_id
+
+        for i in range(25):
+            j, _ = q.enqueue(
+                "preclose_refresh",
+                payload={"account": "paper", "mode": "preclose"},
+                dedupe_key=f"done-{i}",
+                cooldown_sec=0.0,
+            )
+            q.cancel_job(j.job_id)
+
+        # Without status filter, top 20 would miss active_job; with statuses filter it is found
+        active_list = q.list_jobs(
+            job_type="preclose_refresh",
+            statuses=(JobStatus.QUEUED, JobStatus.RUNNING),
+            limit=50,
+        )
+        assert [j.job_id for j in active_list] == [active_job.job_id]
+        assert q.list_jobs(job_type="preclose_refresh", statuses=[], limit=50) == []
+    finally:
+        q.close()
+
+
+def test_open_queue_caches_instance_on_app_state(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from astock_quant.config import load_infra_config
+    from astock_quant.web_server.common import open_queue
+
+    req = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                ops_db_path=tmp_path / "ops.db",
+                infra_config=load_infra_config(),
+            )
+        )
+    )
+    q1 = open_queue(req)  # type: ignore[arg-type]
+    q2 = open_queue(req)  # type: ignore[arg-type]
+    assert q1 is q2
+    assert req.app.state.job_queue is q1
+    q1.close()
+

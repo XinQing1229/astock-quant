@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -24,6 +25,7 @@ TERMINAL_JOB_STATUSES = {JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCEL
 VALID_ACCOUNTS = {"paper"}
 logger = logging.getLogger(__name__)
 _APP_DB_LOCK = threading.Lock()
+_APP_QUEUE_LOCK = threading.Lock()
 _T = TypeVar("_T")
 
 # Recommended layered timeout gradient (outer > inner by 3-5s buffer):
@@ -84,14 +86,27 @@ def open_db(request: Request) -> QuantDB:
 
 
 def open_queue(request: Request) -> JobQueue:
+    target_path = Path(request.app.state.ops_db_path)
     existing = getattr(request.app.state, "job_queue", None)
-    if isinstance(existing, JobQueue):
+    if isinstance(existing, JobQueue) and existing.ops_db_path == target_path:
         return existing
-    infra = request.app.state.infra_config
-    return JobQueue(
-        request.app.state.ops_db_path,
-        busy_timeout_ms=infra.database.busy_timeout_ms,
-    )
+    with _APP_QUEUE_LOCK:
+        existing = getattr(request.app.state, "job_queue", None)
+        if isinstance(existing, JobQueue) and existing.ops_db_path == target_path:
+            return existing
+        infra = request.app.state.infra_config
+        queue = JobQueue(
+            target_path,
+            busy_timeout_ms=infra.database.busy_timeout_ms,
+            pool_read_conns=True,
+        )
+        request.app.state.job_queue = queue
+    if existing is not None and hasattr(existing, "close"):
+        try:
+            existing.close()
+        except sqlite3.Error as exc:
+            logger.warning("Failed to close previous JobQueue instance on path switch: %s", exc)
+    return queue
 
 
 def open_release_service(request: Request, db: QuantDB | None = None) -> QuantService:
@@ -197,7 +212,12 @@ def make_job_event_id(job: AsyncJobRecord) -> str:
     return f"{job.status.value}:{int(job.progress_pct)}:{digest}"
 
 
-async def stream_job_events_response(request: Request, job_id: str) -> EventSourceResponse:
+async def stream_job_events_response(
+    request: Request,
+    job_id: str,
+    *,
+    max_duration_sec: float = 1800.0,
+) -> EventSourceResponse:
     queue = open_queue(request)
     initial = await run_in_threadpool(queue.get_job, job_id)
     if initial is None:
@@ -211,8 +231,13 @@ async def stream_job_events_response(request: Request, job_id: str) -> EventSour
 
     async def _event_gen():
         last_emitted_id: str | None = last_event_id
+        started_mono = time.monotonic()
+        idle_ticks = 0
         while True:
             if await request.is_disconnected():
+                break
+            if max_duration_sec > 0 and (time.monotonic() - started_mono) >= max_duration_sec:
+                logger.info("Closing SSE job stream after max duration (job_id=%s)", job_id)
                 break
             cur = await run_in_threadpool(queue.get_job, job_id)
             if cur is None:
@@ -220,13 +245,17 @@ async def stream_job_events_response(request: Request, job_id: str) -> EventSour
             event_id = make_job_event_id(cur)
             if event_id != last_emitted_id:
                 last_emitted_id = event_id
+                idle_ticks = 0
                 yield {
                     "id": event_id,
                     "event": "progress",
                     "data": json.dumps(cur.model_dump(mode="json"), ensure_ascii=False),
                 }
+            else:
+                idle_ticks += 1
             if cur.status in TERMINAL_JOB_STATUSES:
                 break
-            await asyncio.sleep(0.4)
+            sleep_sec = 0.4 if idle_ticks < 5 else (0.8 if idle_ticks < 15 else 1.5)
+            await asyncio.sleep(sleep_sec)
 
-    return EventSourceResponse(_event_gen())
+    return EventSourceResponse(_event_gen(), ping=15)

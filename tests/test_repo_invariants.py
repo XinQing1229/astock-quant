@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -84,3 +86,32 @@ def test_etf_strategy_config_locks_next_open_fill_mode() -> None:
     assert fill_mode == "next_open", (
         f"config/etf_strategy.yaml execution.fill_price_mode must be 'next_open', got {fill_mode!r}"
     )
+
+
+def test_pretooluse_guard_hook_blocks_protected_files_and_allows_safe_ops() -> None:
+    """Ensure .agents/hooks/guard_protected_files.py never silently degrades (workspace hooks fail open)."""
+    hook_script = REPO_ROOT / ".agents" / "hooks" / "guard_protected_files.py"
+    assert hook_script.exists(), "Missing .agents/hooks/guard_protected_files.py"
+    cwd = str(REPO_ROOT)
+
+    cases = [
+        ("deny_write_user_yaml", {"cwd": cwd, "toolCall": {"name": "write_file", "args": {"Path": f"{cwd}/config/user.yaml"}}}, "deny"),
+        ("deny_read_env", {"cwd": cwd, "toolCall": {"name": "read_file", "args": {"Path": f"{cwd}/.env"}}}, "deny"),
+        ("deny_shell_env", {"cwd": cwd, "toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}}}, "deny"),
+        ("deny_shell_quant_db", {"cwd": cwd, "toolCall": {"name": "run_command", "args": {"CommandLine": "sqlite3 data/quant.db 'delete from bars'"}}}, "deny"),
+        ("deny_shell_ops_db", {"cwd": cwd, "toolCall": {"name": "run_command", "args": {"CommandLine": "rm data/ops.db"}}}, "deny"),
+        ("deny_apply_edits_user_yaml", {"cwd": cwd, "toolCall": {"name": "mcp_agy-fast_fast_apply_edits", "args": {"edits": [{"path": "config/user.yaml"}]}}}, "deny"),
+        ("allow_normal_edit", {"cwd": cwd, "toolCall": {"name": "edit_file", "args": {"Path": f"{cwd}/src/astock_quant/models.py"}}}, None),
+        ("allow_ls_data", {"cwd": cwd, "toolCall": {"name": "run_command", "args": {"CommandLine": "ls -la data/"}}}, None),
+    ]
+
+    for name, payload, expected in cases:
+        proc = subprocess.run(
+            [sys.executable, str(hook_script)],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        out = json.loads(proc.stdout)
+        assert out.get("decision") == expected, f"{name}: expected {expected!r}, got {out!r}"

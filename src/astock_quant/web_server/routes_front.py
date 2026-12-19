@@ -225,9 +225,11 @@ def get_active_front_refresh(
     db = open_db(request)
     acct = validate_account(account, db)
     queue = open_queue(request)
-    for job in queue.list_jobs(job_type="preclose_refresh", limit=20):
-        if job.status not in (JobStatus.QUEUED, JobStatus.RUNNING):
-            continue
+    for job in queue.list_jobs(
+        job_type="preclose_refresh",
+        statuses=(JobStatus.QUEUED, JobStatus.RUNNING),
+        limit=50,
+    ):
         payload = job.payload or {}
         job_acct = str(payload.get("account", "paper"))
         job_mode = str(payload.get("mode", "preclose"))
@@ -260,9 +262,8 @@ def confirm_front_trades(
     db = open_db(request)
     acct = validate_account(body.account, db)
     svc = open_account_release_service(request, acct, db)
-    try:
-        actual_rel: int | None = QuantService.resolve_account_release(db, acct).release_id
-    except MissingActiveReleaseError:
+    actual_rel: int | None = svc.release_id
+    if actual_rel is None:
         actual_rel = ReleaseRepository(db).get_active_release_id()
     if actual_rel is None or int(actual_rel) != int(body.expected_active_release_id):
         raise HTTPException(
